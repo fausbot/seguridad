@@ -22,3 +22,8 @@ desktop.ini
 # Proyectos independientes
 Control de entrada/
 
+# Google Drive archivos temporales de sincronización
+*.tmp.driveupload
+*.tmp.drivedownload
+.tmp.driveupload
+
