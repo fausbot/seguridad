@@ -280,12 +280,13 @@ body {
 }
 
 .roster-table th {
-    background: #0f172a;
+    background-color: #0f172a;
     color: var(--text-secondary);
     font-weight: 600;
     position: sticky;
     top: 0;
     z-index: 10;
+    box-shadow: 0 3px 6px rgba(0, 0, 0, 0.7);
 }
 
 .sticky-col {
@@ -303,11 +304,21 @@ body {
     z-index: 30;
 }
 
-.th-sun, .td-sun {
+.th-sun {
+    background-color: #28151b !important; /* 100% Opaco Sólido Rojo Oscuro (Domingos) */
+    color: #fca5a5 !important;
+}
+
+.td-sun {
     background-color: rgba(239, 68, 68, 0.08) !important;
 }
 
-.th-holiday, .td-holiday {
+.th-holiday {
+    background-color: #2d2011 !important; /* 100% Opaco Sólido Ámbar Oscuro (Festivos) */
+    color: #fcd34d !important;
+}
+
+.td-holiday {
     background-color: rgba(245, 158, 11, 0.15) !important;
 }
 

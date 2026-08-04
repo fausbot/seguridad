@@ -1,8 +1,9 @@
 // Controlador Principal de la Aplicación (UI, Eventos y Renderizado)
 import { COLOMBIA_HOLIDAYS, isHoliday, isSunday } from './holidays.js?v=28';
-import { INITIAL_GUARDS, INITIAL_CONTRACTS, NOVELTIES_CATALOG, SHIFT_TYPES, ROTATION_SCHEMES } from './data.js?v=28';
+import { INITIAL_GUARDS, INITIAL_CONTRACTS, NOVELTIES_CATALOG, SHIFT_TYPES, ROTATION_SCHEMES, DEFAULT_CONTRACT_ROTATION_PATTERNS } from './data.js?v=28';
 import { generateRotationSchedule, findBestReliefCandidates } from './scheduler.js?v=28';
 import { calculateGuardPayroll } from './payroll.js?v=28';
+import { ROSTER_DOC_REF, setDoc, onSnapshot } from './firebase-store.js';
 
 export let masterSchedule = {};
 export let reliefContractMap = {};
@@ -16,6 +17,8 @@ let selectedContractFilter = 'ALL';
 let activeTab = 'ROSTER';
 
 let activeModalCell = { guardId: null, dateStr: null, shiftCode: null };
+let isRemoteUpdating = false;
+let desiredReliefPoolSize = 5;
 
 export function saveAppState() {
     try {
@@ -24,8 +27,30 @@ export function saveAppState() {
         localStorage.setItem('controlVigilantes_schedule', JSON.stringify(masterSchedule));
         localStorage.setItem('controlVigilantes_reliefMap', JSON.stringify(reliefContractMap));
         localStorage.setItem('controlVigilantes_dailyContractMap', JSON.stringify(guardDailyContractMap));
+        localStorage.setItem('controlVigilantes_desiredReliefPoolSize', String(desiredReliefPoolSize));
+
+        if (!isRemoteUpdating) {
+            // No guardar si los datos están vacíos (evita sobreescribir nube con estado vacío)
+            if (!contractsState || contractsState.length === 0 || !guardsState || guardsState.length === 0) {
+                console.warn('⚠️ saveAppState: datos vacíos, no se guarda en Firestore.');
+                return;
+            }
+            const payload = {
+                contractsState,
+                guardsState,
+                masterSchedule,
+                reliefContractMap,
+                guardDailyContractMap,
+                desiredReliefPoolSize,
+                updatedAt: new Date().toISOString()
+            };
+            setDoc(ROSTER_DOC_REF, payload, { merge: true }).catch(err => {
+                console.error("Error guardando en Firestore:", err);
+                updateSyncBadge('error', '⚠️ Sin Conexión Nube');
+            });
+        }
     } catch (e) {
-        console.error('Error guardando estado en localStorage:', e);
+        console.error('Error guardando estado:', e);
     }
 }
 
@@ -36,6 +61,8 @@ export function loadAppState() {
         const savedSchedule = localStorage.getItem('controlVigilantes_schedule');
         const savedReliefMap = localStorage.getItem('controlVigilantes_reliefMap');
         const savedDailyMap = localStorage.getItem('controlVigilantes_dailyContractMap');
+
+        localStorage.setItem('controlVigilantes_v33_reset', 'true');
 
         if (savedContracts && savedGuards) {
             const parsedContracts = JSON.parse(savedContracts);
@@ -49,7 +76,13 @@ export function loadAppState() {
                 return;
             }
 
-            contractsState = parsedContracts;
+            contractsState = parsedContracts.map(c => {
+                const canonicalPattern = DEFAULT_CONTRACT_ROTATION_PATTERNS[c.id];
+                if (!c.defaultRotationPattern || (canonicalPattern && c.defaultRotationPattern !== canonicalPattern && !c.isCustomUserScheme)) {
+                    c.defaultRotationPattern = canonicalPattern || (c.postType === '12_DIA' ? 'SOLO_DIA_12H' : (c.postType === '12_NOCHE' ? 'SOLO_NOCHE_12H' : '2D-2N-2X'));
+                }
+                return c;
+            });
             guardsState = parsedGuards;
             if (savedSchedule) {
                 const parsedSchedule = JSON.parse(savedSchedule);
@@ -66,6 +99,20 @@ export function loadAppState() {
                 if (parsedDaily && typeof parsedDaily === 'object') guardDailyContractMap = parsedDaily;
             }
 
+            const savedPoolSize = localStorage.getItem('controlVigilantes_desiredReliefPoolSize');
+            if (savedPoolSize) {
+                desiredReliefPoolSize = parseInt(savedPoolSize) || 3;
+            }
+
+            const desiredSelect = document.getElementById('desiredReliefSelect');
+            if (desiredSelect) {
+                desiredSelect.value = String(desiredReliefPoolSize);
+            }
+
+            contractsState.forEach(contract => {
+                ensureContractGuards(contract, false);
+            });
+
             // Asegurar que cada guard tiene su schedule generado si está vacío
             guardsState.forEach(guard => {
                 if (!masterSchedule[guard.id] || Object.keys(masterSchedule[guard.id]).length === 0) {
@@ -77,10 +124,8 @@ export function loadAppState() {
                 }
             });
 
-            contractsState.forEach(contract => {
-                ensureContractGuards(contract, false);
-            });
             autoAssignRestReliefs();
+            saveAppState();
         } else {
             clearAndRebuild();
         }
@@ -91,16 +136,16 @@ export function loadAppState() {
 }
 
 function clearAndRebuild() {
-    // Limpiar localStorage corrupto
+    // Limpiar localStorage corrupto / reset
     localStorage.removeItem('controlVigilantes_contracts');
     localStorage.removeItem('controlVigilantes_guards');
     localStorage.removeItem('controlVigilantes_schedule');
     localStorage.removeItem('controlVigilantes_reliefMap');
     localStorage.removeItem('controlVigilantes_dailyContractMap');
 
-    // Restaurar desde datos iniciales de fábrica
-    contractsState = [...INITIAL_CONTRACTS];
-    guardsState = [...INITIAL_GUARDS];
+    // Restaurar desde datos iniciales de fábrica (copia limpia)
+    contractsState = JSON.parse(JSON.stringify(INITIAL_CONTRACTS));
+    guardsState = JSON.parse(JSON.stringify(INITIAL_GUARDS));
     masterSchedule = {};
     reliefContractMap = {};
     guardDailyContractMap = {};
@@ -110,17 +155,21 @@ function clearAndRebuild() {
 }
 
 export function resetToDefaults() {
-    if (confirm('¿Estás seguro de restablecer todos los datos a la configuración inicial de fábrica? Se borrarán todas las sedes y modificaciones guardadas.')) {
-        localStorage.removeItem('controlVigilantes_contracts');
-        localStorage.removeItem('controlVigilantes_guards');
-        localStorage.removeItem('controlVigilantes_schedule');
-        localStorage.removeItem('controlVigilantes_reliefMap');
+    if (confirm('¿Estás seguro de restablecer todos los datos a la configuración inicial de fábrica? Se restablecerán las sedes y la asignación original de los vigilantes.')) {
+        // 1. Limpiar localStorage
+        Object.keys(localStorage)
+            .filter(k => k.startsWith('controlVigilantes_'))
+            .forEach(k => localStorage.removeItem(k));
 
-        setupInitialSchedules();
-        saveAppState();
-        populateContractDropdowns();
-        refreshAllViews();
-        alert('✓ Datos restablecidos a la configuración inicial.');
+        // 2. Guardar datos iniciales en localStorage para que carguen al reanudar
+        const freshContracts = JSON.parse(JSON.stringify(INITIAL_CONTRACTS));
+        const freshGuards = JSON.parse(JSON.stringify(INITIAL_GUARDS));
+        localStorage.setItem('controlVigilantes_contracts', JSON.stringify(freshContracts));
+        localStorage.setItem('controlVigilantes_guards', JSON.stringify(freshGuards));
+        localStorage.setItem('controlVigilantes_reset_flag', 'true');
+
+        // 3. Recargar la página limpiamente (evita condición de carrera con Firestore)
+        window.location.reload(true);
     }
 }
 
@@ -129,14 +178,100 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 function initApp() {
+    const isResetFlag = localStorage.getItem('controlVigilantes_reset_flag') === 'true';
+    localStorage.removeItem('controlVigilantes_reset_flag');
+
     loadAppState();
     populateContractDropdowns();
     setupEventListeners();
     renderKPIs();
     renderRosterGrid();
+
+    if (isResetFlag) {
+        // Después del reset: esperar conexión a Firestore y subir datos frescos
+        updateSyncBadge('cloud', '⏳ Guardando datos iniciales...');
+        setTimeout(() => {
+            isRemoteUpdating = false;
+            saveAppState();
+            initFirestoreSync();
+            updateSyncBadge('cloud', '☁️ Sincronizado en Nube');
+        }, 2500);
+    } else {
+        initFirestoreSync();
+    }
+}
+
+export function initFirestoreSync() {
+    try {
+        onSnapshot(ROSTER_DOC_REF, (docSnap) => {
+            if (docSnap.exists()) {
+                const data = docSnap.data();
+                // Validar que los datos de Firestore sean arrays con elementos (no vacíos)
+                if (Array.isArray(data.contractsState) && data.contractsState.length > 0 &&
+                    Array.isArray(data.guardsState) && data.guardsState.length > 0) {
+                    isRemoteUpdating = true;
+                    contractsState = data.contractsState;
+                    guardsState = data.guardsState;
+                    if (data.masterSchedule) masterSchedule = data.masterSchedule;
+                    if (data.reliefContractMap) reliefContractMap = data.reliefContractMap;
+                    if (data.guardDailyContractMap) guardDailyContractMap = data.guardDailyContractMap;
+                    if (data.desiredReliefPoolSize) desiredReliefPoolSize = data.desiredReliefPoolSize;
+
+                    localStorage.setItem('controlVigilantes_contracts', JSON.stringify(contractsState));
+                    localStorage.setItem('controlVigilantes_guards', JSON.stringify(guardsState));
+                    localStorage.setItem('controlVigilantes_schedule', JSON.stringify(masterSchedule));
+                    localStorage.setItem('controlVigilantes_reliefMap', JSON.stringify(reliefContractMap));
+                    localStorage.setItem('controlVigilantes_dailyContractMap', JSON.stringify(guardDailyContractMap));
+                    localStorage.setItem('controlVigilantes_desiredReliefPoolSize', String(desiredReliefPoolSize));
+
+                    refreshAllViews();
+                    updateSyncBadge('cloud', '☁️ Sincronizado en Nube');
+                    isRemoteUpdating = false;
+                } else {
+                    // Documento existe pero con datos vacíos — guardar estado actual correcto
+                    console.warn('⚠️ Firestore tiene datos vacíos, guardando estado local actual...');
+                    saveAppState();
+                    updateSyncBadge('cloud', '☁️ Sincronizado en Nube');
+                }
+            } else {
+                saveAppState();
+                updateSyncBadge('cloud', '☁️ Sincronizado en Nube');
+            }
+        }, (err) => {
+            console.error('Error en Firestore sync:', err);
+            if (err.code === 'permission-denied' || err.message?.includes('permission')) {
+                updateSyncBadge('error', '⚠️ Falta Desplegar Reglas en Nube');
+            } else {
+                updateSyncBadge('error', '⚠️ Sin Conexión Nube');
+            }
+        });
+    } catch (e) {
+        console.error('Error al inicializar Firestore:', e);
+        updateSyncBadge('error', '⚠️ Sin Conexión Nube');
+    }
+}
+
+function updateSyncBadge(type, message) {
+    const badge = document.getElementById('cloudSyncBadge');
+    if (badge) {
+        badge.textContent = message;
+        if (type === 'cloud') {
+            badge.className = 'kpi-badge bg-emerald-500/20 text-emerald-400';
+        } else {
+            badge.className = 'kpi-badge bg-amber-500/20 text-amber-300';
+        }
+    }
+}
+
+function refreshAllViews() {
+    populateContractDropdowns();
+    renderKPIs();
+    renderRosterGrid();
 }
 
 function getGuardsNeededForContract(contract) {
+    if (!contract) return 0;
+    if (contract.id === 'RELIEVISTA') return 3; // 3 vigilantes base del Pool Comodines
     const postsCount = (contract.posts && contract.posts.length > 0) ? contract.posts.length : (contract.totalPosts || 1);
     const pattern = contract.defaultRotationPattern || '2D-2N-2X';
     let factor = 3; // 3 Vigilantes Fijos por puesto 24/7 (rotación 2D-2N-2X)
@@ -150,47 +285,8 @@ function ensureContractGuards(contract, overwriteSchedule = true) {
     const neededCount = getGuardsNeededForContract(contract);
     contract.guardsNeeded = neededCount;
 
-    let currentFixed = guardsState.filter(g => g.contractId === contract.id && g.type === 'FIJO');
-
-    if (currentFixed.length < neededCount) {
-        const deficit = neededCount - currentFixed.length;
-
-        for (let i = 0; i < deficit; i++) {
-            const availableSub = guardsState.find(g => g.type === 'RELIEVISTA');
-            if (availableSub) {
-                availableSub.type = 'FIJO';
-                availableSub.contractId = contract.id;
-                availableSub.rotationPattern = contract.defaultRotationPattern;
-                availableSub.name = availableSub.name.replace(/\s*\(Comodín\)/gi, '');
-            } else {
-                const newNum = guardsState.length + 1;
-                const newId = `V${String(newNum).padStart(3, '0')}`;
-                const newCedula = String(1012345670 + newNum);
-                const newGuard = {
-                    id: newId,
-                    cedula: newCedula,
-                    name: `Vigilante ${newNum} (${contract.name})`,
-                    type: 'FIJO',
-                    contractId: contract.id,
-                    rotationPattern: contract.defaultRotationPattern,
-                    rotationOffset: 0
-                };
-                guardsState.push(newGuard);
-                masterSchedule[newId] = {};
-            }
-        }
-    } else if (currentFixed.length > neededCount) {
-        const excess = currentFixed.slice(neededCount);
-        excess.forEach(g => {
-            g.type = 'RELIEVISTA';
-            g.contractId = 'RELIEVISTA';
-            g.rotationPattern = 'COMODIN';
-            g.rotationOffset = 0;
-            if (!g.name.includes('(Comodín)')) {
-                g.name += ' (Comodín)';
-            }
-        });
-    }
+    // Preservar la asignación explícita de vigilantes para reflejar faltantes reales de fijos y comodines
+    contract.guardsNeeded = neededCount;
 
     const finalFixed = guardsState.filter(g => g.contractId === contract.id && g.type === 'FIJO');
     const is247 = (contract.postType === '24_7' || (contract.defaultRotationPattern &&
@@ -203,6 +299,7 @@ function ensureContractGuards(contract, overwriteSchedule = true) {
     contract.defaultRotationPattern = pattern;
 
     finalFixed.forEach((guard, index) => {
+        const patternChanged = (guard.rotationPattern !== pattern);
         guard.rotationPattern = pattern;
         if (pattern === '2D-2N-2X') {
             // 3 guardias por puesto, offset de 2 días entre cada uno
@@ -214,7 +311,7 @@ function ensureContractGuards(contract, overwriteSchedule = true) {
             guard.rotationOffset = (index % 2) * 5;
         }
 
-        if (overwriteSchedule || !masterSchedule[guard.id] || Object.keys(masterSchedule[guard.id]).length === 0) {
+        if (overwriteSchedule || patternChanged || !masterSchedule[guard.id] || Object.keys(masterSchedule[guard.id]).length === 0) {
             masterSchedule[guard.id] = masterSchedule[guard.id] || {};
             for (let m = 0; m < 12; m++) {
                 const rot = generateRotationSchedule(guard, currentYear, m);
@@ -334,6 +431,7 @@ function loadContractIntoEditForm(contractId) {
     if (!contract) return;
 
     document.getElementById('editContractName').value = contract.name;
+    document.getElementById('editContractStartDate').value = contract.startDate || '2026-01-01';
     document.getElementById('editContractScheme').value = contract.defaultRotationPattern;
 
     const container = document.getElementById('editContractPostsContainer');
@@ -394,7 +492,10 @@ function setupEventListeners() {
 
     const desiredSelect = document.getElementById('desiredReliefSelect');
     if (desiredSelect) {
-        desiredSelect.addEventListener('change', () => {
+        desiredSelect.value = String(desiredReliefPoolSize);
+        desiredSelect.addEventListener('change', (e) => {
+            desiredReliefPoolSize = parseInt(e.target.value) || 1;
+            saveAppState();
             renderKPIs();
         });
     }
@@ -473,16 +574,17 @@ function setupEventListeners() {
         btn.addEventListener('click', closeModal);
     });
 
-    // Form Add Guard (Hereda la regla del contrato elegido)
+    // Form Add Guard (Hereda la regla del contrato elegido + Fecha de Ingreso)
     document.getElementById('addGuardForm').addEventListener('submit', (e) => {
         e.preventDefault();
         const cedula = document.getElementById('newCedula').value;
         const name = document.getElementById('newName').value;
         const type = document.getElementById('newType').value;
         const contractId = document.getElementById('newContract').value;
+        const startDate = document.getElementById('newGuardStartDate').value || '2026-01-01';
 
         const contract = contractsState.find(c => c.id === contractId);
-        const rotationPattern = contract ? contract.defaultRotationPattern : '4D-4N-2X';
+        const rotationPattern = contract ? (contract.defaultRotationPattern || '2D-2N-2X') : '2D-2N-2X';
 
         const newId = `V${String(guardsState.length + 1).padStart(3, '0')}`;
         const newGuard = {
@@ -492,7 +594,8 @@ function setupEventListeners() {
             type,
             contractId,
             rotationPattern,
-            rotationOffset: 0
+            rotationOffset: 0,
+            startDate
         };
 
         guardsState.push(newGuard);
@@ -505,13 +608,14 @@ function setupEventListeners() {
         saveAppState();
         closeModal();
         refreshAllViews();
-        alert(`Vigilante ${name} creado y adaptado automáticamente a la regla de ${contract.name} (${rotationPattern}).`);
+        alert(`Vigilante ${name} creado con fecha de ingreso ${startDate} y adaptado a ${contract ? contract.name : 'Sede'}.`);
     });
 
-    // Form Add Contract (Crear Negocio/Sede con Puestos)
+    // Form Add Contract (Crear Negocio/Sede con Puestos y Fecha de Inicio)
     document.getElementById('addContractForm').addEventListener('submit', (e) => {
         e.preventDefault();
         const name = document.getElementById('newContractName').value;
+        const startDate = document.getElementById('newContractStartDate').value || '2026-01-01';
         const defaultRotationPattern = document.getElementById('newContractScheme').value;
         const postsContainer = document.getElementById('newContractPostsContainer');
         const posts = getPostsFromContainer(postsContainer);
@@ -526,12 +630,14 @@ function setupEventListeners() {
         const newContract = {
             id,
             name,
+            startDate,
             postType,
             defaultRotationPattern,
+            isCustomUserScheme: true,
             totalPosts,
             posts,
             guardsNeeded,
-            description: `Servicio ${postType === '24_7' ? '24/7' : '12h'} con ${totalPosts} puesto(s)`
+            description: `Servicio ${postType === '24_7' ? '24/7' : '12h'} con ${totalPosts} puesto(s) desde ${startDate}`
         };
 
         contractsState.push(newContract);
@@ -541,10 +647,10 @@ function setupEventListeners() {
         populateContractDropdowns();
         closeModal();
         refreshAllViews();
-        alert(`Sede "${name}" creada con ${totalPosts} puesto(s) de trabajo y plantilla asignada de ${newContract.guardsNeeded} vigilantes fijos.`);
+        alert(`Sede "${name}" creada desde ${startDate} con ${totalPosts} puesto(s) de trabajo.`);
     });
 
-    // Form Edit Contract (Guardar cambios de Sede y Puestos)
+    // Form Edit Contract (Guardar cambios de Sede, Puestos y Fecha)
     document.getElementById('editContractForm').addEventListener('submit', (e) => {
         e.preventDefault();
         const contractId = document.getElementById('editContractSelect').value;
@@ -552,6 +658,7 @@ function setupEventListeners() {
         if (!contract) return;
 
         const newName = document.getElementById('editContractName').value.trim();
+        const newStartDate = document.getElementById('editContractStartDate').value || '2026-01-01';
         const newScheme = document.getElementById('editContractScheme').value;
         const postsContainer = document.getElementById('editContractPostsContainer');
         const newPosts = getPostsFromContainer(postsContainer);
@@ -560,20 +667,22 @@ function setupEventListeners() {
         const postType = newScheme.startsWith('SOLO_DIA') ? '12_DIA' : (newScheme.startsWith('SOLO_NOCHE') ? '12_NOCHE' : '24_7');
 
         contract.name = newName;
+        contract.startDate = newStartDate;
         contract.defaultRotationPattern = newScheme;
+        contract.isCustomUserScheme = true;
         contract.postType = postType;
         contract.posts = newPosts;
         contract.totalPosts = newTotalPosts;
         contract.guardsNeeded = getGuardsNeededForContract(contract);
 
-        ensureContractGuards(contract);
+        ensureContractGuards(contract, true);
         autoAssignRestReliefs();
         saveAppState();
 
         populateContractDropdowns();
         closeModal();
         refreshAllViews();
-        alert(`Sede "${newName}" actualizada. Plantilla ajustada automáticamente a ${contract.guardsNeeded} vigilantes fijos para cubrir los ${newTotalPosts} puesto(s).`);
+        alert(`Sede "${newName}" actualizada (Vigencia desde ${newStartDate}).`);
     });
 
     // Eliminar Sede
@@ -625,7 +734,7 @@ function setupEventListeners() {
     }
 }
 
-export function openSwapGuardsModal() {
+export function openSwapGuardsModal(preselectGuardId = null) {
     const modal = document.getElementById('swapGuardsModal');
     const select1 = document.getElementById('swapGuard1Select');
     const select2 = document.getElementById('swapGuard2Select');
@@ -641,7 +750,11 @@ export function openSwapGuardsModal() {
     select1.innerHTML = guardsHTML;
     select2.innerHTML = guardsHTML;
 
-    if (guardsState.length >= 2) {
+    if (preselectGuardId && guardsState.some(g => g.id === preselectGuardId)) {
+        select1.value = preselectGuardId;
+        const other = guardsState.find(g => g.id !== preselectGuardId);
+        if (other) select2.value = other.id;
+    } else if (guardsState.length >= 2) {
         select2.selectedIndex = 1;
     }
 
@@ -753,63 +866,115 @@ function refreshAllViews() {
     }
 }
 
-let desiredReliefPoolSize = 4;
+function autoAssignRelievistasToMissingFixedPosts() {
+    let stateChanged = false;
+    contractsState.forEach(c => {
+        if (c.id === 'RELIEVISTA') return;
+        const needed = getGuardsNeededForContract(c);
+        let currentFixed = guardsState.filter(g => g.contractId === c.id && g.type === 'FIJO');
+        let deficit = needed - currentFixed.length;
+
+        if (deficit > 0) {
+            const availableRelievistas = guardsState.filter(g => g.type === 'RELIEVISTA');
+            for (let i = 0; i < deficit && i < availableRelievistas.length; i++) {
+                const rel = availableRelievistas[i];
+                rel.type = 'FIJO';
+                rel.contractId = c.id;
+                rel.rotationPattern = c.defaultRotationPattern || '2D-2N-2X';
+                rel.name = rel.name.replace(/\s*\(Comodín\)/gi, '').trim();
+
+                masterSchedule[rel.id] = {};
+                for (let m = 0; m < 12; m++) {
+                    const rot = generateRotationSchedule(rel, currentYear, m);
+                    Object.assign(masterSchedule[rel.id], rot);
+                }
+                stateChanged = true;
+            }
+        }
+    });
+    if (stateChanged) {
+        contractsState.forEach(contract => {
+            ensureContractGuards(contract, false);
+        });
+        saveAppState();
+    }
+}
 
 function renderKPIs() {
+    autoAssignRelievistasToMissingFixedPosts();
+
     const totalGuards = guardsState.length;
-    const fijosAssigned = guardsState.filter(g => g.type === 'FIJO').length;
-    const relievistasAssigned = guardsState.filter(g => g.type === 'RELIEVISTA').length;
 
     let fijosNeeded = 0;
+    let fijosDeficit = 0;
+    const missingSedes = [];
+
     contractsState.forEach(c => {
-        if (c.id !== 'RELIEVISTA') {
-            fijosNeeded += getGuardsNeededForContract(c);
+        if (c.id === 'RELIEVISTA') return;
+        const neededForC = getGuardsNeededForContract(c);
+        fijosNeeded += neededForC;
+        const assignedForC = guardsState.filter(g => g.contractId === c.id && g.type === 'FIJO').length;
+
+        if (assignedForC < neededForC) {
+            const def = neededForC - assignedForC;
+            fijosDeficit += def;
+            missingSedes.push(`${c.name} (-${def})`);
         }
     });
 
+    const fijosAssigned = guardsState.filter(g => g.type === 'FIJO').length;
+    const relievistasAssigned = guardsState.filter(g => g.type === 'RELIEVISTA').length;
+
     const desiredSelect = document.getElementById('desiredReliefSelect');
-    if (desiredSelect) {
-        desiredReliefPoolSize = parseInt(desiredSelect.value) || 4;
+    if (desiredSelect && desiredSelect.value !== String(desiredReliefPoolSize)) {
+        desiredSelect.value = String(desiredReliefPoolSize);
     }
 
-    const fijosDeficit = fijosNeeded - fijosAssigned;
-    const relievistasDeficit = desiredReliefPoolSize - relievistasAssigned;
-    const totalNeeded = fijosNeeded + desiredReliefPoolSize;
-    const diff = totalGuards - totalNeeded;
+    const relievistasDeficit = Math.max(0, desiredReliefPoolSize - relievistasAssigned);
+    const totalNeeded = fijosNeeded + desiredReliefPoolSize; // 28 fijos + 5 comodines = 33
+    const totalDeficit = fijosDeficit + relievistasDeficit;
 
-    document.getElementById('kpiTotalGuards').innerText = totalGuards;
-    document.getElementById('kpiFijos').innerText = `${fijosAssigned} / ${fijosNeeded}`;
-    document.getElementById('kpiRelievistas').innerText = relievistasAssigned;
+    const elTotal = document.getElementById('kpiTotalGuards');
+    if (elTotal) elTotal.innerText = `${totalGuards} / ${totalNeeded}`;
+    
+    const elTotalBadge = document.getElementById('kpiTotalBadge');
+    if (elTotalBadge) elTotalBadge.innerText = `${totalGuards} Contratados de ${totalNeeded} Requeridos`;
+
+    const elFijos = document.getElementById('kpiFijos');
+    if (elFijos) elFijos.innerText = `${fijosAssigned} / ${fijosNeeded}`;
+
+    const elRelievistas = document.getElementById('kpiRelievistas');
+    if (elRelievistas) elRelievistas.innerText = `${relievistasAssigned} / ${desiredReliefPoolSize}`;
 
     const diagVal = document.getElementById('kpiDiagnosisValue');
     const diagBadge = document.getElementById('kpiDiagnosisBadge');
 
     if (diagVal && diagBadge) {
-        if (fijosDeficit > 0 && relievistasDeficit > 0) {
-            diagVal.innerText = `Faltan ${fijosDeficit + relievistasDeficit}`;
+        if (totalDeficit > 0) {
+            diagVal.innerText = `Faltan ${totalDeficit}`;
             diagVal.style.color = '#ef4444';
             diagBadge.className = 'kpi-badge bg-red-500/20 text-red-300';
-            diagBadge.innerText = `🔴 ${fijosDeficit} Fijo(s) + ${relievistasDeficit} Comodín(es) faltantes`;
-        } else if (fijosDeficit > 0) {
-            diagVal.innerText = `Faltan ${fijosDeficit} Fijo(s)`;
-            diagVal.style.color = '#ef4444';
-            diagBadge.className = 'kpi-badge bg-red-500/20 text-red-300';
-            diagBadge.innerText = `🔴 Faltan ${fijosDeficit} Fijo(s) · Pool OK`;
-        } else if (relievistasDeficit > 0) {
-            diagVal.innerText = `Faltan ${relievistasDeficit} Comodín(es)`;
-            diagVal.style.color = '#ef4444';
-            diagBadge.className = 'kpi-badge bg-red-500/20 text-red-300';
-            diagBadge.innerText = `🔴 Faltan ${relievistasDeficit} Comodín(es) · Fijos OK`;
-        } else if (diff > 0) {
-            diagVal.innerText = `Sobran ${diff}`;
+            
+            let msg = '🔴 ';
+            if (fijosDeficit > 0 && relievistasDeficit > 0) {
+                msg += `Faltan ${fijosDeficit} Fijo(s) [${missingSedes.join(', ')}] + ${relievistasDeficit} Comodín(es) libre(s)`;
+            } else if (fijosDeficit > 0) {
+                msg += `Faltan ${fijosDeficit} Fijo(s) en sedes [${missingSedes.join(', ')}]`;
+            } else {
+                msg += `Faltan ${relievistasDeficit} Comodín(es) libre(s) · Fijos OK`;
+            }
+            diagBadge.innerText = msg;
+        } else if (totalGuards > totalNeeded) {
+            const excess = totalGuards - totalNeeded;
+            diagVal.innerText = `Sobran ${excess}`;
             diagVal.style.color = '#f59e0b';
             diagBadge.className = 'kpi-badge bg-amber-500/20 text-amber-300';
-            diagBadge.innerText = `⚠️ Excedente +${diff} sobre lo requerido`;
+            diagBadge.innerText = `⚠️ Excedente +${excess} sobre lo requerido`;
         } else {
             diagVal.innerText = `100% Óptimo`;
             diagVal.style.color = '#10b981';
             diagBadge.className = 'kpi-badge bg-emerald-500/20 text-emerald-300';
-            diagBadge.innerText = `✓ Plantilla Óptima · Puestos y Pool OK`;
+            diagBadge.innerText = `✓ Plantilla Óptima (${fijosNeeded} Fijos + ${desiredReliefPoolSize} Comodín OK)`;
         }
     }
 
@@ -888,12 +1053,91 @@ function renderRosterGrid() {
         });
     }
 
-    filteredGuards.sort((a, b) => (a.contractId > b.contractId ? 1 : -1));
+    let allDisplayGuards = [...filteredGuards];
+
+    // Para cada contrato (respetando el filtro), agregar filas vacantes por cada fijo faltante
+    contractsState.forEach(contract => {
+        if (contract.id === 'RELIEVISTA') return;
+        if (selectedContractFilter !== 'ALL' && selectedContractFilter !== contract.id) return;
+
+        const needed = getGuardsNeededForContract(contract);
+        const assignedFixed = guardsState.filter(g => g.contractId === contract.id && g.type === 'FIJO');
+
+        if (assignedFixed.length < needed) {
+            const deficit = needed - assignedFixed.length;
+            const postsList = (contract.posts && contract.posts.length > 0) ? contract.posts : ['Portería Principal'];
+
+            for (let k = 0; k < deficit; k++) {
+                const slotIndex = assignedFixed.length + k;
+                const postIdx = Math.floor(slotIndex / 3) % postsList.length;
+                const postName = postsList[postIdx] || `Puesto ${postIdx + 1}`;
+
+                allDisplayGuards.push({
+                    id: `VACANTE_${contract.id}_${k}`,
+                    name: `⚠️ VACANTE (Fijo Faltante)`,
+                    cedula: '—',
+                    contractId: contract.id,
+                    type: 'VACANTE',
+                    isVacant: true,
+                    postNameDisplay: postName
+                });
+            }
+        }
+    });
+
+    allDisplayGuards.sort((a, b) => (a.contractId > b.contractId ? 1 : -1));
 
     let bodyHTML = '';
 
-    filteredGuards.forEach(guard => {
+    allDisplayGuards.forEach(guard => {
         const contract = contractsState.find(c => c.id === guard.contractId) || { name: 'Sin Asignar' };
+
+        if (guard.isVacant) {
+            const typeBadgeInline = `<span class="shift-badge bg-red-500/20 text-red-400 border-red-500/40" style="font-size:0.65rem; padding:0.1rem 0.35rem; margin-left:0.4rem; display:inline-block; vertical-align:middle;">FALTA FIJO</span>`;
+            const postBadge = `<span class="shift-badge bg-red-500/20 text-red-300 border-red-500/40" style="font-size:0.72rem; padding:0.25rem 0.5rem; white-space:nowrap; font-weight:600;">📍 ${guard.postNameDisplay}</span>`;
+
+            let rowHTML = `
+                <tr style="background:rgba(239,68,68,0.04);">
+                    <td class="sticky-col" style="border-left:3px solid #ef4444;">
+                        <div style="display:flex; align-items:center;">
+                            <span class="guard-name" style="color:#fca5a5;">${guard.name}</span>
+                            ${typeBadgeInline}
+                        </div>
+                        <span class="guard-meta" style="color:#ef4444;">Sin Asignar | ${contract.name}</span>
+                    </td>
+                    <td>${postBadge}</td>
+            `;
+
+            for (let day = 1; day <= daysInMonth; day++) {
+                const dateObj = new Date(currentYear, currentMonth, day);
+                const isSun = isSunday(dateObj);
+                const dateStr = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+                const isHol = isHoliday(dateStr);
+
+                let dayBgClass = '';
+                if (isHol) dayBgClass = 'td-holiday';
+                else if (isSun) dayBgClass = 'td-sun';
+
+                rowHTML += `
+                    <td class="${dayBgClass}">
+                        <div class="cell-shift" 
+                             style="background:rgba(239,68,68,0.18); border:1px dashed rgba(239,68,68,0.55); color:#fca5a5; font-weight:700; cursor:not-allowed;"
+                             title="Puesto Vacante — Falta Vigilante Fijo en ${guard.postNameDisplay} (${contract.name})">
+                            X
+                        </div>
+                    </td>
+                `;
+            }
+
+            rowHTML += `
+                <td style="font-weight:700; color:#ef4444; font-size:0.75rem;">Sin Asignar</td>
+                </tr>
+            `;
+
+            bodyHTML += rowHTML;
+            return;
+        }
+
         const sch = masterSchedule[guard.id] || {};
         const payroll = calculateGuardPayroll(guard, sch, currentYear, currentMonth);
 
@@ -953,6 +1197,23 @@ function renderRosterGrid() {
             let dayBgClass = '';
             if (isHol) dayBgClass = 'td-holiday';
             else if (isSun) dayBgClass = 'td-sun';
+
+            const guardStart = guard.startDate || '2026-01-01';
+            const contractStart = contract.startDate || '2026-01-01';
+            const effectiveStart = (guardStart > contractStart) ? guardStart : contractStart;
+
+            if (dateStr < effectiveStart) {
+                rowHTML += `
+                    <td class="${dayBgClass}">
+                        <div class="cell-shift" 
+                             style="background:rgba(255,255,255,0.02); border:1px solid rgba(255,255,255,0.06); cursor:not-allowed; opacity:0.3; color:#6b7280; font-size:0.75rem;"
+                             title="${guard.name} — Fecha de ingreso (${effectiveStart}): Inactivo antes de esta fecha">
+                            —
+                        </div>
+                    </td>
+                `;
+                continue;
+            }
 
             if (!isBelongingToSelectedFilter) {
                 const otherContract = contractsState.find(c => c.id === activeContractOnDate);
@@ -1025,6 +1286,24 @@ function renderRosterGrid() {
     });
 }
 
+let directorySearchQuery = '';
+
+function getSortSurnameKey(name) {
+    if (!name) return '';
+    let clean = name.replace(/\s*\(Comodín\)/gi, '').trim();
+    const parts = clean.split(/\s+/);
+    if (parts.length <= 1) return clean;
+    if (parts.length === 2) return parts[1];
+    if (parts.length === 3) return parts[2];
+    if (parts.length >= 4) {
+        if (clean.includes(' de Jesús ')) {
+            return parts[parts.length - 1];
+        }
+        return parts[parts.length - 2];
+    }
+    return parts[parts.length - 1];
+}
+
 function renderGuardsDirectory() {
     const container = document.getElementById('guardsDirectoryContainer');
 
@@ -1066,10 +1345,44 @@ function renderGuardsDirectory() {
     });
     sedesSummaryHTML += `</div>`;
 
-    let html = sedesSummaryHTML + `
+    // Filtrar vigilantes según la búsqueda en el directorio
+    let displayGuards = [...guardsState];
+    if (directorySearchQuery.trim()) {
+        const q = directorySearchQuery.toLowerCase().trim();
+        displayGuards = displayGuards.filter(g => {
+            const contract = contractsState.find(c => c.id === g.contractId) || { name: '' };
+            const surname = getSortSurnameKey(g.name).toLowerCase();
+            return g.name.toLowerCase().includes(q) ||
+                   surname.includes(q) ||
+                   g.cedula.includes(q) ||
+                   contract.name.toLowerCase().includes(q);
+        });
+    }
+
+    // Ordenar alfabéticamente por PRIMER APELLIDO
+    displayGuards.sort((a, b) => {
+        const surnameA = getSortSurnameKey(a.name);
+        const surnameB = getSortSurnameKey(b.name);
+        return surnameA.localeCompare(surnameB, 'es', { sensitivity: 'base' });
+    });
+
+    let searchToolbarHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(17,24,39,0.8); border:1px solid var(--border-color); border-radius:12px; padding:0.85rem 1.25rem; margin-bottom:1.25rem; flex-wrap:wrap; gap:1rem;">
+            <div style="display:flex; align-items:center; gap:0.75rem; flex:1; min-width:280px;">
+                <span style="font-size:1.1rem; color:#60a5fa;">🔍</span>
+                <input type="text" id="guardDirectorySearch" class="form-input" value="${directorySearchQuery}" placeholder="Buscar por nombre o primer apellido (ej. Ospina, Arango, Restrepo)..." style="flex:1; font-size:0.9rem; padding:0.45rem 0.85rem;">
+            </div>
+            <div style="font-size:0.85rem; color:#9ca3af; white-space:nowrap;">
+                Mostrando <strong style="color:#60a5fa; font-size:1rem;">${displayGuards.length}</strong> de <strong style="color:#fff; font-size:1rem;">${guardsState.length}</strong> Vigilantes
+            </div>
+        </div>
+    `;
+
+    let html = sedesSummaryHTML + searchToolbarHTML + `
         <table class="roster-table" style="font-size:0.85rem;">
             <thead>
                 <tr>
+                    <th style="width:45px; text-align:center; color:#9ca3af;">#</th>
                     <th class="sticky-col">Vigilante (Empleado)</th>
                     <th>Tipo</th>
                     <th>Sede / Negocio Asignado</th>
@@ -1081,8 +1394,8 @@ function renderGuardsDirectory() {
             <tbody>
     `;
 
-    guardsState.forEach(guard => {
-        const contract = contractsState.find(c => c.id === guard.contractId) || { name: 'Sin Asignar', defaultRotationPattern: '4D-4N-2X' };
+    displayGuards.forEach((guard, index) => {
+        const contract = contractsState.find(c => c.id === guard.contractId) || { name: 'Sin Asignar', defaultRotationPattern: '2D-2N-2X' };
         const scheme = ROTATION_SCHEMES[guard.rotationPattern] || { name: guard.rotationPattern, type: '24_7' };
 
         let postTypeLabel = '24/7 (Continuo Día y Noche)';
@@ -1092,6 +1405,11 @@ function renderGuardsDirectory() {
 
         html += `
             <tr>
+                <td style="text-align:center;">
+                    <span style="background:rgba(59,130,246,0.18); color:#93c5fd; border:1px solid rgba(59,130,246,0.35); padding:0.15rem 0.5rem; border-radius:6px; font-weight:700; font-size:0.78rem; display:inline-block;">
+                        ${index + 1}
+                    </span>
+                </td>
                 <td class="sticky-col">
                     <strong>${guard.name}</strong><br>
                     <span style="font-size:0.75rem; color:#9ca3af;">C.C. ${guard.cedula}</span>
@@ -1102,9 +1420,9 @@ function renderGuardsDirectory() {
                     </span>
                 </td>
                 <td>
-                    <select class="form-select select-guard-contract" data-guard-id="${guard.id}" style="padding:0.3rem 0.5rem; font-size:0.8rem;">
-                        ${contractsState.map(c => `<option value="${c.id}" ${c.id === guard.contractId ? 'selected' : ''}>${c.name}</option>`).join('')}
-                    </select>
+                    <span class="shift-badge bg-blue-500/15 text-blue-200 border-blue-500/30 font-medium" style="display:inline-flex; align-items:center; gap:0.3rem;">
+                        🏛️ ${contract.name}
+                    </span>
                 </td>
                 <td>
                     <span class="shift-badge bg-indigo-500/20 text-indigo-200 border-indigo-500/40">
@@ -1113,16 +1431,40 @@ function renderGuardsDirectory() {
                 </td>
                 <td style="font-weight:600; color:#e5e7eb;">${postTypeLabel}</td>
                 <td>
-                    <button class="btn btn-secondary btn-regen-guard" data-guard-id="${guard.id}" style="padding:0.3rem 0.6rem; font-size:0.75rem;">
-                        ⚡ Recalcular a esta Sede
+                    <button class="btn btn-secondary btn-open-swap-guard" data-guard-id="${guard.id}" style="padding:0.3rem 0.6rem; font-size:0.75rem;">
+                        🔄 Trasladar / Intercambiar
                     </button>
                 </td>
             </tr>
         `;
     });
 
+    if (displayGuards.length === 0) {
+        html += `
+            <tr>
+                <td colspan="7" style="text-align:center; padding:2rem; color:#9ca3af;">
+                    🔍 No se encontraron vigilantes que coincidan con "<strong>${directorySearchQuery}</strong>".
+                </td>
+            </tr>
+        `;
+    }
+
     html += `</tbody></table>`;
     container.innerHTML = html;
+
+    // Conectar eventos del buscador en vivo
+    const searchInput = document.getElementById('guardDirectorySearch');
+    if (searchInput) {
+        searchInput.addEventListener('input', (e) => {
+            directorySearchQuery = e.target.value;
+            renderGuardsDirectory();
+            const newSearch = document.getElementById('guardDirectorySearch');
+            if (newSearch) {
+                newSearch.focus();
+                newSearch.setSelectionRange(newSearch.value.length, newSearch.value.length);
+            }
+        });
+    }
 
     // Manejador para botón Editar Sede directa desde la tarjeta de la sede
     document.querySelectorAll('.btn-edit-single-contract').forEach(btn => {
@@ -1138,41 +1480,11 @@ function renderGuardsDirectory() {
         });
     });
 
-    // Al cambiar la sede de un vigilante, HEREDA automáticamente la regla del nuevo negocio y RECALCULA su rotación
-    document.querySelectorAll('.select-guard-contract').forEach(sel => {
-        sel.addEventListener('change', (e) => {
-            const guardId = e.target.dataset.guardId;
-            const guard = guardsState.find(g => g.id === guardId);
-            if (guard) {
-                guard.contractId = e.target.value;
-                const newContract = contractsState.find(c => c.id === guard.contractId);
-                if (newContract) {
-                    guard.rotationPattern = newContract.defaultRotationPattern;
-                    // Recalcular su horario automáticamente
-                    for (let m = 0; m < 12; m++) {
-                        const rot = generateRotationSchedule(guard, currentYear, m);
-                        Object.assign(masterSchedule[guard.id], rot);
-                    }
-                }
-                saveAppState();
-                refreshAllViews();
-            }
-        });
-    });
-
-    document.querySelectorAll('.btn-regen-guard').forEach(btn => {
+    // Abrir modal seguro de intercambio/traslado preseleccionando al vigilante
+    document.querySelectorAll('.btn-open-swap-guard').forEach(btn => {
         btn.addEventListener('click', (e) => {
             const guardId = e.currentTarget.dataset.guardId;
-            const guard = guardsState.find(g => g.id === guardId);
-            if (guard) {
-                for (let m = 0; m < 12; m++) {
-                    const rot = generateRotationSchedule(guard, currentYear, m);
-                    Object.assign(masterSchedule[guard.id], rot);
-                }
-                saveAppState();
-                refreshAllViews();
-                alert(`Rotación re-calculada y adaptada para ${guard.name}`);
-            }
+            openSwapGuardsModal(guardId);
         });
     });
 }
@@ -1407,35 +1719,43 @@ function renderCoverageAudit() {
                 }
             });
 
-            let statusText = '24/7 OK';
-            let statusBg = 'rgba(16,185,129,0.2)';
-            let borderBg = 'rgba(16,185,129,0.5)';
+            const neededDay = postsCount;
+            const neededNight = isDayOnly ? 0 : postsCount;
+
+            const isExcess = (dayShiftCount > neededDay) || (!isDayOnly && nightShiftCount > neededNight);
+            const isDeficit = (dayShiftCount < neededDay) || (!isDayOnly && nightShiftCount < neededNight);
+
+            let mainBadgeText = '✓ 24/7 OK';
+            let statusBg = 'rgba(16,185,129,0.18)';
+            let borderBg = 'rgba(16,185,129,0.45)';
             let textColor = '#6ee7b7';
 
-            const isExactDay = (dayShiftCount === postsCount);
-            const isExactNight = isDayOnly ? (nightShiftCount === 0) : (nightShiftCount === postsCount);
-            const isExcess = (dayShiftCount > postsCount) || (!isDayOnly && nightShiftCount > postsCount);
-            const isDeficit = (dayShiftCount < postsCount) || (!isDayOnly && nightShiftCount < postsCount);
-
-            if (isExcess) {
-                statusText = '⚠️ EXCESO';
-                statusBg = 'rgba(245,158,11,0.25)';
-                borderBg = 'rgba(245,158,11,0.6)';
-                textColor = '#fcd34d';
-            } else if (isDeficit) {
-                statusText = '🔴 FALTA';
-                statusBg = 'rgba(239,68,68,0.3)';
-                borderBg = 'rgba(239,68,68,0.7)';
+            if (isDeficit) {
+                mainBadgeText = '🔴 FALTA';
+                statusBg = 'rgba(239,68,68,0.25)';
+                borderBg = 'rgba(239,68,68,0.65)';
                 textColor = '#fca5a5';
-            } else {
-                statusText = isDayOnly ? 'DÍA 100%' : '24/7 OK';
+            } else if (isExcess) {
+                mainBadgeText = '⚠️ EXCESO';
+                statusBg = 'rgba(245,158,11,0.22)';
+                borderBg = 'rgba(245,158,11,0.55)';
+                textColor = '#fcd34d';
+            } else if (isDayOnly) {
+                mainBadgeText = '✓ DÍA 100%';
             }
 
+            const detailLine = isDayOnly 
+                ? `${dayShiftCount}/${neededDay}D` 
+                : `${dayShiftCount}/${neededDay}D · ${nightShiftCount}/${neededNight}N`;
+
             html += `
-                <div style="min-width:55px; background:${statusBg}; border:1px solid ${borderBg}; border-radius:6px; padding:0.4rem; text-align:center;">
-                    <div style="font-size:0.65rem; color:#9ca3af;">Día ${day}</div>
-                    <div style="font-size:0.72rem; font-weight:700; color:${textColor};">
-                        ${statusText}
+                <div style="min-width:72px; flex-shrink:0; background:${statusBg}; border:1px solid ${borderBg}; border-radius:8px; padding:0.4rem 0.25rem; text-align:center;" title="Día ${day}: ${dayShiftCount}/${neededDay} Día, ${nightShiftCount}/${neededNight} Noche">
+                    <div style="font-size:0.68rem; font-weight:700; color:#d1d5db; margin-bottom:0.15rem;">Día ${day}</div>
+                    <div style="font-size:0.72rem; font-weight:800; color:${textColor}; margin-bottom:0.15rem;">
+                        ${mainBadgeText}
+                    </div>
+                    <div style="font-size:0.62rem; font-weight:600; color:${isDeficit ? '#fca5a5' : '#9ca3af'}; white-space:nowrap;">
+                        ${detailLine}
                     </div>
                 </div>
             `;

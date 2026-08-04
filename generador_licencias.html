@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Generador de Licencias - Faustino Software</title>
+    <!-- Importamos CryptoJS para encriptar en formato AES -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js"></script>
+    <!-- Importamos BCrypt para generar hashes de contraseñas -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/bcryptjs/2.4.3/bcrypt.min.js"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f0f2f5;
+            display: flex;
+            justify-content: center;
+            padding-top: 50px;
+        }
+
+        .card {
+            background: white;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+            width: 100%;
+            max-width: 500px;
+        }
+
+        h2 {
+            color: #1e3a8a;
+            margin-top: 0;
+            text-align: center;
+        }
+
+        .form-group {
+            margin-bottom: 20px;
+        }
+
+        label {
+            display: block;
+            font-weight: bold;
+            margin-bottom: 8px;
+            color: #4b5563;
+            font-size: 14px;
+        }
+
+        input {
+            padding: 10px;
+            border: 1px solid #d1d5db;
+            border-radius: 6px;
+            width: 100%;
+            box-sizing: border-box;
+            font-size: 16px;
+        }
+
+        .secret-box {
+            background: #fee2e2;
+            border: 1px solid #ef4444;
+            padding: 15px;
+            border-radius: 6px;
+            margin-bottom: 25px;
+        }
+
+        .secret-box label {
+            color: #991b1b;
+        }
+
+        button {
+            background-color: #2563eb;
+            color: white;
+            border: none;
+            padding: 12px;
+            width: 100%;
+            border-radius: 6px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: background 0.3s;
+            font-size: 16px;
+        }
+
+        button:hover {
+            background-color: #1d4ed8;
+        }
+
+        .result-box {
+            margin-top: 20px;
+            display: none;
+        }
+
+        textarea.result {
+            width: 100%;
+            height: 120px;
+            padding: 10px;
+            font-family: monospace;
+            border: 2px dashed #10b981;
+            border-radius: 6px;
+            background: #ecfdf5;
+            box-sizing: border-box;
+            resize: none;
+            word-break: break-all;
+            margin-top: 10px;
+        }
+
+        .copy-btn {
+            background: #10b981;
+            margin-top: 10px;
+        }
+
+        .copy-btn:hover {
+            background: #059669;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="card">
+        <h2>Generador de Licencias</h2>
+
+        <div class="secret-box">
+            <label>🔑 Clave Secreta Maestra (Debe coincidir con la app):</label>
+            <input type="password" id="secretKey" value="ZAPATO_ROJO_MASTER_KEY_2026">
+            <p style="font-size: 11px; color:#ef4444; margin-top:5px; margin-bottom:0;">No cambiar esta clave a menos
+                que se cambie también en el .env del sistema.</p>
+        </div>
+
+        <div class="form-group">
+            <label>Límite de Empleados Permitidos:</label>
+            <input type="number" id="maxEmployees" value="50">
+        </div>
+
+        <div class="form-group">
+            <label>Margen de Cortesía (% extra antes de bloqueo real):</label>
+            <input type="number" id="bufferPercentage" value="10">
+        </div>
+
+        <div class="form-group">
+            <label>Fecha de Vencimiento de la App:</label>
+            <input type="date" id="expirationDate" value="2026-12-31">
+        </div>
+
+        <div class="form-group">
+            <label>Mensaje de Bloqueo (Nombre Empresa):</label>
+            <input type="text" id="providerName" value="ControlFace Software">
+        </div>
+
+        <div class="form-group">
+            <label>Teléfono de Soporte (Ej: WhatsApp):</label>
+            <input type="text" id="providerPhone" value="+57 315 805 9309    313 890 2908">
+        </div>
+
+        <button onclick="generarToken()">Generar Token Cifrado</button>
+
+        <div class="result-box" id="resultContainer">
+            <label style="color: #047857;">✅ Token Generado Exitosamente. Cópialo y envíaselo al cliente:</label>
+            <textarea id="tokenOutput" class="result" readonly></textarea>
+            <button class="copy-btn" onclick="copiarToken()">Copiar al Portapapeles</button>
+        </div>
+
+        <hr style="margin: 40px 0; border: 0; border-top: 1px solid #e5e7eb;">
+
+        <h2 style="color: #991b1b;">🔑 Generador de Hash (Reset de Contraseñas)</h2>
+        <p style="font-size: 13px; color: #6b7280; text-align: center; margin-bottom: 20px;">
+            Ingresa una nueva contraseña para generar su "huella digital" (Hash BCrypt) y pegarla en Firebase.
+            <br><i>(Nota: Las contraseñas en BCrypt NO se pueden recuperar, solo se pueden sobrescribir).</i>
+        </p>
+
+        <div class="form-group">
+            <label>Nueva Contraseña a Hashear:</label>
+            <div style="display: flex; gap: 10px;">
+                <input type="text" id="newPasswordInput" placeholder="Ej: MiNuevaClave123" style="flex: 1;">
+                <button onclick="document.getElementById('newPasswordInput').value='CF1234'"
+                    style="width: auto; padding: 0 15px; background: #6b7280; font-size: 12px;">Usar CF1234</button>
+            </div>
+        </div>
+
+        <button onclick="generarHashBCrypt()" style="background-color: #ef4444;">Generar Hash BCrypt</button>
+
+        <div class="result-box" id="hashResultContainer">
+            <label style="color: #b91c1c;">✅ Hash Generado (Copia esto a Firestore):</label>
+            <textarea id="hashOutput" class="result" style="border-color: #ef4444; background: #fff1f2; height: 80px;"
+                readonly></textarea>
+            <button class="copy-btn" style="background: #ef4444;" onclick="copiarHash()">Copiar Hash al
+                Portapapeles</button>
+        </div>
+    </div>
+
+    <script>
+        function generarToken() {
+            // 1. Recolectar datos
+            const secretKey = document.getElementById('secretKey').value;
+            const payload = {
+                maxEmployees: parseInt(document.getElementById('maxEmployees').value, 10),
+                bufferPercentage: parseInt(document.getElementById('bufferPercentage').value, 10) || 0,
+                expirationDate: document.getElementById('expirationDate').value,
+                providerName: document.getElementById('providerName').value,
+                providerPhone: document.getElementById('providerPhone').value,
+                issueDate: new Date().toISOString() // Fecha de hoy para auditoría
+            };
+
+            // 2. Convertir JSON a String
+            const jsonString = JSON.stringify(payload);
+
+            // 3. Encriptar usando AES (Algoritmo seguro)
+            const encrypted = CryptoJS.AES.encrypt(jsonString, secretKey).toString();
+
+            // 4. Mostrar en pantalla
+            const output = document.getElementById('tokenOutput');
+            output.value = encrypted;
+            document.getElementById('resultContainer').style.display = 'block';
+        }
+
+        function generarHashBCrypt() {
+            const password = document.getElementById('newPasswordInput').value.trim();
+
+            if (!password) {
+                alert("Por favor, ingresa una contraseña.");
+                return;
+            }
+
+            // Identificar la librería (puede estar en dcodeIO.bcrypt o bcrypt)
+            let bLib = null;
+            if (typeof dcodeIO !== 'undefined' && dcodeIO.bcrypt) bLib = dcodeIO.bcrypt;
+            else if (typeof bcrypt !== 'undefined') bLib = bcrypt;
+
+            if (!bLib) {
+                alert("⚠️ Error: La librería de seguridad no ha cargado. Revisa tu conexión a internet o intenta recargar la página.");
+                return;
+            }
+
+            try {
+                // Generar el hash de forma síncrona (10 rondas)
+                const salt = bLib.genSaltSync(10);
+                const hash = bLib.hashSync(password, salt);
+
+                const output = document.getElementById('hashOutput');
+                output.value = hash;
+                document.getElementById('hashResultContainer').style.display = 'block';
+            } catch (error) {
+                console.error("Error al generar hash:", error);
+                alert("❌ Error interno: " + error.message);
+            }
+        }
+
+        function copiarHash() {
+            const output = document.getElementById('hashOutput');
+            output.select();
+            document.execCommand('copy');
+            alert("¡Hash copiado! Ahora pégalo en el campo adminPassword de Firestore.");
+        }
+
+        function copiarToken() {
+            const output = document.getElementById('tokenOutput');
+            output.select();
+            document.execCommand('copy');
+            alert("¡Token copiado al portapapeles! Listo para enviar por WhatsApp.");
+        }
+    </script>
+
+</body>
+
+</html>

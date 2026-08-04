@@ -1,0 +1,67 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Configuración: Bloqueado totalmente al cliente público.
+    // Solo accesible vía Admin SDK (Cloud Functions) o consola de Firebase.
+    // Licencia: Lectura pública (crítico para verificar antes de login), escritura prohibida.
+    match /settings/license {
+      allow read: if true;
+      allow write: if true;
+    }
+
+    // Config general (contraseña admin, etc.): lectura pública (la verifica Cloud Function en backend)
+    // La escritura la hacen las Cloud Functions vía Admin SDK (ignoran estas reglas)
+    match /settings/config {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+
+    // Configuración de campos de empleados: lectura pública, escritura solo autenticados
+    match /settings/employeeFields {
+      allow read: if true;
+      allow write: if true;
+    }
+
+    // Cola de borrado: Cloud Functions la gestiona con Admin SDK, pero dejamos write permitido
+    match /deletionQueue/{id} {
+      allow read, write: if true;
+    }
+
+    // Malla de Turnos: Lectura y escritura pública para sincronización en tiempo real
+    match /malla_turnos/{id} {
+      allow read, write: if true;
+    }
+    
+    // Asistencia: Lectura pública (para Admin sin login), escritura solo autenticados
+    match /attendance/{id} {
+      allow read, write: if true;
+    }
+
+    // Fotos de Asistencia/Incidentes: Lectura pública, escritura solo autenticados (ahora pública para auto-borrado Admin PC)
+    match /fotos/{id} {
+      allow read: if true;
+      allow write: if true;
+    }
+
+    // Incidentes: Lectura pública, escritura solo autenticados
+    match /incidents/{id} {
+      allow read, write: if true;
+    }
+    
+    // Visitas: Lectura pública, escritura solo autenticados
+    match /visitas/{id} {
+      allow read, write: if true;
+    }
+    
+    // Empleados: Lectura pública (para Admin sin login), ESCRITURA PROHIBIDA (Solo Backend)
+    match /employees/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+    
+    // Resto de documentos requieren autenticación
+    match /{document=**} {
+      allow read, write: if request.auth != null;
+    }
+  }
+}

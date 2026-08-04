@@ -26,19 +26,40 @@ export const ROTATION_SCHEMES = {
     'COMODIN': { name: 'Relievista / Comodín (Rotativo Libre)', type: 'ROTATIVO' }
 };
 
+export const DEFAULT_CONTRACT_ROTATION_PATTERNS = {
+    'FINCA_LA_GLORIA': '2D-2N-2X',
+    'EDIFICIO_CENTRAL': '2D-2N-2X',
+    'PARQUE_ALFA': '2D-2N-2X',
+    'ALMACEN_DIURNO': 'SOLO_DIA_12H',
+    'RELIEVISTA': 'COMODIN'
+};
+
 export const INITIAL_CONTRACTS = [
-    { id: 'FINCA_LA_GLORIA', name: 'Finca La Gloria', postType: '24_7', defaultRotationPattern: '2D-2N-2X', totalPosts: 1, guardsNeeded: 3, description: '1 Puesto 24/7 (3 Vigilantes Fijos en Rotación 2D-2N-2X)', posts: ['Portería Principal'] },
+    { id: 'FINCA_LA_GLORIA', name: 'Finca La Gloria', postType: '24_7', defaultRotationPattern: '2D-2N-2X', totalPosts: 4, guardsNeeded: 12, description: '4 Puestos 24/7 (12 Vigilantes Fijos en Rotación 2D-2N-2X)', posts: ['Portería Principal', 'Recorredor 1', 'Recorredor 2', 'Portería 2'] },
     { id: 'EDIFICIO_CENTRAL', name: 'Edificio Central PH', postType: '24_7', defaultRotationPattern: '2D-2N-2X', totalPosts: 2, guardsNeeded: 6, description: '2 Puestos 24/7 (6 Vigilantes Fijos en Rotación 2D-2N-2X)', posts: ['Portería 1', 'Portería 2'] },
     { id: 'PARQUE_ALFA', name: 'Parque Industrial Alfa', postType: '24_7', defaultRotationPattern: '2D-2N-2X', totalPosts: 3, guardsNeeded: 9, description: '3 Puestos 24/7 (9 Vigilantes Fijos en Rotación 2D-2N-2X)', posts: ['Portería 1', 'Portería 2', 'Recorredor'] },
     { id: 'ALMACEN_DIURNO', name: 'Almacén Comercial (Solo Día)', postType: '12_DIA', defaultRotationPattern: 'SOLO_DIA_12H', totalPosts: 1, guardsNeeded: 1, preferredReliefGuardId: 'V004', description: '1 Puesto Diurno 12h (1 Vigilante Fijo Día + Comodín en Descansos)', posts: ['Acceso Peatonal'] },
-    { id: 'RELIEVISTA', name: 'Pool Comodines / Relievistas', postType: 'ROTATIVO', defaultRotationPattern: 'COMODIN', totalPosts: 0, guardsNeeded: 6, description: 'Personal de reemplazo libre para incapacidades, vacaciones y licencias', posts: [] }
+    { id: 'RELIEVISTA', name: 'Pool Comodines / Relievistas', postType: 'ROTATIVO', defaultRotationPattern: 'COMODIN', totalPosts: 0, guardsNeeded: 5, description: 'Personal de reemplazo libre para incapacidades, vacaciones y licencias', posts: [] }
 ];
 
 export const INITIAL_GUARDS = [
-    // Finca La Gloria (1 Puesto 24/7 -> 3 Vigilantes Fijos: Carlos Mario, John Jairo, Luis Fernando)
+    // Finca La Gloria (4 Puestos 24/7 -> 12 Vigilantes Fijos: 3 por puesto, offsets 0, 2, 4)
+    // Portería Principal
     { id: 'V001', cedula: '1012345671', name: 'Carlos Mario Restrepo', type: 'FIJO', contractId: 'FINCA_LA_GLORIA', rotationPattern: '2D-2N-2X', rotationOffset: 0 },
     { id: 'V002', cedula: '1012345672', name: 'John Jairo Bermúdez', type: 'FIJO', contractId: 'FINCA_LA_GLORIA', rotationPattern: '2D-2N-2X', rotationOffset: 2 },
     { id: 'V003', cedula: '1012345673', name: 'Luis Fernando Gómez', type: 'FIJO', contractId: 'FINCA_LA_GLORIA', rotationPattern: '2D-2N-2X', rotationOffset: 4 },
+    // Recorredor 1
+    { id: 'V004', cedula: '1012345674', name: 'Hernán Darío Valencia', type: 'FIJO', contractId: 'FINCA_LA_GLORIA', rotationPattern: '2D-2N-2X', rotationOffset: 0 },
+    { id: 'V011', cedula: '1012345681', name: 'Camilo Ernesto Ruiz', type: 'FIJO', contractId: 'FINCA_LA_GLORIA', rotationPattern: '2D-2N-2X', rotationOffset: 2 },
+    { id: 'V012', cedula: '1012345682', name: 'Mateo Cardona', type: 'FIJO', contractId: 'FINCA_LA_GLORIA', rotationPattern: '2D-2N-2X', rotationOffset: 4 },
+    // Recorredor 2
+    { id: 'V022', cedula: '1012345692', name: 'Santiago Montoya', type: 'FIJO', contractId: 'FINCA_LA_GLORIA', rotationPattern: '2D-2N-2X', rotationOffset: 0 },
+    { id: 'V023', cedula: '1012345693', name: 'Manuel José Gaviria', type: 'FIJO', contractId: 'FINCA_LA_GLORIA', rotationPattern: '2D-2N-2X', rotationOffset: 2 },
+    { id: 'V024', cedula: '1012345694', name: 'Rodrigo Antonio Cano', type: 'FIJO', contractId: 'FINCA_LA_GLORIA', rotationPattern: '2D-2N-2X', rotationOffset: 4 },
+    // Portería 2
+    { id: 'V101', cedula: '1098765431', name: 'Javier Alonso Parra', type: 'FIJO', contractId: 'FINCA_LA_GLORIA', rotationPattern: '2D-2N-2X', rotationOffset: 0 },
+    { id: 'V103', cedula: '1098765433', name: 'Felipe Henao', type: 'FIJO', contractId: 'FINCA_LA_GLORIA', rotationPattern: '2D-2N-2X', rotationOffset: 2 },
+    { id: 'V104', cedula: '1098765434', name: 'Cristian Camilo Marín', type: 'FIJO', contractId: 'FINCA_LA_GLORIA', rotationPattern: '2D-2N-2X', rotationOffset: 4 },
 
     // Almacén Comercial (1 Puesto Diurno 12h -> 1 Vigilante Fijo Día)
     { id: 'V025', cedula: '1012345695', name: 'Alba Lucía Ospina', type: 'FIJO', contractId: 'ALMACEN_DIURNO', rotationPattern: 'SOLO_DIA_12H', rotationOffset: 0 },
@@ -62,13 +83,6 @@ export const INITIAL_GUARDS = [
     { id: 'V020', cedula: '1012345690', name: 'David Alejandro Ríos', type: 'FIJO', contractId: 'PARQUE_ALFA', rotationPattern: '2D-2N-2X', rotationOffset: 2 },
     { id: 'V021', cedula: '1012345691', name: 'Gabriel Jaime Soto', type: 'FIJO', contractId: 'PARQUE_ALFA', rotationPattern: '2D-2N-2X', rotationOffset: 4 },
 
-    // Pool de Comodines / Relievistas Libre (Se usan solo para incapacidades, vacaciones y licencias)
-    { id: 'V004', cedula: '1012345674', name: 'Hernán Darío Valencia (Comodín)', type: 'RELIEVISTA', contractId: 'RELIEVISTA', rotationPattern: 'COMODIN', rotationOffset: 0 },
-    { id: 'V011', cedula: '1012345681', name: 'Camilo Ernesto Ruiz (Comodín)', type: 'RELIEVISTA', contractId: 'RELIEVISTA', rotationPattern: 'COMODIN', rotationOffset: 0 },
-    { id: 'V012', cedula: '1012345682', name: 'Mateo Cardona (Comodín)', type: 'RELIEVISTA', contractId: 'RELIEVISTA', rotationPattern: 'COMODIN', rotationOffset: 0 },
-    { id: 'V022', cedula: '1012345692', name: 'Santiago Montoya (Comodín)', type: 'RELIEVISTA', contractId: 'RELIEVISTA', rotationPattern: 'COMODIN', rotationOffset: 0 },
-    { id: 'V023', cedula: '1012345693', name: 'Manuel José Gaviria (Comodín)', type: 'RELIEVISTA', contractId: 'RELIEVISTA', rotationPattern: 'COMODIN', rotationOffset: 0 },
-    { id: 'V024', cedula: '1012345694', name: 'Rodrigo Antonio Cano (Comodín)', type: 'RELIEVISTA', contractId: 'RELIEVISTA', rotationPattern: 'COMODIN', rotationOffset: 0 },
-    { id: 'V101', cedula: '1098765431', name: 'Javier Alonso Parra (Comodín)', type: 'RELIEVISTA', contractId: 'RELIEVISTA', rotationPattern: 'COMODIN', rotationOffset: 0 },
+    // Pool de Comodines / Relievistas Libre (Alexander Ramírez queda disponible)
     { id: 'V102', cedula: '1098765432', name: 'Alexander Ramírez (Comodín)', type: 'RELIEVISTA', contractId: 'RELIEVISTA', rotationPattern: 'COMODIN', rotationOffset: 0 }
 ];

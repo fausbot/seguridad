@@ -15,7 +15,7 @@ export function generateRotationSchedule(guard, year, month) {
         return schedule;
     }
 
-    const pattern = guard.rotationPattern || '4D-4N-2X';
+    const pattern = guard.rotationPattern || '2D-2N-2X';
     const offset = guard.rotationOffset || 0;
 
     let sequence = [];

@@ -1,0 +1,39 @@
+==================================================
+REPORTE DE DETECCIÓN DE WHATSAPP: Colegio Andino
+Generado el: 26/05/2026 a las 18:25:56
+Fecha límite de borrado: todo lo anterior al 01/01/2026
+Origen de datos: Exportación de Chat (.txt)
+==================================================
+
+RESUMEN GENERAL DEL CHAT (HISTORIAL COMPLETO ESCANEADO):
+- Mensajes de texto totales: 4,304
+- Imágenes/Fotos totales: 0
+- Videos totales: 0
+- Documentos totales: 3
+- Audios/Mensajes de voz totales: 0
+- Stickers totales: 0
+
+TOTAL DE ELEMENTOS ESCANEADOS: 4,307
+
+--------------------------------------------------
+ELEMENTOS A ELIMINAR (Anteriores al 01/01/2026):
+--------------------------------------------------
+- Mensajes de texto: 3,640
+- Imágenes/Fotos: 0
+- Videos: 0
+- Documentos: 1
+- Audios/Mensajes de voz: 0
+- Stickers: 0
+
+TOTAL DE ELEMENTOS A ELIMINAR: 3,641
+TOTAL DE ELEMENTOS A CONSERVAR (2026 en adelante): 666
+
+DOCUMENTOS Y ADJUNTOS DETECTADOS A ELIMINAR:
+  01. Adjunto/Documento: "+57 314 4244178: ‎Sup. Andino.vcf (archivo adjunto)..."
+
+==================================================
+ESTADO DE SEGURIDAD: FASE 1 (SOLO DETECTAR)
+==================================================
+> NINGÚN MENSAJE O ARCHIVO HA SIDO ELIMINADO TODAVÍA.
+> Este reporte sirve para validar el alcance exacto de la limpieza.
+==================================================
