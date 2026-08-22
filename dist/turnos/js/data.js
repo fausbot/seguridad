@@ -23,7 +23,7 @@ export const SHIFT_TYPES = {
 
 export const ROTATION_SCHEMES = {
     '2D-2N-2X': { name: '2 Días Día - 2 Días Noche - 2 Descansos (24/7 Rotativo)', type: '24_7' },
-    '4D-4N-2X': { name: '4 Días Día - 4 Días Noche - 2 Descansos (24/7 Rotativo)', type: '24_7' },
+    '4D-4N-2X': { name: 'Turno 4x4x2 (4 Días Día - 4 Días Noche - 2 Descansos | 2 Vigilantes + Comodín en Descansos)', type: '24_7_4X4', fixedGuardsPerPost: 2 },
     'SOLO_DIA_12H': { name: 'Solo Diurno 5D-2X (06:00 - 18:00 | Máx 60h + Comodín en 2 Descansos)', type: '12_DIA' },
     'SOLO_NOCHE_12H': { name: 'Solo Nocturno 5N-2X (18:00 - 06:00 | Máx 60h + Comodín en 2 Descansos)', type: '12_NOCHE' },
     'COMODIN': { name: 'Relievista / Comodín (Rotativo Libre)', type: 'ROTATIVO' }
@@ -38,11 +38,71 @@ export const DEFAULT_CONTRACT_ROTATION_PATTERNS = {
 };
 
 export const INITIAL_CONTRACTS = [
-    { id: 'FINCA_LA_GLORIA', name: 'Finca La Gloria', postType: '24_7', defaultRotationPattern: '2D-2N-2X', totalPosts: 4, guardsNeeded: 12, description: '4 Puestos 24/7 (12 Vigilantes Fijos en Rotación 2D-2N-2X)', posts: ['Portería Principal', 'Recorredor 1', 'Recorredor 2', 'Portería 2'] },
-    { id: 'EDIFICIO_CENTRAL', name: 'Edificio Central PH', postType: '24_7', defaultRotationPattern: '2D-2N-2X', totalPosts: 2, guardsNeeded: 6, description: '2 Puestos 24/7 (6 Vigilantes Fijos en Rotación 2D-2N-2X)', posts: ['Portería 1', 'Portería 2'] },
-    { id: 'PARQUE_ALFA', name: 'Parque Industrial Alfa', postType: '24_7', defaultRotationPattern: '2D-2N-2X', totalPosts: 3, guardsNeeded: 9, description: '3 Puestos 24/7 (9 Vigilantes Fijos en Rotación 2D-2N-2X)', posts: ['Portería 1', 'Portería 2', 'Recorredor'] },
-    { id: 'ALMACEN_DIURNO', name: 'Almacén Comercial (Solo Día)', postType: '12_DIA', defaultRotationPattern: 'SOLO_DIA_12H', totalPosts: 1, guardsNeeded: 1, preferredReliefGuardId: 'V004', description: '1 Puesto Diurno 12h (1 Vigilante Fijo Día + Comodín en Descansos)', posts: ['Acceso Peatonal'] },
-    { id: 'RELIEVISTA', name: 'Pool Comodines / Relievistas', postType: 'ROTATIVO', defaultRotationPattern: 'COMODIN', totalPosts: 0, guardsNeeded: 5, description: 'Personal de reemplazo libre para incapacidades, vacaciones y licencias', posts: [] }
+    {
+        id: 'FINCA_LA_GLORIA',
+        name: 'Finca La Gloria',
+        postType: '24_7',
+        defaultRotationPattern: '2D-2N-2X',
+        totalPosts: 4,
+        guardsNeeded: 12,
+        description: '4 Puestos 24/7 (12 Vigilantes Fijos en Rotación)',
+        posts: [
+            { id: 'FINCA_LA_GLORIA_P1', name: 'Portería Principal', rotationPattern: '2D-2N-2X', guardsNeeded: 3 },
+            { id: 'FINCA_LA_GLORIA_P2', name: 'Recorredor 1', rotationPattern: '2D-2N-2X', guardsNeeded: 3 },
+            { id: 'FINCA_LA_GLORIA_P3', name: 'Recorredor 2', rotationPattern: '2D-2N-2X', guardsNeeded: 3 },
+            { id: 'FINCA_LA_GLORIA_P4', name: 'Portería 2', rotationPattern: '2D-2N-2X', guardsNeeded: 3 }
+        ]
+    },
+    {
+        id: 'EDIFICIO_CENTRAL',
+        name: 'Edificio Central PH',
+        postType: '24_7',
+        defaultRotationPattern: '2D-2N-2X',
+        totalPosts: 2,
+        guardsNeeded: 6,
+        description: '2 Puestos 24/7 (6 Vigilantes Fijos en Rotación)',
+        posts: [
+            { id: 'EDIFICIO_CENTRAL_P1', name: 'Portería 1', rotationPattern: '2D-2N-2X', guardsNeeded: 3 },
+            { id: 'EDIFICIO_CENTRAL_P2', name: 'Portería 2', rotationPattern: '2D-2N-2X', guardsNeeded: 3 }
+        ]
+    },
+    {
+        id: 'PARQUE_ALFA',
+        name: 'Parque Industrial Alfa',
+        postType: '24_7',
+        defaultRotationPattern: '2D-2N-2X',
+        totalPosts: 3,
+        guardsNeeded: 9,
+        description: '3 Puestos 24/7 (9 Vigilantes Fijos en Rotación)',
+        posts: [
+            { id: 'PARQUE_ALFA_P1', name: 'Portería 1', rotationPattern: '2D-2N-2X', guardsNeeded: 3 },
+            { id: 'PARQUE_ALFA_P2', name: 'Portería 2', rotationPattern: '2D-2N-2X', guardsNeeded: 3 },
+            { id: 'PARQUE_ALFA_P3', name: 'Recorredor', rotationPattern: '2D-2N-2X', guardsNeeded: 3 }
+        ]
+    },
+    {
+        id: 'ALMACEN_DIURNO',
+        name: 'Almacén Comercial (Solo Día)',
+        postType: '12_DIA',
+        defaultRotationPattern: 'SOLO_DIA_12H',
+        totalPosts: 1,
+        guardsNeeded: 1,
+        preferredReliefGuardId: 'V004',
+        description: '1 Puesto Diurno 12h (1 Vigilante Fijo Día + Comodín en Descansos)',
+        posts: [
+            { id: 'ALMACEN_DIURNO_P1', name: 'Acceso Peatonal', rotationPattern: 'SOLO_DIA_12H', guardsNeeded: 1 }
+        ]
+    },
+    {
+        id: 'RELIEVISTA',
+        name: 'Pool Comodines / Relievistas',
+        postType: 'ROTATIVO',
+        defaultRotationPattern: 'COMODIN',
+        totalPosts: 0,
+        guardsNeeded: 5,
+        description: 'Personal de reemplazo libre para incapacidades, vacaciones y licencias',
+        posts: []
+    }
 ];
 
 export const INITIAL_GUARDS = [
@@ -93,3 +153,4 @@ export const INITIAL_GUARDS = [
 export let guardReliefMap = {};
 export let contractReliefMap = {};
 export let reliefConflictMap = {};
+export let reliefFixedGuardMap = {};

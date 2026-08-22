@@ -14,9 +14,9 @@
 
     <!-- SheetJS CDN para exportación a Excel -->
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-  <script type="module" crossorigin src="/assets/turnos-98rml1lN.js"></script>
+  <script type="module" crossorigin src="/assets/turnos-DjVEDk-c.js"></script>
   <link rel="modulepreload" crossorigin href="/assets/index.esm-CnYbVsjb.js">
-  <link rel="stylesheet" crossorigin href="/assets/turnos-DSGU_a6z.css">
+  <link rel="stylesheet" crossorigin href="/assets/turnos-D0QVzBPs.css">
 <link rel="manifest" href="/manifest.webmanifest"></head>
 <body>
 
@@ -185,7 +185,7 @@
                     <span>🏢</span> Crear Nueva Sede
                 </button>
                 <button class="btn btn-secondary" id="btnAddGuard">
-                    <span>➕</span> Nuevo Vigilante
+                    <span>👤</span> Nuevo / Editar Vigilante
                 </button>
                 <button class="btn btn-secondary" id="btnResetDefaults" style="border:1px solid rgba(239,68,68,0.4); color:#fca5a5;" title="Restablecer todos los datos a la configuración inicial de fábrica">
                     <span>↺</span> Restablecer Datos
@@ -358,12 +358,31 @@
         </div>
     </div>
 
-    <!-- Modal 3: Agregar Nuevo Vigilante -->
+    <!-- Modal 3: Crear / Editar Vigilante -->
     <div class="modal-overlay" id="addGuardModal">
         <div class="modal-card">
             <div class="modal-header">
-                <div class="modal-title">Agregar Nuevo Vigilante</div>
+                <div class="modal-title" id="addGuardModalTitle">👤 Nuevo / Editar Vigilante</div>
                 <button class="close-btn close-modal-btn">&times;</button>
+            </div>
+
+            <!-- Selector de Modo: Crear / Editar -->
+            <div style="display:flex; background:rgba(255,255,255,0.05); padding:4px; border-radius:10px; margin-bottom:1rem; border:1px solid rgba(255,255,255,0.1);">
+                <button type="button" id="btnGuardModeCreate" style="flex:1; border-radius:8px; font-weight:700; background:linear-gradient(135deg,#3b82f6,#2563eb); color:#fff; border:none; padding:0.5rem; cursor:pointer;">
+                    ➕ Crear Nuevo Vigilante
+                </button>
+                <button type="button" id="btnGuardModeEdit" style="flex:1; border-radius:8px; font-weight:700; background:transparent; color:#9ca3af; border:none; padding:0.5rem; cursor:pointer;">
+                    ✏️ Editar / Mover Vigilante Existente
+                </button>
+            </div>
+
+            <!-- Buscador en vivo para modo Editar -->
+            <div id="guardSearchContainer" style="display:none; background:rgba(59,130,246,0.08); border:1px solid rgba(59,130,246,0.25); border-radius:10px; padding:0.75rem 1rem; margin-bottom:1rem;">
+                <label style="font-size:0.8rem; font-weight:700; color:#93c5fd; display:block; margin-bottom:0.4rem;">
+                    🔎 Buscar Vigilante a Editar (Escribe Nombre o Cédula):
+                </label>
+                <input type="text" id="guardSearchInput" class="form-input" placeholder="Ej: Carlos, Alexander, 1098..." style="width:100%; font-size:0.9rem; background:rgba(0,0,0,0.3); border-color:rgba(59,130,246,0.4);">
+                <select id="guardSearchSelect" class="form-select" size="4" style="display:none; margin-top:0.5rem; width:100%; font-size:0.85rem; background:#0f172a; color:#fff; border-color:#3b82f6;"></select>
             </div>
 
             <form id="addGuardForm" style="display:flex; flex-direction:column; gap:1rem;">
@@ -390,6 +409,11 @@
                     <select id="newContract" class="form-select" style="width:100%;"></select>
                 </div>
 
+                <div id="newGuardPostGroup">
+                    <label style="display:block; font-weight:600; margin-bottom:0.3rem;">Puesto de Trabajo Asignado:</label>
+                    <select id="newGuardPostSelect" class="form-select" style="width:100%;"></select>
+                </div>
+
                 <div>
                     <label style="display:block; font-weight:600; margin-bottom:0.3rem;">Fecha de Ingreso del Vigilante:</label>
                     <input type="date" id="newGuardStartDate" class="form-input" style="width:100%;" value="2026-01-01" required>
@@ -397,7 +421,7 @@
 
                 <div style="display:flex; justify-content:flex-end; gap:0.75rem; margin-top:0.5rem;">
                     <button type="button" class="btn btn-secondary close-modal-btn">Cancelar</button>
-                    <button type="submit" class="btn btn-success">Guardar Vigilante</button>
+                    <button type="submit" class="btn btn-success" id="btnGuardSubmit">➕ Crear Vigilante</button>
                 </div>
             </form>
         </div>

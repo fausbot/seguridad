@@ -1,6 +1,6 @@
 // Controlador Principal de la Aplicación (UI, Eventos y Renderizado)
 import { COLOMBIA_HOLIDAYS, isHoliday, isSunday } from './holidays.js';
-import { INITIAL_GUARDS, INITIAL_CONTRACTS, NOVELTIES_CATALOG, SHIFT_TYPES, ROTATION_SCHEMES, DEFAULT_CONTRACT_ROTATION_PATTERNS, guardReliefMap, contractReliefMap, reliefConflictMap } from './data.js';
+import { INITIAL_GUARDS, INITIAL_CONTRACTS, NOVELTIES_CATALOG, SHIFT_TYPES, ROTATION_SCHEMES, DEFAULT_CONTRACT_ROTATION_PATTERNS, guardReliefMap, contractReliefMap, reliefConflictMap, reliefFixedGuardMap } from './data.js';
 import { generateRotationSchedule, findBestReliefCandidates } from './scheduler.js';
 import { calculateGuardPayroll } from './payroll.js';
 import { db, ROSTER_DOC_REF, setDoc, onSnapshot, doc } from './firebase-store.js';
@@ -8,7 +8,7 @@ import { db, ROSTER_DOC_REF, setDoc, onSnapshot, doc } from './firebase-store.js
 export let masterSchedule = {};
 export let reliefContractMap = {};
 export let guardDailyContractMap = {};
-export { guardReliefMap, contractReliefMap, reliefConflictMap };
+export { guardReliefMap, contractReliefMap, reliefConflictMap, reliefFixedGuardMap };
 export let guardsState = [...INITIAL_GUARDS];
 export let contractsState = [...INITIAL_CONTRACTS];
 
@@ -22,6 +22,9 @@ let isRemoteUpdating = false;
 let isWaitingForCloudData = false;
 let isResetting = false;
 let desiredReliefPoolSize = 5;
+
+let currentGuardModalMode = 'CREATE';
+let currentEditingGuardId = null;
 
 
 // IDs de los vigilantes y contratos de fábrica para detectar datos sin modificar
@@ -547,12 +550,18 @@ function updateSyncBadge(type, message) {
 
 function getGuardsNeededForContract(contract) {
     if (!contract) return 0;
-    if (contract.id === 'RELIEVISTA') return 3; // 3 vigilantes base del Pool Comodines
-    const postsCount = (contract.posts && contract.posts.length > 0) ? contract.posts.length : (contract.totalPosts || 1);
-    const pattern = contract.defaultRotationPattern || '2D-2N-2X';
-    let factor = 3; // 3 Vigilantes Fijos por puesto 24/7 (rotación 2D-2N-2X)
-    if (pattern.startsWith('SOLO_')) factor = 1; // 1 Vigilante Fijo por puesto 12h
-    return postsCount * factor;
+    if (contract.id === 'RELIEVISTA') return 3;
+    if (!contract.posts || contract.posts.length === 0) {
+        return (contract.totalPosts || 1) * 3;
+    }
+
+    return contract.posts.reduce((sum, p) => {
+        if (typeof p === 'string') return sum + 3;
+        let factor = 3;
+        if (p.rotationPattern === '4D-4N-2X') factor = 2;
+        else if (p.rotationPattern && p.rotationPattern.startsWith('SOLO_')) factor = 1;
+        return sum + factor;
+    }, 0);
 }
 
 function ensureContractGuards(contract, overwriteSchedule = true) {
@@ -561,39 +570,37 @@ function ensureContractGuards(contract, overwriteSchedule = true) {
     const neededCount = getGuardsNeededForContract(contract);
     contract.guardsNeeded = neededCount;
 
-    // Preservar la asignación explícita de vigilantes para reflejar faltantes reales de fijos y comodines
-    contract.guardsNeeded = neededCount;
+    const postsList = (contract.posts && Array.isArray(contract.posts) && contract.posts.length > 0)
+        ? contract.posts
+        : [{ id: `${contract.id}_P1`, name: 'Portería 1', rotationPattern: contract.defaultRotationPattern || '2D-2N-2X' }];
 
-    const finalFixed = guardsState.filter(g => g.contractId === contract.id && g.type === 'FIJO');
-    const is247 = (contract.postType === '24_7' || (contract.defaultRotationPattern &&
-        (contract.defaultRotationPattern.includes('24_7') ||
-         contract.defaultRotationPattern.includes('2D-2N-2X') ||
-         contract.defaultRotationPattern.includes('4D-4N-2X'))));
+    postsList.forEach(postObj => {
+        const pId = typeof postObj === 'object' ? postObj.id : postObj;
+        const pPattern = typeof postObj === 'object' ? postObj.rotationPattern : (contract.defaultRotationPattern || '2D-2N-2X');
 
-    // Respetar el patrón ya configurado en el contrato; solo asignar default si no existe
-    const pattern = contract.defaultRotationPattern || (is247 ? '2D-2N-2X' : 'SOLO_DIA_12H');
-    contract.defaultRotationPattern = pattern;
+        const postGuards = guardsState.filter(g => g.contractId === contract.id && g.type === 'FIJO' && (g.postId === pId || (!g.postId && postsList.length === 1)));
 
-    finalFixed.forEach((guard, index) => {
-        const patternChanged = (guard.rotationPattern !== pattern);
-        guard.rotationPattern = pattern;
-        if (pattern === '2D-2N-2X') {
-            // 3 guardias por puesto, offset de 2 días entre cada uno
-            guard.rotationOffset = (index % 3) * 2;
-        } else if (pattern === '4D-4N-2X') {
-            // 3 guardias por puesto, offset de 4 días entre cada uno (ciclo de 10)
-            guard.rotationOffset = (index % 3) * 4;
-        } else if (pattern.startsWith('SOLO_')) {
-            guard.rotationOffset = (index % 2) * 5;
-        }
+        postGuards.forEach((guard, postGuardIndex) => {
+            const patternChanged = (guard.rotationPattern !== pPattern);
+            guard.rotationPattern = pPattern;
+            if (!guard.postId) guard.postId = pId;
 
-        if (overwriteSchedule || patternChanged || !masterSchedule[guard.id] || Object.keys(masterSchedule[guard.id]).length === 0) {
-            masterSchedule[guard.id] = masterSchedule[guard.id] || {};
-            for (let m = 0; m < 12; m++) {
-                const rot = generateRotationSchedule(guard, currentYear, m);
-                Object.assign(masterSchedule[guard.id], rot);
+            if (pPattern === '2D-2N-2X') {
+                guard.rotationOffset = (postGuardIndex % 3) * 2;
+            } else if (pPattern === '4D-4N-2X') {
+                guard.rotationOffset = (postGuardIndex % 2) * 4;
+            } else if (pPattern.startsWith('SOLO_')) {
+                guard.rotationOffset = (postGuardIndex % 2) * 5;
             }
-        }
+
+            if (overwriteSchedule || patternChanged || !masterSchedule[guard.id] || Object.keys(masterSchedule[guard.id]).length === 0) {
+                masterSchedule[guard.id] = masterSchedule[guard.id] || {};
+                for (let m = 0; m < 12; m++) {
+                    const rot = generateRotationSchedule(guard, currentYear, m);
+                    Object.assign(masterSchedule[guard.id], rot);
+                }
+            }
+        });
     });
 
     guardsState.filter(g => g.type === 'RELIEVISTA').forEach(guard => {
@@ -628,6 +635,15 @@ function ensureScheduleForYear(year) {
     });
 }
 
+export function isContractSelected(contractId) {
+    if (!selectedContractFilter || selectedContractFilter === 'ALL') return true;
+    if (selectedContractFilter === 'NONE') return false;
+    if (Array.isArray(selectedContractFilter)) {
+        return selectedContractFilter.includes(contractId);
+    }
+    return selectedContractFilter === contractId;
+}
+
 function populateContractDropdowns() {
     const filterSelect = document.getElementById('contractFilter');
     const newGuardContractSelect = document.getElementById('newContract');
@@ -654,7 +670,7 @@ function populateContractDropdowns() {
         }
 
         if (c.id !== 'RELIEVISTA') {
-            const isChecked = selectedContractFilter === 'ALL' || selectedContractFilter === c.id;
+            const isChecked = isContractSelected(c.id);
             multiHTML += `<label style="display:flex; align-items:center; gap:0.5rem; padding:0.3rem 0.4rem; border-radius:6px; cursor:pointer; font-size:0.82rem; color:#e2e8f0; transition:background 0.15s;" onmouseover="this.style.background='rgba(99,102,241,0.12)'" onmouseout="this.style.background=''">
                 <input type="checkbox" data-contract-id="${c.id}" ${isChecked ? 'checked' : ''} style="accent-color:#6366f1; width:15px; height:15px; cursor:pointer;">
                 <span>${c.name}</span>
@@ -676,10 +692,13 @@ function populateContractDropdowns() {
         multiSelectOptions.querySelectorAll('input[type="checkbox"]').forEach(cb => {
             cb.addEventListener('change', () => {
                 const checkedIds = Array.from(multiSelectOptions.querySelectorAll('input[type="checkbox"]:checked')).map(el => el.dataset.contractId);
-                if (checkedIds.length === 0 || checkedIds.length === contractsState.filter(c => c.id !== 'RELIEVISTA').length) {
+                const allValidContracts = contractsState.filter(c => c.id !== 'RELIEVISTA');
+                if (checkedIds.length === 0) {
+                    selectedContractFilter = 'NONE';
+                } else if (checkedIds.length === allValidContracts.length) {
                     selectedContractFilter = 'ALL';
                 } else {
-                    selectedContractFilter = checkedIds[0]; // Por ahora usamos el primero chequeado para compatibilidad
+                    selectedContractFilter = checkedIds;
                 }
                 updateMultiSelectLabel();
                 refreshAllViews();
@@ -693,6 +712,19 @@ function updateMultiSelectLabel() {
     if (!label) return;
     if (selectedContractFilter === 'ALL') {
         label.textContent = '🏢 Todos los Contratos y Sedes';
+    } else if (selectedContractFilter === 'NONE') {
+        label.textContent = '🏢 Ninguna Sede (0 Seleccionadas)';
+    } else if (Array.isArray(selectedContractFilter)) {
+        if (selectedContractFilter.length === 1) {
+            const c = contractsState.find(x => x.id === selectedContractFilter[0]);
+            label.textContent = c ? `🏢 ${c.name}` : '🏢 1 Sede Seleccionada';
+        } else {
+            const names = selectedContractFilter.map(id => {
+                const c = contractsState.find(x => x.id === id);
+                return c ? c.name : id;
+            }).join(', ');
+            label.textContent = `🏢 ${selectedContractFilter.length} Sedes (${names})`;
+        }
     } else {
         const c = contractsState.find(x => x.id === selectedContractFilter);
         label.textContent = c ? `🏢 ${c.name}` : '🏢 Sede Seleccionada';
@@ -710,38 +742,65 @@ function setupInitialSchedules() {
 }
 
 // Helpers para la creación y edición dinámica de puestos
-function createPostInputRow(postName = '') {
+function createPostInputRow(postData = {}) {
+    const postName = typeof postData === 'string' ? postData : (postData.name || '');
+    const rotationPattern = typeof postData === 'object' && postData.rotationPattern ? postData.rotationPattern : '2D-2N-2X';
+    const postId = typeof postData === 'object' && postData.id ? postData.id : '';
+
     const row = document.createElement('div');
     row.className = 'post-input-row';
-    row.style.cssText = 'display:flex; gap:0.5rem; align-items:center;';
+    row.style.cssText = 'display:flex; gap:0.5rem; align-items:center; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.1); border-radius:8px; padding:0.4rem 0.5rem; margin-bottom:0.4rem;';
     row.innerHTML = `
-        <input type="text" class="form-input post-name-input" style="flex:1;" value="${postName}" placeholder="Nombre del puesto (ej. Portería 1)" required>
-        <button type="button" class="btn btn-danger btn-remove-post" style="padding:0.3rem 0.6rem;">🗑️</button>
+        <input type="hidden" class="post-id-input" value="${postId}">
+        <input type="text" class="form-input post-name-input" style="flex:1; min-width:130px; font-size:0.85rem;" value="${postName}" placeholder="Nombre del puesto (ej. Portería 1)" required>
+        <select class="form-select post-scheme-select" style="flex:1.2; font-size:0.8rem; background:rgba(15,23,42,0.9); color:#38bdf8; border:1px solid rgba(56,189,248,0.4);">
+            <option value="2D-2N-2X" ${rotationPattern === '2D-2N-2X' ? 'selected' : ''}>2D-2N-2X (24/7 | 3 Vig.)</option>
+            <option value="4D-4N-2X" ${rotationPattern === '4D-4N-2X' ? 'selected' : ''}>4x4x2 (24/7 | 2 Vig. + Comodín)</option>
+            <option value="SOLO_DIA_12H" ${rotationPattern === 'SOLO_DIA_12H' ? 'selected' : ''}>Solo Día 12h (1 Vig. Día)</option>
+            <option value="SOLO_NOCHE_12H" ${rotationPattern === 'SOLO_NOCHE_12H' ? 'selected' : ''}>Solo Noche 12h (1 Vig. Noche)</option>
+        </select>
+        <button type="button" class="btn btn-danger btn-remove-post" style="padding:0.25rem 0.5rem; font-size:0.8rem;" title="Eliminar puesto">🗑️</button>
     `;
     return row;
 }
 
-function getPostsFromContainer(containerElem) {
-    const inputs = containerElem.querySelectorAll('.post-name-input');
+function getPostsFromContainer(containerElem, contractId = '') {
+    const rows = containerElem.querySelectorAll('.post-input-row');
     const posts = [];
-    inputs.forEach(inp => {
-        const val = inp.value.trim();
-        if (val) posts.push(val);
+    rows.forEach((row, idx) => {
+        const nameInp = row.querySelector('.post-name-input');
+        const schemeSel = row.querySelector('.post-scheme-select');
+        const idInp = row.querySelector('.post-id-input');
+        const name = nameInp ? nameInp.value.trim() : `Puesto ${idx + 1}`;
+        const rotationPattern = schemeSel ? schemeSel.value : '2D-2N-2X';
+        const id = (idInp && idInp.value) ? idInp.value : `${contractId || 'POST'}_P${idx + 1}_${Date.now()}`;
+        
+        let guardsNeeded = 3;
+        if (rotationPattern === '4D-4N-2X') guardsNeeded = 2;
+        else if (rotationPattern.startsWith('SOLO_')) guardsNeeded = 1;
+
+        if (name) {
+            posts.push({ id, name, rotationPattern, guardsNeeded });
+        }
     });
-    return posts.length > 0 ? posts : ['Puesto 1'];
+
+    return posts.length > 0 ? posts : [{ id: `${contractId || 'POST'}_P1`, name: 'Puesto 1', rotationPattern: '2D-2N-2X', guardsNeeded: 3 }];
 }
 
-function updateCalcSummary(schemePattern, postsCount, summaryElem) {
-    const is247 = (schemePattern === '4D-4N-2X' || schemePattern === '2D-2N-2X');
-    const factor = is247 ? 3 : 1;
-    const totalNeeded = postsCount * factor;
-    const modeText = is247 ? '24/7 (Continuo Día y Noche)' : '12 Horas (Solo Día o Solo Noche)';
+function updateCalcSummary(containerElem, summaryElem) {
+    const posts = getPostsFromContainer(containerElem);
+    let totalGuardsNeeded = 0;
+    let postDetails = [];
+
+    posts.forEach(p => {
+        totalGuardsNeeded += p.guardsNeeded;
+        postDetails.push(`• <strong>${p.name}</strong>: ${p.rotationPattern} (${p.guardsNeeded} vigilante${p.guardsNeeded > 1 ? 's' : ''})`);
+    });
 
     summaryElem.innerHTML = `
-        <strong>Cálculo Automático de Cobertura:</strong><br>
-        • Modalidad: <strong>${modeText}</strong><br>
-        • ${postsCount} Puesto(s) de Trabajo × ${factor} Vigilantes/Puesto = 
-        <span style="font-size:1rem; font-weight:800; color:#10b981;">${totalNeeded} Vigilantes Requeridos</span>
+        <strong>Cálculo Automático por Puesto de Trabajo:</strong><br>
+        ${postDetails.join('<br>')}<br>
+        Total Requerido en Sede: <span style="font-size:1.05rem; font-weight:800; color:#10b981;">${totalGuardsNeeded} Vigilantes Fijos</span>
     `;
 }
 
@@ -751,19 +810,171 @@ function loadContractIntoEditForm(contractId) {
 
     document.getElementById('editContractName').value = contract.name;
     document.getElementById('editContractStartDate').value = contract.startDate || '2026-01-01';
-    document.getElementById('editContractScheme').value = contract.defaultRotationPattern;
 
     const container = document.getElementById('editContractPostsContainer');
     container.innerHTML = '';
 
-    const posts = contract.posts && contract.posts.length > 0 ? contract.posts : Array.from({ length: contract.totalPosts || 1 }, (_, i) => `Puesto ${i + 1}`);
-    posts.forEach(pName => {
-        const row = createPostInputRow(pName);
+    const posts = contract.posts && contract.posts.length > 0 
+        ? contract.posts 
+        : Array.from({ length: contract.totalPosts || 1 }, (_, i) => ({ id: `${contractId}_P${i+1}`, name: `Puesto ${i + 1}`, rotationPattern: contract.defaultRotationPattern || '2D-2N-2X', guardsNeeded: 3 }));
+
+    posts.forEach(postData => {
+        const row = createPostInputRow(postData);
         container.appendChild(row);
     });
 
     const summaryElem = document.getElementById('editContractCalcSummary');
-    updateCalcSummary(contract.defaultRotationPattern, posts.length, summaryElem);
+    updateCalcSummary(container, summaryElem);
+}
+
+function setGuardModalMode(mode, targetGuard = null) {
+    currentGuardModalMode = mode;
+    const btnCreate = document.getElementById('btnGuardModeCreate');
+    const btnEdit = document.getElementById('btnGuardModeEdit');
+    const searchContainer = document.getElementById('guardSearchContainer');
+    const titleElem = document.getElementById('addGuardModalTitle');
+    const submitBtn = document.getElementById('btnGuardSubmit');
+    const searchInput = document.getElementById('guardSearchInput');
+    const searchSelect = document.getElementById('guardSearchSelect');
+
+    if (mode === 'CREATE') {
+        currentEditingGuardId = null;
+        if (btnCreate) {
+            btnCreate.style.background = 'linear-gradient(135deg,#3b82f6,#2563eb)';
+            btnCreate.style.color = '#fff';
+        }
+        if (btnEdit) {
+            btnEdit.style.background = 'transparent';
+            btnEdit.style.color = '#9ca3af';
+        }
+        if (searchContainer) searchContainer.style.display = 'none';
+        if (titleElem) titleElem.innerText = '➕ Crear Nuevo Vigilante';
+        if (submitBtn) {
+            submitBtn.innerText = '➕ Crear Vigilante';
+            submitBtn.className = 'btn btn-success';
+        }
+        document.getElementById('newCedula').value = '';
+        document.getElementById('newCedula').readOnly = false;
+        document.getElementById('newName').value = '';
+        document.getElementById('newType').value = 'FIJO';
+        const contractSelect = document.getElementById('newContract');
+        if (contractSelect) contractSelect.disabled = false;
+        updatePostSelectForNewGuard();
+    } else {
+        if (btnCreate) {
+            btnCreate.style.background = 'transparent';
+            btnCreate.style.color = '#9ca3af';
+        }
+        if (btnEdit) {
+            btnEdit.style.background = 'linear-gradient(135deg,#3b82f6,#2563eb)';
+            btnEdit.style.color = '#fff';
+        }
+        if (searchContainer) searchContainer.style.display = 'block';
+        if (titleElem) titleElem.innerText = '✏️ Editar / Mover Vigilante';
+        if (submitBtn) {
+            submitBtn.innerText = '💾 Guardar Cambios';
+            submitBtn.className = 'btn btn-primary';
+        }
+        if (searchInput) {
+            searchInput.value = '';
+            searchInput.focus();
+        }
+        if (searchSelect) searchSelect.style.display = 'none';
+
+        if (targetGuard) {
+            loadGuardIntoModalForm(targetGuard);
+        }
+    }
+}
+
+function filterGuardsForModalSearch(query) {
+    const searchSelect = document.getElementById('guardSearchSelect');
+    if (!searchSelect) return;
+
+    const q = query.trim().toLowerCase();
+    if (!q) {
+        searchSelect.style.display = 'none';
+        return;
+    }
+
+    const matches = guardsState.filter(g => g.name.toLowerCase().includes(q) || g.cedula.includes(q));
+
+    if (matches.length === 0) {
+        searchSelect.innerHTML = `<option disabled style="color:#ef4444;">⚠️ No se encontraron vigilantes con "${query}"</option>`;
+        searchSelect.style.display = 'block';
+        return;
+    }
+
+    let optionsHTML = '';
+    matches.forEach(g => {
+        const typeLabel = g.type === 'RELIEVISTA' ? 'Comodín' : 'Fijo';
+        const c = contractsState.find(cnt => cnt.id === g.contractId);
+        const contractLabel = c ? c.name : (g.contractId === 'RELIEVISTA' ? 'Pool Comodines' : 'Sin Sede');
+        optionsHTML += `<option value="${g.id}">${g.name} (C.C. ${g.cedula}) — [${typeLabel} | ${contractLabel}]</option>`;
+    });
+
+    searchSelect.innerHTML = optionsHTML;
+    searchSelect.style.display = 'block';
+}
+
+function loadGuardIntoModalForm(guard) {
+    currentEditingGuardId = guard.id;
+    document.getElementById('newCedula').value = guard.cedula || '';
+    document.getElementById('newCedula').readOnly = true;
+    document.getElementById('newName').value = guard.name.replace(/\s*\(Comodín\)/gi, '').trim();
+    document.getElementById('newType').value = guard.type || 'FIJO';
+
+    const contractSelect = document.getElementById('newContract');
+    if (contractSelect) {
+        if (guard.type === 'RELIEVISTA') {
+            contractSelect.value = 'RELIEVISTA';
+            contractSelect.disabled = true;
+        } else {
+            contractSelect.disabled = false;
+            contractSelect.value = guard.contractId || (contractSelect.options[0] ? contractSelect.options[0].value : '');
+        }
+    }
+
+    updatePostSelectForNewGuard();
+
+    const postSelect = document.getElementById('newGuardPostSelect');
+    if (postSelect && guard.postId) {
+        const pId = typeof guard.postId === 'object' ? guard.postId.id : guard.postId;
+        postSelect.value = pId;
+    }
+
+    if (guard.startDate) {
+        document.getElementById('newGuardStartDate').value = guard.startDate;
+    }
+}
+
+function updatePostSelectForNewGuard() {
+    const contractSelect = document.getElementById('newContract');
+    const postSelect = document.getElementById('newGuardPostSelect');
+    const postGroup = document.getElementById('newGuardPostGroup');
+    if (!contractSelect || !postSelect || !postGroup) return;
+
+    const contractId = contractSelect.value;
+    if (contractId === 'RELIEVISTA') {
+        postGroup.style.display = 'none';
+        return;
+    }
+
+    const contract = contractsState.find(c => c.id === contractId);
+    if (!contract || !contract.posts || contract.posts.length === 0) {
+        postGroup.style.display = 'none';
+        return;
+    }
+
+    postGroup.style.display = 'block';
+    let optionsHTML = '';
+    contract.posts.forEach((p, idx) => {
+        const pId = typeof p === 'object' ? p.id : `${contractId}_P${idx+1}`;
+        const pName = typeof p === 'object' ? p.name : p;
+        const pScheme = typeof p === 'object' ? p.rotationPattern : (contract.defaultRotationPattern || '2D-2N-2X');
+        optionsHTML += `<option value="${pId}">${pName} — [Regla: ${pScheme}]</option>`;
+    });
+    postSelect.innerHTML = optionsHTML;
 }
 
 export function closeModal() {
@@ -942,6 +1153,16 @@ function setupEventListeners() {
         });
     }
 
+    // Botón "Desmarcar Todas" / "Borrar Todas"
+    const btnClearAll = document.getElementById('btnClearAllSedesToggle');
+    if (btnClearAll) {
+        btnClearAll.addEventListener('click', () => {
+            selectedContractFilter = 'NONE';
+            populateContractDropdowns();
+            refreshAllViews();
+        });
+    }
+
     document.querySelectorAll('.tab-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
             const targetBtn = e.currentTarget;
@@ -975,15 +1196,54 @@ function setupEventListeners() {
         });
     }
 
-    document.getElementById('btnAddGuard').addEventListener('click', () => {
-        populateContractDropdowns();
-        document.getElementById('newCedula').value = '';
-        document.getElementById('newName').value = '';
-        document.getElementById('newType').value = 'FIJO';
-        const contractSelect = document.getElementById('newContract');
-        contractSelect.disabled = false;
-        document.getElementById('addGuardModal').classList.add('active');
-    });
+    const btnAddGuardElem = document.getElementById('btnAddGuard');
+    if (btnAddGuardElem) {
+        btnAddGuardElem.addEventListener('click', () => {
+            populateContractDropdowns();
+            setGuardModalMode('CREATE');
+            const modal = document.getElementById('addGuardModal');
+            if (modal) modal.classList.add('active');
+        });
+    }
+
+    const btnGuardModeCreate = document.getElementById('btnGuardModeCreate');
+    if (btnGuardModeCreate) {
+        btnGuardModeCreate.addEventListener('click', () => {
+            setGuardModalMode('CREATE');
+        });
+    }
+
+    const btnGuardModeEdit = document.getElementById('btnGuardModeEdit');
+    if (btnGuardModeEdit) {
+        btnGuardModeEdit.addEventListener('click', () => {
+            setGuardModalMode('EDIT');
+        });
+    }
+
+    const guardSearchInput = document.getElementById('guardSearchInput');
+    if (guardSearchInput) {
+        guardSearchInput.addEventListener('input', (e) => {
+            filterGuardsForModalSearch(e.target.value);
+        });
+    }
+
+    const guardSearchSelect = document.getElementById('guardSearchSelect');
+    if (guardSearchSelect) {
+        guardSearchSelect.addEventListener('change', (e) => {
+            const guardId = e.target.value;
+            const guard = guardsState.find(g => g.id === guardId);
+            if (guard) {
+                loadGuardIntoModalForm(guard);
+            }
+        });
+    }
+
+    const newContractSelect = document.getElementById('newContract');
+    if (newContractSelect) {
+        newContractSelect.addEventListener('change', () => {
+            updatePostSelectForNewGuard();
+        });
+    }
 
     const newTypeSelect = document.getElementById('newType');
     if (newTypeSelect) {
@@ -999,16 +1259,23 @@ function setupEventListeners() {
                     if (firstValidOption) contractSelect.value = firstValidOption.value;
                 }
             }
+            updatePostSelectForNewGuard();
         });
     }
 
-    document.getElementById('btnAddContract').addEventListener('click', () => {
-        const container = document.getElementById('newContractPostsContainer');
-        container.innerHTML = '';
-        container.appendChild(createPostInputRow('Portería 1'));
-        updateCalcSummary(document.getElementById('newContractScheme').value, 1, document.getElementById('newContractCalcSummary'));
-        document.getElementById('addContractModal').classList.add('active');
-    });
+    const btnAddContractElem = document.getElementById('btnAddContract');
+    if (btnAddContractElem) {
+        btnAddContractElem.addEventListener('click', () => {
+            const container = document.getElementById('newContractPostsContainer');
+            if (container) {
+                container.innerHTML = '';
+                container.appendChild(createPostInputRow({ name: 'Portería 1', rotationPattern: '2D-2N-2X' }));
+                updateCalcSummary(container, document.getElementById('newContractCalcSummary'));
+            }
+            const modal = document.getElementById('addContractModal');
+            if (modal) modal.classList.add('active');
+        });
+    }
 
     document.getElementById('btnManageContracts').addEventListener('click', () => {
         populateContractDropdowns();
@@ -1023,7 +1290,7 @@ function setupEventListeners() {
         loadContractIntoEditForm(e.target.value);
     });
 
-    // Delegación de eventos para eliminar filas de puestos en modales
+    // Delegación de eventos para eliminar filas de puestos en modales y cambios de rotación por puesto
     document.addEventListener('click', (e) => {
         if (e.target && e.target.classList.contains('btn-remove-post')) {
             const row = e.target.closest('.post-input-row');
@@ -1031,12 +1298,26 @@ function setupEventListeners() {
             if (container.children.length > 1) {
                 row.remove();
                 if (container.id === 'newContractPostsContainer') {
-                    updateCalcSummary(document.getElementById('newContractScheme').value, container.children.length, document.getElementById('newContractCalcSummary'));
+                    updateCalcSummary(container, document.getElementById('newContractCalcSummary'));
                 } else if (container.id === 'editContractPostsContainer') {
-                    updateCalcSummary(document.getElementById('editContractScheme').value, container.children.length, document.getElementById('editContractCalcSummary'));
+                    updateCalcSummary(container, document.getElementById('editContractCalcSummary'));
                 }
             } else {
                 alert('Debe conservar al menos 1 puesto de trabajo por sede.');
+            }
+        }
+    });
+
+    document.addEventListener('change', (e) => {
+        if (e.target && e.target.classList.contains('post-scheme-select')) {
+            const row = e.target.closest('.post-input-row');
+            if (row && row.parentElement) {
+                const container = row.parentElement;
+                if (container.id === 'newContractPostsContainer') {
+                    updateCalcSummary(container, document.getElementById('newContractCalcSummary'));
+                } else if (container.id === 'editContractPostsContainer') {
+                    updateCalcSummary(container, document.getElementById('editContractCalcSummary'));
+                }
             }
         }
     });
@@ -1045,34 +1326,23 @@ function setupEventListeners() {
     document.getElementById('btnAddPostFieldNew').addEventListener('click', () => {
         const container = document.getElementById('newContractPostsContainer');
         const count = container.children.length + 1;
-        container.appendChild(createPostInputRow(`Portería ${count}`));
-        updateCalcSummary(document.getElementById('newContractScheme').value, container.children.length, document.getElementById('newContractCalcSummary'));
+        container.appendChild(createPostInputRow({ name: `Portería ${count}`, rotationPattern: '2D-2N-2X' }));
+        updateCalcSummary(container, document.getElementById('newContractCalcSummary'));
     });
 
     // Agregar nuevo campo de puesto en modal de edición
     document.getElementById('btnAddPostFieldEdit').addEventListener('click', () => {
         const container = document.getElementById('editContractPostsContainer');
         const count = container.children.length + 1;
-        container.appendChild(createPostInputRow(`Puesto ${count}`));
-        updateCalcSummary(document.getElementById('editContractScheme').value, container.children.length, document.getElementById('editContractCalcSummary'));
-    });
-
-    // Escuchar cambios de esquema para actualizar el cálculo dinámico
-    document.getElementById('newContractScheme').addEventListener('change', (e) => {
-        const count = document.getElementById('newContractPostsContainer').children.length;
-        updateCalcSummary(e.target.value, count, document.getElementById('newContractCalcSummary'));
-    });
-
-    document.getElementById('editContractScheme').addEventListener('change', (e) => {
-        const count = document.getElementById('editContractPostsContainer').children.length;
-        updateCalcSummary(e.target.value, count, document.getElementById('editContractCalcSummary'));
+        container.appendChild(createPostInputRow({ name: `Puesto ${count}`, rotationPattern: '2D-2N-2X' }));
+        updateCalcSummary(container, document.getElementById('editContractCalcSummary'));
     });
 
     document.querySelectorAll('.close-modal-btn').forEach(btn => {
         btn.addEventListener('click', closeModal);
     });
 
-    // Form Add Guard (Validación de Cédula Duplicada + Comodín sin Finca Fija)
+    // Form Add / Edit Guard (Creación y Edición Unificada)
     document.getElementById('addGuardForm').addEventListener('submit', (e) => {
         e.preventDefault();
         const cedula = document.getElementById('newCedula').value.trim();
@@ -1081,11 +1351,13 @@ function setupEventListeners() {
         let contractId = document.getElementById('newContract').value;
         const startDate = document.getElementById('newGuardStartDate').value || '2026-01-01';
 
-        // 🛑 REGLA 2: No se permiten dos vigilantes con la misma cédula
-        const existingGuard = guardsState.find(g => g.cedula.trim() === cedula);
-        if (existingGuard) {
-            alert(`⚠️ Error: Ya existe un vigilante registrado con la Cédula ${cedula} (${existingGuard.name}). No se permiten cédulas duplicadas.`);
-            return;
+        // 🛑 REGLA 2: No se permiten dos vigilantes con la misma cédula en modo creación
+        if (currentGuardModalMode === 'CREATE') {
+            const existingGuard = guardsState.find(g => g.cedula.trim() === cedula);
+            if (existingGuard) {
+                alert(`⚠️ Error: Ya existe un vigilante registrado con la Cédula ${cedula} (${existingGuard.name}). No se permiten cédulas duplicadas.`);
+                return;
+            }
         }
 
         // 🛑 REGLA 1: Si es Comodín (RELIEVISTA), no asociar a ninguna finca fija
@@ -1094,10 +1366,61 @@ function setupEventListeners() {
         }
 
         const contract = contractsState.find(c => c.id === contractId);
-        const rotationPattern = (type === 'RELIEVISTA') ? 'COMODIN' : (contract ? (contract.defaultRotationPattern || '2D-2N-2X') : '2D-2N-2X');
+        let rotationPattern = (type === 'RELIEVISTA') ? 'COMODIN' : '2D-2N-2X';
+        let postId = document.getElementById('newGuardPostSelect') ? document.getElementById('newGuardPostSelect').value : '';
+
+        if (type !== 'RELIEVISTA' && contract) {
+            const foundPost = (contract.posts && Array.isArray(contract.posts)) ? contract.posts.find(p => typeof p === 'object' && p.id === postId) : null;
+            if (foundPost) {
+                rotationPattern = foundPost.rotationPattern || '2D-2N-2X';
+            } else {
+                rotationPattern = contract.defaultRotationPattern || '2D-2N-2X';
+            }
+        }
+
+        let rotationOffset = 0;
+        if (type !== 'RELIEVISTA' && contract) {
+            const existingPostGuards = guardsState.filter(g => g.contractId === contractId && (g.postId === postId || (!g.postId && postId === '')) && g.type === 'FIJO' && g.id !== currentEditingGuardId);
+            const postGuardIndex = existingPostGuards.length;
+
+            if (rotationPattern === '2D-2N-2X') {
+                rotationOffset = (postGuardIndex % 3) * 2;
+            } else if (rotationPattern === '4D-4N-2X') {
+                rotationOffset = (postGuardIndex % 2) * 4;
+            } else if (rotationPattern.startsWith('SOLO_')) {
+                rotationOffset = (postGuardIndex % 2) * 5;
+            }
+        }
 
         const cleanName = rawName.replace(/\s*\(Comodín\)/gi, '').trim();
         const finalName = (type === 'RELIEVISTA') ? `${cleanName} (Comodín)` : cleanName;
+
+        if (currentGuardModalMode === 'EDIT' && currentEditingGuardId) {
+            const guard = guardsState.find(g => g.id === currentEditingGuardId);
+            if (guard) {
+                guard.name = finalName;
+                guard.type = type;
+                guard.contractId = contractId;
+                guard.postId = postId;
+                guard.rotationPattern = rotationPattern;
+                guard.rotationOffset = rotationOffset;
+                guard.startDate = startDate;
+
+                masterSchedule[guard.id] = masterSchedule[guard.id] || {};
+                for (let m = 0; m < 12; m++) {
+                    const rot = generateRotationSchedule(guard, currentYear, m);
+                    Object.assign(masterSchedule[guard.id], rot);
+                }
+
+                if (contract) ensureContractGuards(contract);
+
+                saveAppState();
+                closeModal();
+                refreshAllViews();
+                alert(`✓ Vigilante ${finalName} actualizado exitosamente (${type === 'RELIEVISTA' ? 'Pool Comodines' : contract.name}).`);
+                return;
+            }
+        }
 
         const newId = `V${String(guardsState.length + 1).padStart(3, '0')}`;
         const newGuard = {
@@ -1106,8 +1429,9 @@ function setupEventListeners() {
             name: finalName,
             type,
             contractId,
+            postId,
             rotationPattern,
-            rotationOffset: 0,
+            rotationOffset,
             startDate
         };
 
@@ -1118,26 +1442,28 @@ function setupEventListeners() {
             Object.assign(masterSchedule[newId], rot);
         }
 
+        if (contract) ensureContractGuards(contract);
+
         saveAppState();
         closeModal();
         refreshAllViews();
         alert(`✓ Vigilante ${finalName} creado exitosamente como ${type === 'RELIEVISTA' ? 'Comodín (Pool sin finca fija)' : contract ? contract.name : 'Sede'}.`);
     });
 
-    // Form Add Contract (Crear Negocio/Sede con Puestos y Fecha de Inicio)
+    // Form Add Contract (Crear Negocio/Sede con Puestos y Rotación por Puesto)
     document.getElementById('addContractForm').addEventListener('submit', (e) => {
         e.preventDefault();
-        const name = document.getElementById('newContractName').value;
+        const name = document.getElementById('newContractName').value.trim();
         const startDate = document.getElementById('newContractStartDate').value || '2026-01-01';
-        const defaultRotationPattern = document.getElementById('newContractScheme').value;
+        const id = name.toUpperCase().replace(/[^A-Z0-9]/g, '_');
         const postsContainer = document.getElementById('newContractPostsContainer');
-        const posts = getPostsFromContainer(postsContainer);
+        const posts = getPostsFromContainer(postsContainer, id);
         const totalPosts = posts.length;
 
-        const id = name.toUpperCase().replace(/[^A-Z0-9]/g, '_');
+        const defaultRotationPattern = posts[0] ? posts[0].rotationPattern : '2D-2N-2X';
         const postType = defaultRotationPattern.startsWith('SOLO_DIA') ? '12_DIA' : (defaultRotationPattern.startsWith('SOLO_NOCHE') ? '12_NOCHE' : '24_7');
 
-        const tempContract = { defaultRotationPattern, posts, totalPosts };
+        const tempContract = { id, name, posts, totalPosts };
         const guardsNeeded = getGuardsNeededForContract(tempContract);
 
         const newContract = {
@@ -1150,7 +1476,7 @@ function setupEventListeners() {
             totalPosts,
             posts,
             guardsNeeded,
-            description: `Servicio ${postType === '24_7' ? '24/7' : '12h'} con ${totalPosts} puesto(s) desde ${startDate}`
+            description: `Servicio con ${totalPosts} puesto(s) configurados por rotación individual desde ${startDate}`
         };
 
         contractsState.push(newContract);
@@ -1160,10 +1486,10 @@ function setupEventListeners() {
         populateContractDropdowns();
         closeModal();
         refreshAllViews();
-        alert(`Sede "${name}" creada desde ${startDate} con ${totalPosts} puesto(s) de trabajo.`);
+        alert(`✓ Sede "${name}" creada exitosamente desde ${startDate} con ${totalPosts} puesto(s) de trabajo.`);
     });
 
-    // Form Edit Contract (Guardar cambios de Sede, Puestos y Fecha)
+    // Form Edit Contract (Guardar cambios de Sede, Puestos y Rotación por Puesto)
     document.getElementById('editContractForm').addEventListener('submit', (e) => {
         e.preventDefault();
         const contractId = document.getElementById('editContractSelect').value;
@@ -1172,12 +1498,12 @@ function setupEventListeners() {
 
         const newName = document.getElementById('editContractName').value.trim();
         const newStartDate = document.getElementById('editContractStartDate').value || '2026-01-01';
-        const newScheme = document.getElementById('editContractScheme').value;
         const postsContainer = document.getElementById('editContractPostsContainer');
-        const newPosts = getPostsFromContainer(postsContainer);
+        const newPosts = getPostsFromContainer(postsContainer, contractId);
         const newTotalPosts = newPosts.length;
 
-        const postType = newScheme.startsWith('SOLO_DIA') ? '12_DIA' : (newScheme.startsWith('SOLO_NOCHE') ? '12_NOCHE' : '24_7');
+        const defaultRotationPattern = newPosts[0] ? newPosts[0].rotationPattern : '2D-2N-2X';
+        const postType = defaultRotationPattern.startsWith('SOLO_DIA') ? '12_DIA' : (defaultRotationPattern.startsWith('SOLO_NOCHE') ? '12_NOCHE' : '24_7');
 
         contract.name = newName;
         contract.startDate = newStartDate;
@@ -1525,19 +1851,23 @@ function renderRosterGrid() {
     tableHeader.innerHTML = `<tr>${headerHTML}</tr>`;
 
     let filteredGuards = guardsState;
-    if (selectedContractFilter !== 'ALL') {
+    if (selectedContractFilter === 'NONE') {
+        filteredGuards = [];
+    } else if (selectedContractFilter !== 'ALL') {
         filteredGuards = guardsState.filter(g => {
-            if (g.contractId === selectedContractFilter) return true;
+            if (isContractSelected(g.contractId)) return true;
 
             for (const item of dateRange) {
                 const dateStr = item.dateStr;
-                if (guardDailyContractMap[`${g.id}_${dateStr}`] === selectedContractFilter) return true;
+                const dailyContract = guardDailyContractMap[`${g.id}_${dateStr}`];
+                if (dailyContract && isContractSelected(dailyContract)) return true;
 
                 if (g.type === 'RELIEVISTA') {
                     const sch = masterSchedule[g.id] || {};
                     const shift = sch[dateStr];
                     if (shift === 'D-REL' || shift === 'N-REL' || shift === 'IN-D-REL' || shift === 'IN-N-REL') {
-                        if (reliefContractMap[`${g.id}_${dateStr}`] === selectedContractFilter) {
+                        const relContract = reliefContractMap[`${g.id}_${dateStr}`];
+                        if (relContract && isContractSelected(relContract)) {
                             return true;
                         }
                     }
@@ -1552,7 +1882,7 @@ function renderRosterGrid() {
     // Para cada contrato (respetando el filtro), agregar filas vacantes por cada fijo faltante
     contractsState.forEach(contract => {
         if (contract.id === 'RELIEVISTA') return;
-        if (selectedContractFilter !== 'ALL' && selectedContractFilter !== contract.id) return;
+        if (!isContractSelected(contract.id)) return;
 
         const needed = getGuardsNeededForContract(contract);
         const assignedFixed = guardsState.filter(g => g.contractId === contract.id && g.type === 'FIJO');
@@ -1643,11 +1973,24 @@ function renderRosterGrid() {
 
         let postNameDisplay = 'Pool Comodines';
         if (guard.type === 'FIJO' && contract.id !== 'RELIEVISTA') {
-            const fixedInContract = guardsState.filter(g => g.contractId === contract.id && g.type === 'FIJO');
-            const guardIndexInContract = fixedInContract.findIndex(g => g.id === guard.id);
-            const postsList = contract.posts && contract.posts.length > 0 ? contract.posts : ['Portería Principal'];
-            const pIdx = guardIndexInContract >= 0 ? Math.floor(guardIndexInContract / 3) % postsList.length : 0;
-            postNameDisplay = postsList[pIdx] || `Puesto ${pIdx + 1}`;
+            if (guard.postId) {
+                const foundPost = (contract.posts && Array.isArray(contract.posts)) ? contract.posts.find(p => typeof p === 'object' ? p.id === guard.postId : p === guard.postId) : null;
+                if (foundPost) {
+                    postNameDisplay = typeof foundPost === 'object' ? foundPost.name : foundPost;
+                } else {
+                    postNameDisplay = guard.postId;
+                }
+            } else {
+                const fixedInContract = guardsState.filter(g => g.contractId === contract.id && g.type === 'FIJO');
+                const guardIndexInContract = fixedInContract.findIndex(g => g.id === guard.id);
+                const postsList = contract.posts && contract.posts.length > 0 ? contract.posts : ['Portería Principal'];
+                const pIdx = guardIndexInContract >= 0 ? Math.floor(guardIndexInContract / 3) % postsList.length : 0;
+                const rawP = postsList[pIdx];
+                postNameDisplay = typeof rawP === 'object' ? rawP.name : (rawP || `Puesto ${pIdx + 1}`);
+            }
+        }
+        if (typeof postNameDisplay === 'object' && postNameDisplay !== null) {
+            postNameDisplay = postNameDisplay.name || 'Portería 1';
         }
 
         const postBadge = `
@@ -1672,17 +2015,22 @@ function renderRosterGrid() {
             const { dateObj, dateStr, month } = item;
             let shiftCode = sch[dateStr] || 'X';
 
-            const activeContractOnDate = guardDailyContractMap[`${guard.id}_${dateStr}`] || guard.contractId;
+            let activeContractOnDate = guard.contractId;
+            if (guard.type === 'RELIEVISTA') {
+                activeContractOnDate = reliefContractMap[`${guard.id}_${dateStr}`] || 'RELIEVISTA';
+            } else {
+                activeContractOnDate = guardDailyContractMap[`${guard.id}_${dateStr}`] || guard.contractId;
+            }
+
             let isBelongingToSelectedFilter = true;
 
-            if (selectedContractFilter !== 'ALL' && selectedContractFilter !== 'RELIEVISTA') {
-                if (activeContractOnDate !== selectedContractFilter) {
-                    isBelongingToSelectedFilter = false;
-                    if (guard.type === 'RELIEVISTA' && ['D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(shiftCode)) {
-                        if (reliefContractMap[`${guard.id}_${dateStr}`] === selectedContractFilter) {
-                            isBelongingToSelectedFilter = true;
-                        }
+            if (selectedContractFilter !== 'ALL' && selectedContractFilter !== 'NONE') {
+                if (guard.type === 'RELIEVISTA') {
+                    if (activeContractOnDate !== 'RELIEVISTA') {
+                        isBelongingToSelectedFilter = isContractSelected(activeContractOnDate);
                     }
+                } else {
+                    isBelongingToSelectedFilter = isContractSelected(activeContractOnDate);
                 }
             }
 
@@ -2082,6 +2430,46 @@ export function recalculateGuardRotationFromDate(guard, resetStartDateStr) {
     syncReliefShiftsForGuard(guard.id);
 }
 
+function getGuardPostId(guard) {
+    if (!guard) return '';
+    if (typeof guard.postId === 'object' && guard.postId !== null) return guard.postId.id || guard.postId.name || '';
+    if (typeof guard.postId === 'string') return guard.postId;
+    return '';
+}
+
+function getMissingReliefShiftForGuardRest(fixedGuard, dateStr) {
+    if (!fixedGuard || !fixedGuard.contractId || fixedGuard.contractId === 'RELIEVISTA') return 'D-REL';
+
+    const fixedGuardPostId = getGuardPostId(fixedGuard);
+    const sameContractFixedGuards = guardsState.filter(g => g.id !== fixedGuard.id && g.type === 'FIJO' && g.contractId === fixedGuard.contractId);
+
+    let samePostGuards = sameContractFixedGuards.filter(g => {
+        const gPostId = getGuardPostId(g);
+        return (!gPostId || !fixedGuardPostId || gPostId === fixedGuardPostId);
+    });
+
+    if (samePostGuards.length === 0) {
+        samePostGuards = sameContractFixedGuards;
+    }
+
+    if (samePostGuards.length > 0) {
+        let hasDayWorking = false;
+        let hasNightWorking = false;
+
+        samePostGuards.forEach(otherGuard => {
+            const shift = masterSchedule[otherGuard.id] ? masterSchedule[otherGuard.id][dateStr] : null;
+            if (shift === 'D') hasDayWorking = true;
+            if (shift === 'N') hasNightWorking = true;
+        });
+
+        if (hasDayWorking && !hasNightWorking) return 'N-REL';
+        if (hasNightWorking && !hasDayWorking) return 'D-REL';
+    }
+
+    if (fixedGuard.rotationPattern === 'SOLO_NOCHE_12H') return 'N-REL';
+    return 'D-REL';
+}
+
 export function syncReliefShiftsForGuard(fixedGuardId) {
     const fixedGuard = guardsState.find(g => g.id === fixedGuardId);
     if (!fixedGuard) return;
@@ -2096,13 +2484,10 @@ export function syncReliefShiftsForGuard(fixedGuardId) {
     masterSchedule[subGuardId] = masterSchedule[subGuardId] || {};
     const subSchedule = masterSchedule[subGuardId];
 
-    const contract = contractsState.find(c => c.id === fixedGuard.contractId);
-    const isNightContract = contract ? (contract.shiftType && contract.shiftType.includes('NOCHE')) : false;
-    const reliefShiftCode = isNightContract ? 'N-REL' : 'D-REL';
-
-    // 1. Limpiar turnos D-REL/N-REL anteriores del comodín asociados a este contrato
+    // 1. Limpiar únicamente los turnos D-REL/N-REL anteriores del comodín vinculados ESPECÍFICAMENTE a este vigilante fijo
     Object.keys(subSchedule).forEach(dateStr => {
-        if (reliefContractMap[`${subGuardId}_${dateStr}`] === fixedGuard.contractId) {
+        if (reliefFixedGuardMap[`${subGuardId}_${dateStr}`] === fixedGuardId) {
+            delete reliefFixedGuardMap[`${subGuardId}_${dateStr}`];
             delete reliefContractMap[`${subGuardId}_${dateStr}`];
             delete reliefConflictMap[`${fixedGuardId}_${dateStr}`];
             subSchedule[dateStr] = 'X';
@@ -2113,13 +2498,14 @@ export function syncReliefShiftsForGuard(fixedGuardId) {
     Object.keys(fixedSchedule).forEach(dateStr => {
         if (fixedSchedule[dateStr] === 'X') {
             const currentSubShift = subSchedule[dateStr] || 'X';
+            const reliefShiftCode = getMissingReliefShiftForGuardRest(fixedGuard, dateStr);
 
             if (currentSubShift === 'X') {
                 subSchedule[dateStr] = reliefShiftCode;
+                reliefFixedGuardMap[`${subGuardId}_${dateStr}`] = fixedGuardId;
                 reliefContractMap[`${subGuardId}_${dateStr}`] = fixedGuard.contractId;
                 delete reliefConflictMap[`${fixedGuardId}_${dateStr}`];
             } else {
-                // Hay un CONFLICTO: Alexander Ramírez ya está ocupado en otro puesto esa fecha
                 reliefConflictMap[`${fixedGuardId}_${dateStr}`] = {
                     dateStr,
                     fixedGuardId,
@@ -2347,6 +2733,7 @@ function openSubstituteFinderModal(guardId, dateStr, noveltyCode) {
                     syncReliefShiftsForGuard(targetGuardId);
                 } else {
                     masterSchedule[subId][date] = shift;
+                    if (targetGuardId) reliefFixedGuardMap[`${subId}_${date}`] = targetGuardId;
                     reliefContractMap[`${subId}_${date}`] = contractId;
                 }
 
