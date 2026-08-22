@@ -1803,6 +1803,53 @@ function renderKPIs() {
     document.getElementById('kpiNovelties').innerText = monthlyNovelties;
 }
 
+export function isFixedGuardRestCovered(guard, dateStr) {
+    if (!guard || guard.type !== 'FIJO') return true;
+
+    const contract = contractsState.find(c => c.id === guard.contractId);
+    let postPattern = contract ? (contract.defaultRotationPattern || '2D-2N-2X') : '2D-2N-2X';
+    if (guard.postId && contract && contract.posts) {
+        const foundP = contract.posts.find(p => typeof p === 'object' ? p.id === guard.postId : p === guard.postId);
+        if (foundP && typeof foundP === 'object') postPattern = foundP.rotationPattern || postPattern;
+    }
+
+    // 1. Esquema 2D-2N-2X (24/7 con 3 fijos): el puesto siempre tiene cobertura rotativa de los otros fijos
+    if (postPattern === '2D-2N-2X') {
+        return true;
+    }
+
+    // 2. Verificar si algún relievista/comodín tiene turno de reemplazo asignado este dateStr
+    for (const relGuard of guardsState) {
+        const sch = masterSchedule[relGuard.id] || {};
+        const shift = sch[dateStr];
+        if (['D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(shift)) {
+            const fixedTargetId = reliefFixedGuardMap[`${relGuard.id}_${dateStr}`];
+            const contractTargetId = reliefContractMap[`${relGuard.id}_${dateStr}`];
+
+            if (fixedTargetId === guard.id) return true;
+            if (!fixedTargetId && contractTargetId === guard.contractId) return true;
+        }
+    }
+
+    // 3. Si es SOLO_DIA_12H o SOLO_NOCHE_12H y no hay relievista -> Descanso Sin Reemplazo
+    if (postPattern.startsWith('SOLO_')) {
+        return false;
+    }
+
+    // 4. En 4D-4N-2X (4x4x2), si ambos fijos están descansando en dateStr y no hay relievista -> Descanso Sin Reemplazo
+    if (postPattern === '4D-4N-2X') {
+        const samePostFixed = guardsState.filter(g => g.contractId === guard.contractId && g.type === 'FIJO');
+        const activeWorkingGuards = samePostFixed.filter(g => {
+            const s = masterSchedule[g.id] ? masterSchedule[g.id][dateStr] : 'X';
+            return s === 'D' || s === 'N';
+        });
+        if (activeWorkingGuards.length === 0) return false;
+        return true;
+    }
+
+    return true;
+}
+
 function renderRosterGrid() {
     const tableHeader = document.getElementById('tableHeader');
     const tableBody = document.getElementById('tableBody');
@@ -2086,15 +2133,25 @@ function renderRosterGrid() {
                 shiftClass = `shift-${shiftCode}`;
             }
 
+            const hasConflict = reliefConflictMap[`${guard.id}_${dateStr}`];
+            const isUncoveredRest = (guard.type === 'FIJO' && shiftCode === 'X' && !isFixedGuardRestCovered(guard, dateStr));
+
             if (guard.type === 'RELIEVISTA' && shiftCode === 'X') {
                 cellTitle = `${guard.name} — DISPONIBLE (Libre para asignación de reemplazo, vacaciones o incapacidad)`;
                 labelHTML = `<span style="font-weight:700; color:#10b981;" title="${cellTitle}">X</span>`;
-            } else if (guard.type === 'FIJO' && shiftCode === 'X' && reliefConflictMap[`${guard.id}_${dateStr}`]) {
-                const conflict = reliefConflictMap[`${guard.id}_${dateStr}`];
-                cellTitle = `${conflict.message} — Haz clic para asignar un comodín libre puntual.`;
+            } else if (hasConflict) {
+                cellTitle = `${hasConflict.message} — Haz clic para asignar un comodín libre puntual.`;
                 labelHTML = `
                     <div style="line-height:1; padding:0.1rem 0;" title="${cellTitle}">
-                        <div style="font-size:0.58rem; color:#f97316; font-weight:800;">⚠️ CONFLICTO</div>
+                        <div style="font-size:0.58rem; color:#ef4444; font-weight:800;">⚠️ CONFLICTO</div>
+                        <div style="font-size:0.52rem; color:#fca5a5; text-transform:uppercase;">Click Asignar</div>
+                    </div>
+                `;
+            } else if (isUncoveredRest) {
+                cellTitle = `${guard.name} — Descanso sin reemplazo asignado el ${dateStr}`;
+                labelHTML = `
+                    <div style="line-height:1; padding:0.1rem 0;" title="${cellTitle}">
+                        <div style="font-size:0.58rem; color:#f97316; font-weight:800;">⚠️ SIN REEMPLAZO</div>
                         <div style="font-size:0.52rem; color:#fdba74; text-transform:uppercase;">Click Asignar</div>
                     </div>
                 `;
@@ -2205,15 +2262,15 @@ function renderGuardsDirectory() {
 
     // Filtrar vigilantes según el Contrato / Sede seleccionado en el dropdown superior
     let baseGuards = guardsState;
-    if (selectedContractFilter !== 'ALL') {
+    if (selectedContractFilter !== 'ALL' && selectedContractFilter !== 'NONE') {
         const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
         baseGuards = guardsState.filter(g => {
-            if (g.contractId === selectedContractFilter) return true;
-            if (g.type === 'RELIEVISTA' && selectedContractFilter !== 'RELIEVISTA') {
+            if (isContractSelected(g.contractId)) return true;
+            if (g.type === 'RELIEVISTA') {
                 for (let d = 1; d <= daysInMonth; d++) {
                     const dateStr = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-                    if (guardDailyContractMap[`${g.id}_${dateStr}`] === selectedContractFilter) return true;
-                    if (reliefContractMap[`${g.id}_${dateStr}`] === selectedContractFilter) return true;
+                    if (isContractSelected(guardDailyContractMap[`${g.id}_${dateStr}`])) return true;
+                    if (isContractSelected(reliefContractMap[`${g.id}_${dateStr}`])) return true;
                 }
             }
             return false;

@@ -663,7 +663,7 @@ function populateContractDropdowns() {
         filterHTML += `<option value="${c.id}">${c.name} (${postsCount} puesto${postsCount > 1 ? 's' : ''} | ${guardsNeeded} vig.)</option>`;
 
         if (c.id === 'RELIEVISTA') {
-            newGuardHTML += `<option value="RELIEVISTA">Pool Comodines (Sin finca fija — Rotativo)</option>`;
+            newGuardHTML += `<option value="RELIEVISTA">Pool Comodines (Sin sede fija — Rotativo)</option>`;
         } else {
             newGuardHTML += `<option value="${c.id}">${c.name} — [Regla: ${scheme.name}]</option>`;
             editHTML += `<option value="${c.id}">${c.name} (${postsCount} puesto${postsCount > 1 ? 's' : ''} | ${scheme.name})</option>`;
@@ -1360,7 +1360,7 @@ function setupEventListeners() {
             }
         }
 
-        // 🛑 REGLA 1: Si es Comodín (RELIEVISTA), no asociar a ninguna finca fija
+        // 🛑 REGLA 1: Si es Comodín (RELIEVISTA), no asociar a ninguna sede fija
         if (type === 'RELIEVISTA') {
             contractId = 'RELIEVISTA';
         }
@@ -1447,7 +1447,7 @@ function setupEventListeners() {
         saveAppState();
         closeModal();
         refreshAllViews();
-        alert(`✓ Vigilante ${finalName} creado exitosamente como ${type === 'RELIEVISTA' ? 'Comodín (Pool sin finca fija)' : contract ? contract.name : 'Sede'}.`);
+        alert(`✓ Vigilante ${finalName} creado exitosamente como ${type === 'RELIEVISTA' ? 'Comodín (Pool sin sede fija)' : contract ? contract.name : 'Sede'}.`);
     });
 
     // Form Add Contract (Crear Negocio/Sede con Puestos y Rotación por Puesto)
