@@ -1,7 +1,5 @@
 const functionsV1 = require("firebase-functions/v1");
 const admin = require("firebase-admin");
-const bcrypt = require("bcrypt");
-const CryptoJS = require("crypto-js");
 
 admin.initializeApp();
 
@@ -139,6 +137,7 @@ exports.verifyAdminPassword = functionsV1.https.onCall(async (data, context) => 
         let isValid = false;
 
         if (isBcryptHash) {
+            const bcrypt = require("bcrypt");
             isValid = await bcrypt.compare(password.trim(), storedPassword);
         } else {
             isValid = password.trim() === storedPassword.trim();
@@ -210,6 +209,7 @@ exports.changeAdminPassword = functionsV1.https.onCall(async (data, context) => 
         } else {
             const isBcryptHash = storedPasswordToVerify.startsWith('$2b$') || storedPasswordToVerify.startsWith('$2a$');
             if (isBcryptHash) {
+                const bcrypt = require("bcrypt");
                 isCurrentValid = await bcrypt.compare(currentPassword.trim(), storedPasswordToVerify);
             } else {
                 isCurrentValid = currentPassword.trim() === storedPasswordToVerify.trim();
@@ -224,6 +224,7 @@ exports.changeAdminPassword = functionsV1.https.onCall(async (data, context) => 
         }
 
         // Generar hash de la nueva contraseña
+        const bcrypt = require("bcrypt");
         const saltRounds = 10;
         const newHash = await bcrypt.hash(newPassword.trim(), saltRounds);
 
@@ -289,6 +290,7 @@ exports.createEmployeeSecure = functionsV1.https.onCall(async (data, context) =>
         // Desencriptar Token
         let decoded = null;
         try {
+            const CryptoJS = require("crypto-js");
             const bytes = CryptoJS.AES.decrypt(rawToken, SECRET_KEY);
             const decryptedString = bytes.toString(CryptoJS.enc.Utf8);
             decoded = JSON.parse(decryptedString);
@@ -500,6 +502,7 @@ exports.updateEmployeeSecure = functionsV1.https.onCall(async (data, context) =>
         } else {
             const isBcrypt = storedPassword.startsWith('$2b$') || storedPassword.startsWith('$2a$');
             if (isBcrypt) {
+                const bcrypt = require("bcrypt");
                 isCurrentValid = await bcrypt.compare(configPassword.trim(), storedPassword);
             } else {
                 isCurrentValid = configPassword.trim() === storedPassword.trim();

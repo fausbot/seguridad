@@ -15,4 +15,4 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
 export const ROSTER_DOC_REF = doc(db, 'malla_turnos', 'actual');
 
-export { setDoc, onSnapshot, getDoc };
+export { setDoc, onSnapshot, getDoc, doc };

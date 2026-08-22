@@ -20,6 +20,8 @@ export default function Login() {
     const [showInstallBtn, setShowInstallBtn] = useState(false);
     const [isIOS, setIsIOS] = useState(false);
     const [isAndroid, setIsAndroid] = useState(false);
+    const [isMobile, setIsMobile] = useState(false);
+    const [deviceType, setDeviceType] = useState('desktop_windows'); // 'mobile_ios', 'mobile_android', 'mobile_other', 'desktop_windows', 'desktop_mac', 'desktop_other'
     const [isStandalone, setIsStandalone] = useState(false);
     const [isLicenseValid, setIsLicenseValid] = useState(true);
     const [isUpdating, setIsUpdating] = useState(false);
@@ -31,12 +33,32 @@ export default function Login() {
             setIsStandalone(true);
         }
 
-        // Detectar SO
+        // Detectar SO y tipo de dispositivo (Celular vs Computador de escritorio)
         const userAgent = window.navigator.userAgent.toLowerCase();
-        if (userAgent.includes('iphone') || userAgent.includes('ipad') || userAgent.includes('ipod')) {
-            setIsIOS(true);
-        } else if (userAgent.includes('android')) {
-            setIsAndroid(true);
+        const maxTouch = navigator.maxTouchPoints || 0;
+
+        const isTouchMobile = /android|iphone|ipad|ipod|blackberry|iemobile|opera mini|mobile/i.test(userAgent) || (maxTouch > 1 && window.innerWidth < 1024);
+        const isIOSDev = /iphone|ipad|ipod/i.test(userAgent) || (navigator.platform === 'MacIntel' && maxTouch > 1);
+        const isAndroidDev = /android/i.test(userAgent);
+        const isWinDev = /windows|win32|win64/i.test(userAgent) && !isTouchMobile;
+        const isMacDev = /macintosh|mac os x/i.test(userAgent) && !isTouchMobile && !isIOSDev;
+
+        setIsIOS(isIOSDev);
+        setIsAndroid(isAndroidDev);
+        setIsMobile(isTouchMobile);
+
+        if (isIOSDev) {
+            setDeviceType('mobile_ios');
+        } else if (isAndroidDev) {
+            setDeviceType('mobile_android');
+        } else if (isTouchMobile) {
+            setDeviceType('mobile_other');
+        } else if (isWinDev) {
+            setDeviceType('desktop_windows');
+        } else if (isMacDev) {
+            setDeviceType('desktop_mac');
+        } else {
+            setDeviceType('desktop_other');
         }
 
         window.addEventListener('beforeinstallprompt', (e) => {
@@ -108,6 +130,23 @@ export default function Login() {
         };
         checkVersion();
     }, []);
+
+    const getInstallButtonText = () => {
+        switch (deviceType) {
+            case 'mobile_ios':
+                return '📱 + DESCARGAR APP EN IPHONE';
+            case 'mobile_android':
+                return '📱 + DESCARGAR APP EN CELULAR';
+            case 'mobile_other':
+                return '📱 + DESCARGAR APP EN CELULAR';
+            case 'desktop_windows':
+                return '💻 + INSTALAR APLICACIÓN EN PC (WINDOWS)';
+            case 'desktop_mac':
+                return '💻 + INSTALAR APLICACIÓN EN MAC';
+            default:
+                return '💻 + INSTALAR APLICACIÓN EN ESCRITORIO';
+        }
+    };
 
     const handleInstallClick = async () => {
         if (!deferredPrompt) return;
@@ -384,12 +423,12 @@ export default function Login() {
                     <div className="mt-6 w-full flex flex-col gap-3">
                         <button
                             onClick={handleInstallClick}
-                            className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-green-500 text-white rounded-xl font-bold hover:bg-green-600 transition shadow-lg border-b-4 border-green-700 animate-bounce active:translate-y-1 active:border-b-0"
+                            className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-green-600 text-white rounded-xl font-bold hover:bg-green-700 transition shadow-lg border-b-4 border-green-800 animate-bounce active:translate-y-1 active:border-b-0"
                         >
-                            + DESCARGAR APP EN CELULAR
+                            {getInstallButtonText()}
                         </button>
                         
-                        {isAndroid && (
+                        {isAndroid && isMobile && (
                             <div className="bg-yellow-50 border border-yellow-200 p-3 rounded-lg text-[10px] text-yellow-800 leading-tight">
                                 <p className="font-bold mb-1">⚠️ IMPORTANTE PARA XIAOMI / REDMI:</p>
                                 <p>Si al tocar el botón no aparece nada en tu pantalla de inicio, debes ir a:</p>
@@ -399,7 +438,7 @@ export default function Login() {
                     </div>
                 )}
 
-                {(isIOS && !isStandalone && !showInstallBtn) && (
+                {(isIOS && isMobile && !isStandalone && !showInstallBtn) && (
                     <div className="mt-6 p-4 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800 flex flex-col items-center gap-2 shadow-sm">
                         <p className="font-bold text-center">Para descargar en iPhone:</p>
                         <p className="text-center italic">Toca el botón <span className="font-bold">Compartir</span> (cuadrado con flecha) y luego <span className="font-bold">'Añadir a pantalla de inicio'</span>.</p>

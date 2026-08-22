@@ -111,33 +111,68 @@
 
         <!-- Filter & Control Toolbar -->
         <section class="toolbar-card">
-            <div class="toolbar-group">
-                <label style="font-weight:600; color:var(--text-secondary);">Periodo:</label>
-                <select id="monthSelect" class="form-select">
-                    <option value="0">Enero</option>
-                    <option value="1">Febrero</option>
-                    <option value="2">Marzo</option>
-                    <option value="3">Abril</option>
-                    <option value="4">Mayo</option>
-                    <option value="5">Junio</option>
-                    <option value="6" selected>Julio</option>
-                    <option value="7">Agosto</option>
-                    <option value="8">Septiembre</option>
-                    <option value="9">Octubre</option>
-                    <option value="10">Noviembre</option>
-                    <option value="11">Diciembre</option>
+            <div class="toolbar-group" style="display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap;">
+                <!-- Botón Flecha Mes Anterior -->
+                <button type="button" id="btnPrevMonth" class="btn btn-secondary" style="padding:0.3rem 0.55rem; font-size:0.85rem; border-radius:8px; line-height:1; min-width:32px;" title="Mes Anterior (◀)">◀</button>
+
+                <!-- Selector de Rango Desde / Hasta con formato DD/MM/AAAA -->
+                <div class="date-range-bar" style="display:flex; align-items:center; gap:0.4rem; background:rgba(15,23,42,0.7); border:1px solid rgba(255,255,255,0.18); border-radius:10px; padding:0.25rem 0.6rem;">
+                    <!-- Fecha Desde -->
+                    <div style="display:flex; align-items:center; gap:0.35rem;">
+                        <span style="font-size:0.75rem; font-weight:700; color:#38bdf8;">Desde:</span>
+                        <input type="text" id="dateDisplayFrom" class="form-input" style="width:88px; background:rgba(0,0,0,0.45); border:1px solid rgba(56,189,248,0.4); border-radius:6px; padding:0.2rem 0.35rem; color:#38bdf8; font-size:0.82rem; font-weight:700; text-align:center;" placeholder="dd/mm/aaaa" title="Escribe fecha (DD/MM/AAAA) o usa el calendario 📅" />
+                        <div style="position:relative; display:inline-flex; align-items:center;">
+                            <span id="btnCalendarFrom" style="font-size:0.95rem; cursor:pointer;" title="Abrir calendario">📅</span>
+                            <input type="date" id="datePickerFrom" style="position:absolute; top:0; left:-5px; width:28px; height:100%; opacity:0; cursor:pointer; z-index:5;" />
+                        </div>
+                    </div>
+
+                    <span style="color:rgba(255,255,255,0.35); font-weight:800; font-size:0.8rem;">—</span>
+
+                    <!-- Fecha Hasta -->
+                    <div style="display:flex; align-items:center; gap:0.35rem;">
+                        <span style="font-size:0.75rem; font-weight:700; color:#38bdf8;">Hasta:</span>
+                        <input type="text" id="dateDisplayTo" class="form-input" style="width:88px; background:rgba(0,0,0,0.45); border:1px solid rgba(56,189,248,0.4); border-radius:6px; padding:0.2rem 0.35rem; color:#38bdf8; font-size:0.82rem; font-weight:700; text-align:center;" placeholder="dd/mm/aaaa" title="Escribe fecha (DD/MM/AAAA) o usa el calendario 📅" />
+                        <div style="position:relative; display:inline-flex; align-items:center;">
+                            <span id="btnCalendarTo" style="font-size:0.95rem; cursor:pointer;" title="Abrir calendario">📅</span>
+                            <input type="date" id="datePickerTo" style="position:absolute; top:0; left:-5px; width:28px; height:100%; opacity:0; cursor:pointer; z-index:5;" />
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Botón Flecha Mes Siguiente -->
+                <button type="button" id="btnNextMonth" class="btn btn-secondary" style="padding:0.3rem 0.55rem; font-size:0.85rem; border-radius:8px; line-height:1; min-width:32px;" title="Mes Siguiente (▶)">▶</button>
+
+                <!-- Selectores legados ocultos para retrocompatibilidad -->
+                <select id="monthSelect" style="display:none;">
+                    <option value="0">Enero</option><option value="1">Febrero</option><option value="2">Marzo</option><option value="3">Abril</option><option value="4">Mayo</option><option value="5">Junio</option><option value="6">Julio</option><option value="7">Agosto</option><option value="8">Septiembre</option><option value="9">Octubre</option><option value="10">Noviembre</option><option value="11">Diciembre</option>
+                </select>
+                <select id="yearSelect" style="display:none;">
+                    <option value="2026">2026</option><option value="2027">2027</option><option value="2028">2028</option>
                 </select>
 
-                <select id="yearSelect" class="form-select">
-                    <option value="2026" selected>2026</option>
-                    <option value="2027">2027</option>
-                    <option value="2028">2028</option>
-                </select>
+                <div class="multiselect-dropdown-container" style="position:relative; display:inline-block; margin-left:0.8rem;">
+                    <span style="font-size:0.7rem; color:var(--text-secondary); font-weight:600; letter-spacing:0.03em; display:block; margin-bottom:0.15rem;">🏢 FILTRAR MULTI-SEDES</span>
+                    <button type="button" id="btnMultiSelectSedes" class="form-select" style="min-width:240px; text-align:left; display:flex; align-items:center; justify-content:space-between; cursor:pointer; background:rgba(0,0,0,0.4); padding:0.35rem 0.65rem; font-size:0.85rem;" title="Seleccionar una o más sedes para visualizar y coordinar en la malla">
+                        <span id="multiSelectSedesLabel" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:200px;">🏢 Todos los Contratos y Sedes</span>
+                        <span style="font-size:0.7rem; color:#9ca3af; margin-left:0.4rem;">▼</span>
+                    </button>
 
-                <label style="font-weight:600; color:var(--text-secondary); margin-left:1rem;">Contrato / Sede:</label>
-                <select id="contractFilter" class="form-select">
-                    <option value="ALL">Todos los Contratos y Sedes</option>
-                </select>
+                    <!-- Popup Menú de Selección Múltiple con Checkboxes -->
+                    <div id="multiSelectSedesMenu" style="display:none; position:absolute; top:100%; left:0; min-width:280px; z-index:9999; background:#0f172a; border:1px solid rgba(255,255,255,0.18); border-radius:8px; box-shadow:0 10px 25px rgba(0,0,0,0.8); padding:0.6rem; margin-top:0.3rem;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.4rem; padding-bottom:0.4rem; border-bottom:1px solid rgba(255,255,255,0.1);">
+                            <span style="font-size:0.75rem; font-weight:700; color:#38bdf8;">Coordinar Sedes (Selección Múltiple)</span>
+                            <div style="display:flex; gap:0.5rem; align-items:center;">
+                                <button type="button" id="btnSelectAllSedesToggle" style="font-size:0.7rem; color:#a5b4fc; background:none; border:none; cursor:pointer; text-decoration:underline;" title="Marcar todas las sedes">Marcar Todas</button>
+                                <span style="font-size:0.65rem; color:rgba(255,255,255,0.3);">|</span>
+                                <button type="button" id="btnClearAllSedesToggle" style="font-size:0.7rem; color:#fca5a5; background:none; border:none; cursor:pointer; text-decoration:underline;" title="Desmarcar / Borrar todas las sedes">Desmarcar Todas</button>
+                            </div>
+                        </div>
+                        <div id="multiSelectSedesOptions" style="max-height:220px; overflow-y:auto; display:flex; flex-direction:column; gap:0.35rem;">
+                            <!-- Opciones renderizadas dinámicamente desde JS -->
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <div class="toolbar-group">
@@ -226,9 +261,12 @@
                     <optgroup label="Reemplazos Comodín">
                         <option value="D-REL">D-REL - Reemplazo Día</option>
                         <option value="N-REL">N-REL - Reemplazo Noche</option>
+                        <option value="IN-D-REL">IN-D-REL - Reemplazo Día (+1 Día Desplazar Malla)</option>
+                        <option value="IN-N-REL">IN-N-REL - Reemplazo Noche (+1 Día Desplazar Malla)</option>
                     </optgroup>
                     <optgroup label="Catálogo de Novedades (Genera Hueco)">
                         <option value="INC">INC - Incapacidad Médica</option>
+                        <option value="INL">INL - Incapacidad Laboral (ARL)</option>
                         <option value="VAC">VAC - Vacaciones</option>
                         <option value="PRM">PRM - Permiso Remunerado</option>
                         <option value="PNR">PNR - Permiso No Remunerado</option>
@@ -252,6 +290,33 @@
         </div>
     </div>
 
+    <!-- Modal de Confirmación de Desplazamiento (+1 Día) -->
+    <div class="modal-overlay" id="shiftConfirmModal">
+        <div class="modal-card" style="max-width:520px; text-align:center;">
+            <div class="modal-header" style="justify-content:center; border-bottom:1px solid rgba(255,255,255,0.08);">
+                <div class="modal-title" style="color:#38bdf8; display:flex; align-items:center; gap:0.5rem; justify-content:center;">
+                    🔄 Confirmar Desplazamiento de Malla
+                </div>
+            </div>
+            <div style="padding:1.25rem 0;">
+                <p style="font-size:0.95rem; color:#fff; font-weight:600;" id="shiftConfirmText">
+                    ¿Deseas desplazar la malla futura 1 día a la derecha?
+                </p>
+                <div style="background:rgba(56,189,248,0.1); border:1px solid rgba(56,189,248,0.3); border-radius:8px; padding:0.75rem; margin-top:1rem; font-size:0.8rem; color:#93c5fd; text-align:left;">
+                    ℹ️ <strong>Efecto del corrimiento:</strong><br>
+                    • Se insertará el turno de reemplazo en la fecha elegida.<br>
+                    • Toda la secuencia futura de turnos y descansos a partir del día siguiente se correrá <strong>1 día hacia la derecha (+1)</strong>.
+                </div>
+            </div>
+            <div style="display:flex; justify-content:center; gap:1rem; margin-top:1rem;">
+                <button type="button" class="btn btn-secondary" id="btnCancelShiftDisplacement">Cancelar</button>
+                <button type="button" class="btn btn-primary" id="btnConfirmShiftDisplacement" style="background:linear-gradient(135deg, #0284c7, #38bdf8);">
+                    ➡️ Sí, Desplazar Malla (+1 Día)
+                </button>
+            </div>
+        </div>
+    </div>
+
     <!-- Modal 2: Sugerencia Inteligente de Vigilantes Relievistas (Comodines) -->
     <div class="modal-overlay" id="substituteFinderModal">
         <div class="modal-card" style="max-width:750px;">
@@ -261,6 +326,22 @@
                     <div style="font-size:0.8rem; color:var(--text-secondary);" id="substituteModalDate">Fecha</div>
                 </div>
                 <button class="close-btn close-modal-btn">&times;</button>
+            </div>
+
+            <div style="background:rgba(255,255,255,0.04); border:1px solid rgba(56,189,248,0.2); border-radius:8px; padding:0.75rem; margin-bottom:1rem; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.5rem;">
+                <div style="font-size:0.82rem; font-weight:600; color:#38bdf8; display:flex; align-items:center; gap:0.4rem;">
+                    ⚙️ Alcance de Cobertura del Relievista:
+                </div>
+                <div style="display:flex; gap:1rem; font-size:0.8rem; color:#fff;">
+                    <label style="display:flex; align-items:center; gap:0.3rem; cursor:pointer;">
+                        <input type="radio" name="reliefScopeMode" value="SINGLE" checked>
+                        <span>📌 Asignar SOLO para este día</span>
+                    </label>
+                    <label style="display:flex; align-items:center; gap:0.3rem; cursor:pointer;">
+                        <input type="radio" name="reliefScopeMode" value="ALL_RESTS">
+                        <span>⭐ Asignar para TODOS los descansos (X) de esta rotación</span>
+                    </label>
+                </div>
             </div>
 
             <p style="font-size:0.85rem; color:#9ca3af; margin-bottom:1rem;">
@@ -478,6 +559,8 @@
                 </div>
             </form>
         </div>
+    </div>
+
     <!-- Modal 7: Confirmación de Restablecimiento de Datos -->
     <div class="modal-overlay" id="resetConfirmModal">
         <div class="modal-card" style="max-width:480px;">

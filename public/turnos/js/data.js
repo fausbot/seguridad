@@ -1,6 +1,7 @@
 // Catálogo de Datos del Sistema de Vigilancia
 export const NOVELTIES_CATALOG = {
     'INC': { name: 'Incapacidad Médica', color: '#ef4444', badgeClass: 'bg-red-500/20 text-red-400 border-red-500/40', requiresSubstitute: true },
+    'INL': { name: 'Incapacidad Laboral (ARL)', color: '#ea580c', badgeClass: 'bg-orange-600/20 text-orange-400 border-orange-500/40', requiresSubstitute: true },
     'VAC': { name: 'Vacaciones', color: '#f59e0b', badgeClass: 'bg-amber-500/20 text-amber-400 border-amber-500/40', requiresSubstitute: true },
     'PRM': { name: 'Permiso Remunerado', color: '#3b82f6', badgeClass: 'bg-blue-500/20 text-blue-400 border-blue-500/40', requiresSubstitute: true },
     'PNR': { name: 'Permiso No Remunerado', color: '#6b7280', badgeClass: 'bg-gray-500/20 text-gray-400 border-gray-500/40', requiresSubstitute: true },
@@ -15,7 +16,9 @@ export const SHIFT_TYPES = {
     'N': { code: 'N', name: 'Noche (18:00 - 06:00)', hours: 12, isNight: true, isRest: false, bgClass: 'bg-purple-900/50 text-purple-200 border-purple-500/50' },
     'X': { code: 'X', name: 'Descanso', hours: 0, isNight: false, isRest: true, bgClass: 'bg-gray-800/40 text-gray-400 border-gray-700/50' },
     'D-REL': { code: 'D-REL', name: 'Reemplazo Día', hours: 12, isNight: false, isRest: false, isRelief: true, bgClass: 'bg-emerald-600/40 text-emerald-200 border-emerald-500/70 font-semibold' },
-    'N-REL': { code: 'N-REL', name: 'Reemplazo Noche', hours: 12, isNight: true, isRest: false, isRelief: true, bgClass: 'bg-cyan-600/40 text-cyan-200 border-cyan-500/70 font-semibold' }
+    'N-REL': { code: 'N-REL', name: 'Reemplazo Noche', hours: 12, isNight: true, isRest: false, isRelief: true, bgClass: 'bg-cyan-600/40 text-cyan-200 border-cyan-500/70 font-semibold' },
+    'IN-D-REL': { code: 'IN-D-REL', name: 'Reemplazo Día + Desplazar Malla (+1 Día)', hours: 12, isNight: false, isRest: false, isRelief: true, isShiftInsert: true, bgClass: 'bg-teal-600/40 text-teal-200 border-teal-500/70 font-semibold' },
+    'IN-N-REL': { code: 'IN-N-REL', name: 'Reemplazo Noche + Desplazar Malla (+1 Día)', hours: 12, isNight: true, isRest: false, isRelief: true, isShiftInsert: true, bgClass: 'bg-emerald-700/40 text-emerald-200 border-emerald-500/70 font-semibold' }
 };
 
 export const ROTATION_SCHEMES = {
@@ -86,3 +89,7 @@ export const INITIAL_GUARDS = [
     // Pool de Comodines / Relievistas Libre (Alexander Ramírez queda disponible)
     { id: 'V102', cedula: '1098765432', name: 'Alexander Ramírez (Comodín)', type: 'RELIEVISTA', contractId: 'RELIEVISTA', rotationPattern: 'COMODIN', rotationOffset: 0 }
 ];
+
+export let guardReliefMap = {};
+export let contractReliefMap = {};
+export let reliefConflictMap = {};

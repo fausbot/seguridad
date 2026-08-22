@@ -2,8 +2,19 @@
 // Ley 2101 / Ley 1846: Jornada Diurna (06:00 a 19:00), Jornada Nocturna (19:00 a 06:00)
 import { isSundayOrHoliday } from './holidays.js';
 
-export function calculateGuardPayroll(guard, shiftsMap, year, month) {
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
+/**
+ * Calcula la nómina de un vigilante en un rango de fechas ajustable.
+ * @param {Object} guard - Objeto vigilante
+ * @param {Object} shiftsMap - Mapa de turnos { 'YYYY-MM-DD': 'D'|'N'|'X'|... }
+ * @param {Date|string} startDate - Fecha inicio del período (inclusive)
+ * @param {Date|string} endDate   - Fecha fin del período (inclusive)
+ */
+export function calculateGuardPayroll(guard, shiftsMap, startDate, endDate) {
+    // Normalizar a objetos Date a medianoche local
+    const start = new Date(startDate instanceof Date ? startDate : startDate + 'T00:00:00');
+    const end   = new Date(endDate   instanceof Date ? endDate   : endDate   + 'T00:00:00');
+    start.setHours(0, 0, 0, 0);
+    end.setHours(0, 0, 0, 0);
 
     let totalWorkedHours = 0;
     let totalRestDays = 0;
@@ -17,16 +28,21 @@ export function calculateGuardPayroll(guard, shiftsMap, year, month) {
 
     let currentWeekHours = 0;
 
-    for (let day = 1; day <= daysInMonth; day++) {
-        const dateObj = new Date(year, month, day);
+    // Iterar día a día dentro del rango
+    const cursor = new Date(start);
+    while (cursor <= end) {
+        const year  = cursor.getFullYear();
+        const month = cursor.getMonth();
+        const day   = cursor.getDate();
         const dayStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-        const dayOfWeek = dateObj.getDay(); // 0 es Domingo
-        const isSunOrHol = isSundayOrHoliday(dateObj, dayStr);
+        const dayOfWeek = cursor.getDay(); // 0 = Domingo
+        const isSunOrHol = isSundayOrHoliday(cursor, dayStr);
 
-        // Objeto para el día siguiente (para evaluar el tramo 00:00 a 06:00 del turno noche al cruzar medianoche)
-        const nextDateObj = new Date(year, month, day + 1);
-        const nextDayStr = `${nextDateObj.getFullYear()}-${String(nextDateObj.getMonth() + 1).padStart(2, '0')}-${String(nextDateObj.getDate()).padStart(2, '0')}`;
-        const isNextSunOrHol = isSundayOrHoliday(nextDateObj, nextDayStr);
+        // Día siguiente (para evaluar el tramo 00:00–06:00 del turno nocturno al cruzar medianoche)
+        const nextCursor = new Date(cursor);
+        nextCursor.setDate(nextCursor.getDate() + 1);
+        const nextDayStr = `${nextCursor.getFullYear()}-${String(nextCursor.getMonth() + 1).padStart(2, '0')}-${String(nextCursor.getDate()).padStart(2, '0')}`;
+        const isNextSunOrHol = isSundayOrHoliday(nextCursor, nextDayStr);
 
         const shiftCode = shiftsMap[dayStr] || 'X';
 
@@ -88,6 +104,9 @@ export function calculateGuardPayroll(guard, shiftsMap, year, month) {
         if (dayOfWeek === 0) {
             currentWeekHours = 0;
         }
+
+        // Avanzar al siguiente día
+        cursor.setDate(cursor.getDate() + 1);
     }
 
     return {

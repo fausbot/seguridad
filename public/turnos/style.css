@@ -304,6 +304,15 @@ body {
     z-index: 30;
 }
 
+.roster-table th.day-col,
+.roster-table td.day-col {
+    width: 44px !important;
+    min-width: 44px !important;
+    max-width: 44px !important;
+    box-sizing: border-box !important;
+    padding: 0.35rem 0.05rem !important;
+}
+
 .th-sun {
     background-color: #28151b !important; /* 100% Opaco Sólido Rojo Oscuro (Domingos) */
     color: #fca5a5 !important;
