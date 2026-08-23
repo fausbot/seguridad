@@ -14,9 +14,9 @@
 
     <!-- SheetJS CDN para exportación a Excel -->
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-  <script type="module" crossorigin src="/assets/turnos-D_avUtS_.js"></script>
+  <script type="module" crossorigin src="/assets/turnos-BeS2CVAI.js"></script>
   <link rel="modulepreload" crossorigin href="/assets/index.esm-CnYbVsjb.js">
-  <link rel="stylesheet" crossorigin href="/assets/turnos-D0QVzBPs.css">
+  <link rel="stylesheet" crossorigin href="/assets/turnos-BIsGKNlg.css">
 <link rel="manifest" href="/manifest.webmanifest"></head>
 <body>
 
@@ -327,18 +327,43 @@
                 <button class="close-btn close-modal-btn">&times;</button>
             </div>
 
-            <div style="background:rgba(255,255,255,0.04); border:1px solid rgba(56,189,248,0.2); border-radius:8px; padding:0.75rem; margin-bottom:1rem; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.5rem;">
-                <div style="font-size:0.82rem; font-weight:600; color:#38bdf8; display:flex; align-items:center; gap:0.4rem;">
-                    ⚙️ Alcance de Cobertura del Relievista:
+            <!-- Alcance de Cobertura: 2 Opciones Verticales Elegantes -->
+            <div class="relief-scope-container">
+                <div class="relief-scope-header">
+                    <div class="relief-scope-header-title">
+                        ⚙️ Alcance de Cobertura del Relievista:
+                    </div>
+                    <div class="relief-scope-header-sub">
+                        Selecciona el tipo de asignación
+                    </div>
                 </div>
-                <div style="display:flex; gap:1rem; font-size:0.8rem; color:#fff;">
-                    <label style="display:flex; align-items:center; gap:0.3rem; cursor:pointer;">
-                        <input type="radio" name="reliefScopeMode" value="SINGLE" checked>
-                        <span>📌 Asignar SOLO para este día</span>
+                <div class="relief-scope-options">
+                    <!-- Opción 1: Solo este día -->
+                    <label class="relief-scope-card" for="scopeModeSingle">
+                        <input type="radio" id="scopeModeSingle" name="reliefScopeMode" value="SINGLE" checked>
+                        <div class="relief-scope-content">
+                            <div class="relief-scope-title-row">
+                                <span class="relief-scope-badge badge-single">📌 Solo Este Día</span>
+                                <span class="relief-scope-title">Asignar ÚNICAMENTE para esta fecha puntual</span>
+                            </div>
+                            <div class="relief-scope-desc">
+                                Cubre solo el turno del día seleccionado (<strong style="color:#38bdf8;" id="reliefScopeSingleDateTxt">esta fecha</strong>). Los demás días del titular se mantienen sin cambios.
+                            </div>
+                        </div>
                     </label>
-                    <label style="display:flex; align-items:center; gap:0.3rem; cursor:pointer;">
-                        <input type="radio" name="reliefScopeMode" value="ALL_RESTS">
-                        <span>⭐ Asignar para TODOS los descansos (X) de esta rotación</span>
+
+                    <!-- Opción 2: Todos los descansos -->
+                    <label class="relief-scope-card" for="scopeModeAllRests">
+                        <input type="radio" id="scopeModeAllRests" name="reliefScopeMode" value="ALL_RESTS">
+                        <div class="relief-scope-content">
+                            <div class="relief-scope-title-row">
+                                <span class="relief-scope-badge badge-all">⭐ Toda la Rotación</span>
+                                <span class="relief-scope-title">Asignar para TODOS los descansos ('X') del mes</span>
+                            </div>
+                            <div class="relief-scope-desc">
+                                Fija a este comodín como el relievista recurrente en <strong style="color:#fbbf24;" id="reliefScopeAllRestsCountTxt">todos los días de descanso ('X')</strong> de esta rotación en el mes.
+                            </div>
+                        </div>
                     </label>
                 </div>
             </div>

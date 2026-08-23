@@ -40,6 +40,9 @@ export function saveAppState(forceOverwrite = false) {
         localStorage.setItem('controlVigilantes_reliefMap', JSON.stringify(reliefContractMap));
         localStorage.setItem('controlVigilantes_dailyContractMap', JSON.stringify(guardDailyContractMap));
         localStorage.setItem('controlVigilantes_desiredReliefPoolSize', String(desiredReliefPoolSize));
+        localStorage.setItem('controlVigilantes_guardReliefMap', JSON.stringify(guardReliefMap));
+        localStorage.setItem('controlVigilantes_contractReliefMap', JSON.stringify(contractReliefMap));
+        localStorage.setItem('controlVigilantes_reliefFixedGuardMap', JSON.stringify(reliefFixedGuardMap));
 
         if (!isRemoteUpdating && !isWaitingForCloudData) {
             // No guardar si los datos están vacíos
@@ -73,6 +76,7 @@ export function saveAppState(forceOverwrite = false) {
                 guardDailyContractMap,
                 guardReliefMap,
                 contractReliefMap,
+                reliefFixedGuardMap,
                 desiredReliefPoolSize,
                 updatedAt: new Date().toISOString()
             };
@@ -147,6 +151,11 @@ export function loadAppState() {
             if (savedContractRelief) {
                 const parsed = JSON.parse(savedContractRelief);
                 if (parsed && typeof parsed === 'object') Object.assign(contractReliefMap, parsed);
+            }
+            const savedFixedGuardMap = localStorage.getItem('controlVigilantes_reliefFixedGuardMap');
+            if (savedFixedGuardMap) {
+                const parsed = JSON.parse(savedFixedGuardMap);
+                if (parsed && typeof parsed === 'object') Object.assign(reliefFixedGuardMap, parsed);
             }
 
             const savedPoolSize = localStorage.getItem('controlVigilantes_desiredReliefPoolSize');
@@ -494,6 +503,9 @@ export function initFirestoreSync() {
                     if (data.reliefContractMap) reliefContractMap = data.reliefContractMap;
                     if (data.guardDailyContractMap) guardDailyContractMap = data.guardDailyContractMap;
                     if (data.desiredReliefPoolSize) desiredReliefPoolSize = data.desiredReliefPoolSize;
+                    if (data.guardReliefMap && typeof data.guardReliefMap === 'object') Object.assign(guardReliefMap, data.guardReliefMap);
+                    if (data.contractReliefMap && typeof data.contractReliefMap === 'object') Object.assign(contractReliefMap, data.contractReliefMap);
+                    if (data.reliefFixedGuardMap && typeof data.reliefFixedGuardMap === 'object') Object.assign(reliefFixedGuardMap, data.reliefFixedGuardMap);
 
                     sanitizeAndDeduplicateGuards();
 
@@ -503,6 +515,9 @@ export function initFirestoreSync() {
                     localStorage.setItem('controlVigilantes_reliefMap', JSON.stringify(reliefContractMap));
                     localStorage.setItem('controlVigilantes_dailyContractMap', JSON.stringify(guardDailyContractMap));
                     localStorage.setItem('controlVigilantes_desiredReliefPoolSize', String(desiredReliefPoolSize));
+                    localStorage.setItem('controlVigilantes_guardReliefMap', JSON.stringify(guardReliefMap));
+                    localStorage.setItem('controlVigilantes_contractReliefMap', JSON.stringify(contractReliefMap));
+                    localStorage.setItem('controlVigilantes_reliefFixedGuardMap', JSON.stringify(reliefFixedGuardMap));
 
                     refreshAllViews();
                     updateSyncBadge('cloud', '☁️ Sincronizado en Nube');
@@ -2530,7 +2545,25 @@ export function syncReliefShiftsForGuard(fixedGuardId) {
     const fixedGuard = guardsState.find(g => g.id === fixedGuardId);
     if (!fixedGuard) return;
 
-    const subGuardId = guardReliefMap[fixedGuardId] || contractReliefMap[fixedGuard.contractId];
+    // 1. Deducir o recuperar el comodín anclado a este vigilante fijo
+    let subGuardId = guardReliefMap[fixedGuardId] || contractReliefMap[fixedGuard.contractId];
+
+    // Si aún no está en el mapa, buscar si algún comodín tiene turnos previos asignados a este titular
+    if (!subGuardId) {
+        for (const g of guardsState) {
+            if (g.type === 'RELIEVISTA' && masterSchedule[g.id]) {
+                const hasAssigned = Object.keys(reliefFixedGuardMap).some(k => 
+                    k.startsWith(`${g.id}_`) && reliefFixedGuardMap[k] === fixedGuardId
+                );
+                if (hasAssigned) {
+                    subGuardId = g.id;
+                    guardReliefMap[fixedGuardId] = subGuardId;
+                    break;
+                }
+            }
+        }
+    }
+
     if (!subGuardId) return;
 
     const subGuard = guardsState.find(g => g.id === subGuardId);
@@ -2540,33 +2573,37 @@ export function syncReliefShiftsForGuard(fixedGuardId) {
     masterSchedule[subGuardId] = masterSchedule[subGuardId] || {};
     const subSchedule = masterSchedule[subGuardId];
 
-    // 1. Limpiar turnos D-REL/N-REL anteriores de CUALQUIER comodín vinculados ESPECÍFICAMENTE a este vigilante fijo
+    // 2. Limpiar turnos anteriores de CUALQUIER comodín vinculados a este vigilante donde el vigilante fijo YA NO descansa
     guardsState.forEach(g => {
         if (g.type === 'RELIEVISTA' && masterSchedule[g.id]) {
             const sch = masterSchedule[g.id];
             Object.keys(sch).forEach(dateStr => {
                 if (reliefFixedGuardMap[`${g.id}_${dateStr}`] === fixedGuardId) {
-                    delete reliefFixedGuardMap[`${g.id}_${dateStr}`];
-                    delete reliefContractMap[`${g.id}_${dateStr}`];
-                    delete reliefConflictMap[`${fixedGuardId}_${dateStr}`];
-                    sch[dateStr] = 'X';
+                    // Si el vigilante fijo ahora trabaja (o sea, NO es 'X' ni una novedad de ausencia)
+                    if (fixedSchedule[dateStr] !== 'X' && !NOVELTIES_CATALOG[fixedSchedule[dateStr]]) {
+                        delete reliefFixedGuardMap[`${g.id}_${dateStr}`];
+                        delete reliefContractMap[`${g.id}_${dateStr}`];
+                        delete reliefConflictMap[`${fixedGuardId}_${dateStr}`];
+                        sch[dateStr] = 'X';
+                    }
                 }
             });
         }
     });
 
-    // 2. Para cada fecha donde el vigilante fijo tenga descanso 'X':
+    // 3. Asignar los turnos de relevo en todas las fechas donde el vigilante fijo AHORA tiene descanso 'X'
     Object.keys(fixedSchedule).forEach(dateStr => {
         if (fixedSchedule[dateStr] === 'X') {
             const currentSubShift = subSchedule[dateStr] || 'X';
             const reliefShiftCode = getMissingReliefShiftForGuardRest(fixedGuard, dateStr);
+            const isAlreadyForThisGuard = (reliefFixedGuardMap[`${subGuardId}_${dateStr}`] === fixedGuardId);
 
-            if (currentSubShift === 'X') {
+            if (currentSubShift === 'X' || isAlreadyForThisGuard) {
                 subSchedule[dateStr] = reliefShiftCode;
                 reliefFixedGuardMap[`${subGuardId}_${dateStr}`] = fixedGuardId;
                 reliefContractMap[`${subGuardId}_${dateStr}`] = fixedGuard.contractId;
                 delete reliefConflictMap[`${fixedGuardId}_${dateStr}`];
-            } else {
+            } else if (!isAlreadyForThisGuard) {
                 reliefConflictMap[`${fixedGuardId}_${dateStr}`] = {
                     dateStr,
                     fixedGuardId,
@@ -2600,6 +2637,8 @@ export function shiftGuardScheduleForward(guardId, startDateStr) {
         const nextDate = futureDates[i + 1];
         schedule[nextDate] = snapshot[currentDate];
     }
+
+    syncReliefShiftsForGuard(guardId);
 }
 
 function applyShiftChange(guardId, dateStr, newShift, applyDisplacement = false) {
@@ -2619,10 +2658,8 @@ function applyShiftChange(guardId, dateStr, newShift, applyDisplacement = false)
 
             recalculateGuardRotationFromDate(guard, restartDateStr);
         } else {
-            // Si el vigilante fijo ya tiene un relievista habitual vinculado, sincronizar sus descansos
-            if (guardReliefMap[guardId] || contractReliefMap[guard.contractId]) {
-                syncReliefShiftsForGuard(guardId);
-            }
+            // Sincronizar descansos del vigilante fijo con su comodín anclado
+            syncReliefShiftsForGuard(guardId);
         }
 
         saveAppState();
@@ -2638,6 +2675,12 @@ function applyShiftChange(guardId, dateStr, newShift, applyDisplacement = false)
     }
 
     masterSchedule[guardId][dateStr] = newShift;
+
+    // Si un vigilante fijo cambia de turno, sincronizar su comodín anclado para mover los descansos
+    if (guard && guard.type === 'FIJO') {
+        syncReliefShiftsForGuard(guardId);
+    }
+
     saveAppState();
     closeModal();
 
@@ -2721,6 +2764,18 @@ function openSubstituteFinderModal(guardId, dateStr, noveltyCode) {
     document.getElementById('substituteModalDate').innerText =
         `📅 ${dateStr}  |  📋 ${catalogName}  |  🕐 ${turnoTexto}  |  🏢 ${contract ? contract.name : 'Sede'}`;
 
+    const singleDateTxtEl = document.getElementById('reliefScopeSingleDateTxt');
+    if (singleDateTxtEl) singleDateTxtEl.innerText = dateStr;
+
+    const restCount = Object.values(baseRot).filter(s => s === 'X').length;
+    const allRestsTxtEl = document.getElementById('reliefScopeAllRestsCountTxt');
+    if (allRestsTxtEl) {
+        allRestsTxtEl.innerText = restCount > 0 ? `todos los ${restCount} descansos ('X')` : "todos los descansos ('X')";
+    }
+
+    const defaultRadio = document.getElementById('scopeModeSingle');
+    if (defaultRadio) defaultRadio.checked = true;
+
     const candidates = findBestReliefCandidates(dateStr, targetReliefCode, guardsState, masterSchedule);
     const container = document.getElementById('substitutesListContainer');
 
@@ -2788,8 +2843,11 @@ function openSubstituteFinderModal(guardId, dateStr, noveltyCode) {
 
                 masterSchedule[subId] = masterSchedule[subId] || {};
 
-                if (scopeMode === 'ALL_RESTS' && targetGuardId) {
+                if (targetGuardId) {
                     guardReliefMap[targetGuardId] = subId;
+                }
+
+                if (scopeMode === 'ALL_RESTS' && targetGuardId) {
                     contractReliefMap[contractId] = subId;
                     syncReliefShiftsForGuard(targetGuardId);
                 } else {
@@ -2808,6 +2866,10 @@ function openSubstituteFinderModal(guardId, dateStr, noveltyCode) {
                     masterSchedule[subId][date] = shift;
                     if (targetGuardId) reliefFixedGuardMap[`${subId}_${date}`] = targetGuardId;
                     reliefContractMap[`${subId}_${date}`] = contractId;
+
+                    if (targetGuardId) {
+                        syncReliefShiftsForGuard(targetGuardId);
+                    }
                 }
 
                 saveAppState();
