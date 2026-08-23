@@ -579,7 +579,7 @@ function getGuardsNeededForContract(contract) {
     }, 0);
 }
 
-function ensureContractGuards(contract, overwriteSchedule = true) {
+function ensureContractGuards(contract, overwriteSchedule = false) {
     if (!contract || contract.id === 'RELIEVISTA') return;
 
     const neededCount = getGuardsNeededForContract(contract);
@@ -618,10 +618,11 @@ function ensureContractGuards(contract, overwriteSchedule = true) {
         });
     });
 
+    // Para los comodines: NUNCA sobreescribir sus turnos asignados existentes. Solo inicializar si no tienen horario en memoria.
     guardsState.filter(g => g.type === 'RELIEVISTA').forEach(guard => {
         guard.contractId = 'RELIEVISTA';
         guard.rotationPattern = 'COMODIN';
-        if (overwriteSchedule || !masterSchedule[guard.id] || Object.keys(masterSchedule[guard.id]).length === 0) {
+        if (!masterSchedule[guard.id] || Object.keys(masterSchedule[guard.id]).length === 0) {
             masterSchedule[guard.id] = masterSchedule[guard.id] || {};
             for (let m = 0; m < 12; m++) {
                 const rot = generateRotationSchedule(guard, currentYear, m);
@@ -1494,8 +1495,7 @@ function setupEventListeners() {
         };
 
         contractsState.push(newContract);
-        ensureContractGuards(newContract);
-        autoAssignRestReliefs();
+        ensureContractGuards(newContract, false);
         saveAppState();
         populateContractDropdowns();
         closeModal();
@@ -1528,8 +1528,7 @@ function setupEventListeners() {
         contract.totalPosts = newTotalPosts;
         contract.guardsNeeded = getGuardsNeededForContract(contract);
 
-        ensureContractGuards(contract, true);
-        autoAssignRestReliefs();
+        ensureContractGuards(contract, false);
         saveAppState();
 
         populateContractDropdowns();
@@ -1955,7 +1954,8 @@ function renderRosterGrid() {
             for (let k = 0; k < deficit; k++) {
                 const slotIndex = assignedFixed.length + k;
                 const postIdx = Math.floor(slotIndex / 3) % postsList.length;
-                const postName = postsList[postIdx] || `Puesto ${postIdx + 1}`;
+                const postObj = postsList[postIdx];
+                const postName = (typeof postObj === 'object' && postObj !== null) ? (postObj.name || postObj.id) : (postObj || `Puesto ${postIdx + 1}`);
 
                 allDisplayGuards.push({
                     id: `VACANTE_${contract.id}_${k}`,
