@@ -685,13 +685,15 @@ function populateContractDropdowns() {
             editHTML += `<option value="${c.id}">${c.name} (${postsCount} puesto${postsCount > 1 ? 's' : ''} | ${scheme.name})</option>`;
         }
 
-        if (c.id !== 'RELIEVISTA') {
-            const isChecked = isContractSelected(c.id);
-            multiHTML += `<label style="display:flex; align-items:center; gap:0.5rem; padding:0.3rem 0.4rem; border-radius:6px; cursor:pointer; font-size:0.82rem; color:#e2e8f0; transition:background 0.15s;" onmouseover="this.style.background='rgba(99,102,241,0.12)'" onmouseout="this.style.background=''">
-                <input type="checkbox" data-contract-id="${c.id}" ${isChecked ? 'checked' : ''} style="accent-color:#6366f1; width:15px; height:15px; cursor:pointer;">
-                <span>${c.name}</span>
-            </label>`;
-        }
+        const isChecked = isContractSelected(c.id);
+        const isRelievista = (c.id === 'RELIEVISTA');
+        const icon = isRelievista ? '🛡️' : '🏢';
+        const badgeTag = isRelievista ? ' <span style="font-size:0.65rem; background:rgba(16,185,129,0.2); color:#10b981; padding:0.1rem 0.35rem; border-radius:4px; font-weight:700; margin-left:0.25rem;">POOL</span>' : '';
+
+        multiHTML += `<label style="display:flex; align-items:center; gap:0.5rem; padding:0.35rem 0.4rem; border-radius:6px; cursor:pointer; font-size:0.82rem; color:#e2e8f0; transition:background 0.15s; ${isRelievista ? 'border-top:1px solid rgba(255,255,255,0.08); margin-top:0.35rem; padding-top:0.5rem;' : ''}" onmouseover="this.style.background='rgba(99,102,241,0.12)'" onmouseout="this.style.background=''">
+            <input type="checkbox" data-contract-id="${c.id}" ${isChecked ? 'checked' : ''} style="accent-color:#6366f1; width:15px; height:15px; cursor:pointer;">
+            <span>${icon} ${c.name}${badgeTag}</span>
+        </label>`;
     });
 
     // Solo actualizar el select legacy si existe en el DOM
@@ -708,10 +710,10 @@ function populateContractDropdowns() {
         multiSelectOptions.querySelectorAll('input[type="checkbox"]').forEach(cb => {
             cb.addEventListener('change', () => {
                 const checkedIds = Array.from(multiSelectOptions.querySelectorAll('input[type="checkbox"]:checked')).map(el => el.dataset.contractId);
-                const allValidContracts = contractsState.filter(c => c.id !== 'RELIEVISTA');
+                const allContractsCount = contractsState.length;
                 if (checkedIds.length === 0) {
                     selectedContractFilter = 'NONE';
-                } else if (checkedIds.length === allValidContracts.length) {
+                } else if (checkedIds.length === allContractsCount) {
                     selectedContractFilter = 'ALL';
                 } else {
                     selectedContractFilter = checkedIds;
@@ -733,17 +735,19 @@ function updateMultiSelectLabel() {
     } else if (Array.isArray(selectedContractFilter)) {
         if (selectedContractFilter.length === 1) {
             const c = contractsState.find(x => x.id === selectedContractFilter[0]);
-            label.textContent = c ? `🏢 ${c.name}` : '🏢 1 Sede Seleccionada';
+            const icon = selectedContractFilter[0] === 'RELIEVISTA' ? '🛡️' : '🏢';
+            label.textContent = c ? `${icon} ${c.name}` : `${icon} 1 Seleccionada`;
         } else {
             const names = selectedContractFilter.map(id => {
                 const c = contractsState.find(x => x.id === id);
                 return c ? c.name : id;
             }).join(', ');
-            label.textContent = `🏢 ${selectedContractFilter.length} Sedes (${names})`;
+            label.textContent = `🏢 ${selectedContractFilter.length} Seleccionadas (${names})`;
         }
     } else {
         const c = contractsState.find(x => x.id === selectedContractFilter);
-        label.textContent = c ? `🏢 ${c.name}` : '🏢 Sede Seleccionada';
+        const icon = selectedContractFilter === 'RELIEVISTA' ? '🛡️' : '🏢';
+        label.textContent = c ? `${icon} ${c.name}` : `${icon} Seleccionada`;
     }
 }
 
@@ -1916,6 +1920,7 @@ function renderRosterGrid() {
     } else if (selectedContractFilter !== 'ALL') {
         filteredGuards = guardsState.filter(g => {
             if (isContractSelected(g.contractId)) return true;
+            if (g.type === 'RELIEVISTA' && isContractSelected('RELIEVISTA')) return true;
 
             for (const item of dateRange) {
                 const dateStr = item.dateStr;
@@ -2280,6 +2285,7 @@ function renderGuardsDirectory() {
         const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
         baseGuards = guardsState.filter(g => {
             if (isContractSelected(g.contractId)) return true;
+            if (g.type === 'RELIEVISTA' && isContractSelected('RELIEVISTA')) return true;
             if (g.type === 'RELIEVISTA') {
                 for (let d = 1; d <= daysInMonth; d++) {
                     const dateStr = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
