@@ -1174,7 +1174,6 @@ function setupEventListeners() {
     });
 
     document.getElementById('btnExportExcel').addEventListener('click', exportToExcel);
-    document.getElementById('btnAutoBalance').addEventListener('click', handleAutoBalance);
 
     const btnReset = document.getElementById('btnResetDefaults');
     if (btnReset) {
@@ -1507,7 +1506,7 @@ function setupEventListeners() {
 
         contract.name = newName;
         contract.startDate = newStartDate;
-        contract.defaultRotationPattern = newScheme;
+        contract.defaultRotationPattern = defaultRotationPattern;
         contract.isCustomUserScheme = true;
         contract.postType = postType;
         contract.posts = newPosts;
@@ -2990,30 +2989,6 @@ function autoAssignRestReliefs() {
     return;
 }
 
-function handleAutoBalance() {
-    let adjustments = [];
-
-    contractsState.forEach(contract => {
-        if (contract.id === 'RELIEVISTA') return;
-        const prevFixedCount = guardsState.filter(g => g.contractId === contract.id && g.type === 'FIJO').length;
-        ensureContractGuards(contract);
-        const newFixedCount = guardsState.filter(g => g.contractId === contract.id && g.type === 'FIJO').length;
-
-        if (prevFixedCount !== newFixedCount) {
-            adjustments.push(`• ${contract.name}: Se ajustó la plantilla de ${prevFixedCount} a ${newFixedCount} vigilantes fijos.`);
-        }
-    });
-
-    autoAssignRestReliefs();
-    populateContractDropdowns();
-    refreshAllViews();
-
-    if (adjustments.length > 0) {
-        alert(`🔍 Auditar y Validar Malla:\n\nSe ajustó automáticamente la plantilla de vigilantes para cubrir la totalidad de los puestos contratados:\n\n${adjustments.join('\n')}\n\n✓ Mallas de turnos y descansos 100% balanceadas y cubiertas.`);
-    } else {
-        alert('🔍 Auditar y Validar Malla:\n\n✓ Todos los contratos y puestos cuentan con su plantilla fija completa y 100% cubierta.\n✓ No se requiere ningún ajuste adicional.');
-    }
-}
 
 function exportToExcel() {
     if (typeof XLSX !== 'undefined') {

@@ -27,3 +27,5 @@ Control de entrada/
 *.tmp.drivedownload
 .tmp.driveupload
 
+# Videos tutoriales (archivos grandes, exceden límite de GitHub)
+videos tutoriales/
