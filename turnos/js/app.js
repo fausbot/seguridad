@@ -1507,7 +1507,7 @@ function setupEventListeners() {
 
         contract.name = newName;
         contract.startDate = newStartDate;
-        contract.defaultRotationPattern = newScheme;
+        contract.defaultRotationPattern = defaultRotationPattern;
         contract.isCustomUserScheme = true;
         contract.postType = postType;
         contract.posts = newPosts;

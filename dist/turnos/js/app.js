@@ -2541,13 +2541,18 @@ export function syncReliefShiftsForGuard(fixedGuardId) {
     masterSchedule[subGuardId] = masterSchedule[subGuardId] || {};
     const subSchedule = masterSchedule[subGuardId];
 
-    // 1. Limpiar únicamente los turnos D-REL/N-REL anteriores del comodín vinculados ESPECÍFICAMENTE a este vigilante fijo
-    Object.keys(subSchedule).forEach(dateStr => {
-        if (reliefFixedGuardMap[`${subGuardId}_${dateStr}`] === fixedGuardId) {
-            delete reliefFixedGuardMap[`${subGuardId}_${dateStr}`];
-            delete reliefContractMap[`${subGuardId}_${dateStr}`];
-            delete reliefConflictMap[`${fixedGuardId}_${dateStr}`];
-            subSchedule[dateStr] = 'X';
+    // 1. Limpiar turnos D-REL/N-REL anteriores de CUALQUIER comodín vinculados ESPECÍFICAMENTE a este vigilante fijo
+    guardsState.forEach(g => {
+        if (g.type === 'RELIEVISTA' && masterSchedule[g.id]) {
+            const sch = masterSchedule[g.id];
+            Object.keys(sch).forEach(dateStr => {
+                if (reliefFixedGuardMap[`${g.id}_${dateStr}`] === fixedGuardId) {
+                    delete reliefFixedGuardMap[`${g.id}_${dateStr}`];
+                    delete reliefContractMap[`${g.id}_${dateStr}`];
+                    delete reliefConflictMap[`${fixedGuardId}_${dateStr}`];
+                    sch[dateStr] = 'X';
+                }
+            });
         }
     });
 
@@ -2789,6 +2794,18 @@ function openSubstituteFinderModal(guardId, dateStr, noveltyCode) {
                     contractReliefMap[contractId] = subId;
                     syncReliefShiftsForGuard(targetGuardId);
                 } else {
+                    if (targetGuardId) {
+                        guardsState.forEach(g => {
+                            if (g.type === 'RELIEVISTA' && g.id !== subId && masterSchedule[g.id]) {
+                                if (reliefFixedGuardMap[`${g.id}_${date}`] === targetGuardId) {
+                                    delete reliefFixedGuardMap[`${g.id}_${date}`];
+                                    delete reliefContractMap[`${g.id}_${date}`];
+                                    delete reliefConflictMap[`${targetGuardId}_${date}`];
+                                    masterSchedule[g.id][date] = 'X';
+                                }
+                            }
+                        });
+                    }
                     masterSchedule[subId][date] = shift;
                     if (targetGuardId) reliefFixedGuardMap[`${subId}_${date}`] = targetGuardId;
                     reliefContractMap[`${subId}_${date}`] = contractId;
