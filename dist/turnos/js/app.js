@@ -1830,12 +1830,7 @@ export function isFixedGuardRestCovered(guard, dateStr) {
         if (foundP && typeof foundP === 'object') postPattern = foundP.rotationPattern || postPattern;
     }
 
-    // 1. Esquema 2D-2N-2X (24/7 con 3 fijos): el puesto siempre tiene cobertura rotativa de los otros fijos
-    if (postPattern === '2D-2N-2X') {
-        return true;
-    }
-
-    // 2. Verificar si algún relievista/comodín tiene turno de reemplazo asignado este dateStr
+    // 1. Verificar si algún relievista/comodín tiene turno de reemplazo asignado este dateStr para este vigilante
     for (const relGuard of guardsState) {
         const sch = masterSchedule[relGuard.id] || {};
         const shift = sch[dateStr];
@@ -1848,23 +1843,27 @@ export function isFixedGuardRestCovered(guard, dateStr) {
         }
     }
 
-    // 3. Si es SOLO_DIA_12H o SOLO_NOCHE_12H y no hay relievista -> Descanso Sin Reemplazo
+    // 2. Esquemas SOLO_DIA o SOLO_NOCHE (1 solo fijo por puesto): su descanso requiere comodín obligatoriamente
     if (postPattern.startsWith('SOLO_')) {
         return false;
     }
 
-    // 4. En 4D-4N-2X (4x4x2), si ambos fijos están descansando en dateStr y no hay relievista -> Descanso Sin Reemplazo
+    // 3. En 4D-4N-2X (4x4x2 con 2 fijos por puesto 24h): cada descanso requiere comodín obligatoriamente para cubrir el turno faltante
     if (postPattern === '4D-4N-2X') {
-        const samePostFixed = guardsState.filter(g => g.contractId === guard.contractId && g.type === 'FIJO');
-        const activeWorkingGuards = samePostFixed.filter(g => {
-            const s = masterSchedule[g.id] ? masterSchedule[g.id][dateStr] : 'X';
-            return s === 'D' || s === 'N';
-        });
-        if (activeWorkingGuards.length === 0) return false;
-        return true;
+        return false;
     }
 
-    return true;
+    // 4. En 2D-2N-2X (3 fijos por puesto 24h): el puesto está cubierto si los otros fijos del puesto cubren D y N
+    if (postPattern === '2D-2N-2X') {
+        const samePostFixed = guardsState.filter(g => g.contractId === guard.contractId && g.type === 'FIJO' && g.id !== guard.id && (g.postId === guard.postId || !guard.postId));
+        const activeShifts = samePostFixed.map(g => masterSchedule[g.id] ? masterSchedule[g.id][dateStr] : 'X');
+        const hasDay = activeShifts.includes('D');
+        const hasNight = activeShifts.includes('N');
+        if (hasDay && hasNight) return true;
+        return false;
+    }
+
+    return false;
 }
 
 function renderRosterGrid() {
@@ -2762,7 +2761,34 @@ function openSubstituteFinderModal(guardId, dateStr, noveltyCode) {
 
     const baseRot = generateRotationSchedule(guard, currentYear, currentMonth);
     const originalShift = baseRot[dateStr] || 'D';
-    const targetReliefCode = (originalShift === 'N') ? 'N-REL' : 'D-REL';
+    let targetReliefCode = 'D-REL';
+
+    if (originalShift === 'N') {
+        targetReliefCode = 'N-REL';
+    } else if (originalShift === 'D') {
+        targetReliefCode = 'D-REL';
+    } else {
+        let postPattern = contract ? (contract.defaultRotationPattern || '2D-2N-2X') : '2D-2N-2X';
+        if (guard.postId && contract && contract.posts) {
+            const foundP = contract.posts.find(p => typeof p === 'object' ? p.id === guard.postId : p === guard.postId);
+            if (foundP && typeof foundP === 'object') postPattern = foundP.rotationPattern || postPattern;
+        }
+
+        if (postPattern.startsWith('SOLO_NOCHE')) {
+            targetReliefCode = 'N-REL';
+        } else if (postPattern.startsWith('SOLO_DIA')) {
+            targetReliefCode = 'D-REL';
+        } else {
+            const otherGuards = guardsState.filter(g => g.contractId === guard.contractId && g.type === 'FIJO' && g.id !== guard.id && (g.postId === guard.postId || !guard.postId));
+            const partnerShifts = otherGuards.map(g => masterSchedule[g.id] ? masterSchedule[g.id][dateStr] : 'X');
+            if (partnerShifts.includes('D')) {
+                targetReliefCode = 'N-REL';
+            } else {
+                targetReliefCode = 'D-REL';
+            }
+        }
+    }
+
     const turnoTexto = (targetReliefCode === 'N-REL') ? 'Turno NOCHE (18:00–06:00)' : 'Turno DÍA (06:00–18:00)';
 
     document.getElementById('subsituteModalTitle').innerText = `Seleccionar Comodín — Reemplazo para: ${guard.name}`;
