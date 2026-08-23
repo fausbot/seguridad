@@ -2776,7 +2776,7 @@ function openSubstituteFinderModal(guardId, dateStr, noveltyCode) {
     const defaultRadio = document.getElementById('scopeModeSingle');
     if (defaultRadio) defaultRadio.checked = true;
 
-    const candidates = findBestReliefCandidates(dateStr, targetReliefCode, guardsState, masterSchedule);
+    const candidates = findBestReliefCandidates(dateStr, targetReliefCode, guardsState, masterSchedule, guardId, reliefFixedGuardMap);
     const container = document.getElementById('substitutesListContainer');
 
     if (candidates.length === 0) {

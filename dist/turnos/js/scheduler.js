@@ -66,9 +66,27 @@ export function generateRotationSchedule(guard, year, month) {
 /**
  * Motor de Sugerencia Automática de Vigilantes Relievistas (Comodines)
  */
-export function findBestReliefCandidates(targetDate, targetShiftType, allGuards, masterSchedule) {
-    const isTargetNight = targetShiftType.includes('N');
-    const reliefGuards = allGuards.filter(g => g.type === 'RELIEVISTA');
+export function findBestReliefCandidates(targetDate, targetShiftType, allGuards, masterSchedule, targetGuardId = null, reliefFixedGuardMap = {}) {
+    const isTargetNight = targetShiftType ? targetShiftType.includes('N') : false;
+
+    // Identificar a todos los vigilantes comodines / relievistas de forma robusta
+    const reliefGuards = allGuards.filter(g => {
+        if (!g) return false;
+        const typeUpper = (g.type || '').toUpperCase();
+        const contractUpper = (g.contractId || '').toUpperCase();
+        const patternUpper = (g.rotationPattern || '').toUpperCase();
+        const nameLower = (g.name || '').toLowerCase();
+
+        return (
+            typeUpper === 'RELIEVISTA' ||
+            typeUpper === 'COMODIN' ||
+            contractUpper === 'RELIEVISTA' ||
+            patternUpper === 'COMODIN' ||
+            nameLower.includes('comodín') ||
+            nameLower.includes('comodin') ||
+            nameLower.includes('relievista')
+        );
+    });
 
     const [y, m, d] = targetDate.split('-').map(Number);
     const prevDateObj = new Date(y, m - 1, d - 1);
@@ -80,12 +98,16 @@ export function findBestReliefCandidates(targetDate, targetShiftType, allGuards,
         const guardSchedule = masterSchedule[guard.id] || {};
         const currentShiftOnDate = guardSchedule[targetDate] || 'X';
 
-        if (currentShiftOnDate !== 'X') {
-            continue; // Ya está ocupado
+        // Si ya tiene un turno en esa fecha pero es para este MISMO puesto/vigilante, no se descarta
+        const assignedToGuard = reliefFixedGuardMap ? reliefFixedGuardMap[`${guard.id}_${targetDate}`] : null;
+        const isAssignedToThisTarget = targetGuardId && assignedToGuard === targetGuardId;
+
+        if (currentShiftOnDate !== 'X' && !isAssignedToThisTarget) {
+            continue; // Ya está ocupado en otro puesto/turno
         }
 
         const prevShift = guardSchedule[prevDateStr] || 'X';
-        if (prevShift.includes('N') && !isTargetNight) {
+        if (typeof prevShift === 'string' && prevShift.includes('N') && !isTargetNight) {
             continue; // Violaría la regla de 48h de descanso post-noche
         }
 
@@ -98,7 +120,10 @@ export function findBestReliefCandidates(targetDate, targetShiftType, allGuards,
             const tempStr = `${tempDate.getFullYear()}-${String(tempDate.getMonth() + 1).padStart(2, '0')}-${String(tempDate.getDate()).padStart(2, '0')}`;
             const s = guardSchedule[tempStr] || 'X';
             if (['D', 'N', 'D-REL', 'N-REL'].includes(s)) {
-                weeklyHours += 12;
+                // Si es la misma celda de destino y ya estaba asignado, no inflar horas
+                if (!(tempStr === targetDate && isAssignedToThisTarget)) {
+                    weeklyHours += 12;
+                }
             }
         }
 
@@ -106,7 +131,9 @@ export function findBestReliefCandidates(targetDate, targetShiftType, allGuards,
             guard,
             weeklyHours,
             status: weeklyHours >= 60 ? 'ALERTA_HORAS' : 'ÓPTIMO',
-            reason: weeklyHours >= 60 ? 'Cerca del límite legal semanal (60h)' : 'Disponible y descansado'
+            reason: isAssignedToThisTarget 
+                ? 'Actualmente asignado a este puesto (Disponible)'
+                : (weeklyHours >= 60 ? 'Cerca del límite legal semanal (60h)' : 'Disponible y descansado')
         });
     }
 
