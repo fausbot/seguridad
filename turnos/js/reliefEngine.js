@@ -203,12 +203,9 @@ export function shiftGuardScheduleForward(guardId, startDateStr) {
 }
 
 export function recalculateGuardRotationFromDate(guard, fromDateStr) {
-    if (!guard || !masterSchedule[guard.id]) return;
-
+    if (!guard) return;
+    masterSchedule[guard.id] = masterSchedule[guard.id] || {};
     const schedule = masterSchedule[guard.id];
-    const allDates = Object.keys(schedule).sort();
-    const startIndex = allDates.indexOf(fromDateStr);
-    if (startIndex === -1) return;
 
     let pattern = guard.rotationPattern || 'SOLO_DIA_12H';
     let sequence = ['D', 'D', 'D', 'D', 'D', 'X', 'X'];
@@ -222,11 +219,21 @@ export function recalculateGuardRotationFromDate(guard, fromDateStr) {
     }
 
     const seqLen = sequence.length;
-    const futureDates = allDates.slice(startIndex);
+    const fromDateObj = new Date(fromDateStr + 'T00:00:00');
+    const y = fromDateObj.getFullYear();
+    let curr = new Date(fromDateObj);
+    let idx = 0;
 
-    futureDates.forEach((dateStr, idx) => {
-        schedule[dateStr] = sequence[idx % seqLen];
-    });
+    while (curr.getFullYear() === y) {
+        const yStr = curr.getFullYear();
+        const mStr = String(curr.getMonth() + 1).padStart(2, '0');
+        const dStr = String(curr.getDate()).padStart(2, '0');
+        const dKey = `${yStr}-${mStr}-${dStr}`;
+
+        schedule[dKey] = sequence[idx % seqLen];
+        idx++;
+        curr.setDate(curr.getDate() + 1);
+    }
 
     syncReliefShiftsForGuard(guard.id);
 }
@@ -236,9 +243,10 @@ export function applyShiftChange(guardId, dateStr, newShift, applyDisplacement =
     const isReliefOption = ['D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(newShift);
 
     if (isReliefOption && guard && guard.type === 'FIJO') {
+        masterSchedule[guardId] = masterSchedule[guardId] || {};
         masterSchedule[guardId][dateStr] = 'X';
 
-        if (newShift.startsWith('IN-')) {
+        if (newShift.startsWith('IN-') || applyDisplacement) {
             const dateObj = new Date(dateStr + 'T00:00:00');
             const restartDateObj = new Date(dateObj);
             restartDateObj.setDate(restartDateObj.getDate() + 1);
@@ -252,9 +260,6 @@ export function applyShiftChange(guardId, dateStr, newShift, applyDisplacement =
         saveAppState();
         if (typeof callbacks.closeModal === 'function') callbacks.closeModal();
 
-        const confirmModal = document.getElementById('shiftConfirmModal');
-        if (confirmModal) confirmModal.classList.remove('active');
-
         const reliefCode = (newShift.includes('N')) ? 'N-REL' : 'D-REL';
         if (typeof callbacks.openSubstituteFinderModal === 'function') {
             callbacks.openSubstituteFinderModal(guardId, dateStr, reliefCode);
@@ -262,6 +267,7 @@ export function applyShiftChange(guardId, dateStr, newShift, applyDisplacement =
         return;
     }
 
+    masterSchedule[guardId] = masterSchedule[guardId] || {};
     masterSchedule[guardId][dateStr] = newShift;
 
     if (guard && guard.type === 'FIJO') {
@@ -270,9 +276,6 @@ export function applyShiftChange(guardId, dateStr, newShift, applyDisplacement =
 
     saveAppState();
     if (typeof callbacks.closeModal === 'function') callbacks.closeModal();
-
-    const confirmModal = document.getElementById('shiftConfirmModal');
-    if (confirmModal) confirmModal.classList.remove('active');
 
     if (NOVELTIES_CATALOG[newShift]) {
         if (typeof callbacks.openSubstituteFinderModal === 'function') {

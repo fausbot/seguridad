@@ -164,15 +164,21 @@ function handleCellClick(e) {
 
     setActiveModalCell({ guardId, dateStr, shiftCode });
 
+    const modal = document.getElementById('shiftEditModal');
+    if (modal) {
+        modal.dataset.guardId = guardId;
+        modal.dataset.dateStr = dateStr;
+        modal.dataset.shiftCode = shiftCode;
+        modal.classList.add('active');
+    }
+
     const nameEl = document.getElementById('modalGuardName');
     const dateEl = document.getElementById('modalDate');
     const shiftSelect = document.getElementById('modalShiftSelect');
-    const modal = document.getElementById('shiftEditModal');
 
     if (nameEl) nameEl.innerText = `${guard.name} (${guard.type})`;
     if (dateEl) dateEl.innerText = dateStr;
     if (shiftSelect) shiftSelect.value = shiftCode || 'D';
-    if (modal) modal.classList.add('active');
 }
 
 /**
@@ -712,39 +718,28 @@ function setupEventListeners() {
     // 6. Cambio puntual de turnos en celda
     const btnSaveShiftChange = document.getElementById('btnSaveShiftChange');
     if (btnSaveShiftChange) {
-        btnSaveShiftChange.addEventListener('click', () => {
-            const newShift = document.getElementById('modalShiftSelect').value;
-            const { guardId, dateStr } = activeModalCell;
+        btnSaveShiftChange.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+
+            const modal = document.getElementById('shiftEditModal');
+            const shiftSelect = document.getElementById('modalShiftSelect');
+            const newShift = shiftSelect ? shiftSelect.value : 'D';
+
+            const guardId = modal?.dataset?.guardId || activeModalCell?.guardId;
+            const dateStr = modal?.dataset?.dateStr || activeModalCell?.dateStr;
+
+            if (!guardId || !dateStr) {
+                console.warn('⚠️ No se detectó vigilante o fecha:', { guardId, dateStr });
+                return;
+            }
+
             const guard = guardsState.find(g => g.id === guardId);
             if (!guard) return;
 
-            if (newShift === 'IN-D-REL' || newShift === 'IN-N-REL') {
-                const confirmModal = document.getElementById('shiftConfirmModal');
-                const confirmText = document.getElementById('shiftConfirmText');
-                const shiftTypeName = SHIFT_TYPES[newShift]?.name || newShift;
-
-                setPendingDisplacement({ guardId, dateStr, newShift });
-
-                if (confirmModal && confirmText) {
-                    confirmText.innerText = `¿Deseas aplicar "${shiftTypeName}" para ${guard.name} en la fecha ${dateStr}? El vigilante tomará descanso en esa fecha y su ciclo de rotación se reiniciará desde el día siguiente (+1 Día), abriendo la selección del comodín de reemplazo.`;
-                    const editModal = document.getElementById('shiftEditModal');
-                    if (editModal) editModal.classList.remove('active');
-                    confirmModal.classList.add('active');
-                    return;
-                } else {
-                    if (!confirm(`¿Confirmar "${shiftTypeName}" para ${guard.name} en la fecha ${dateStr}?`)) return;
-                    closeModal();
-                    applyShiftChange(guardId, dateStr, newShift, true, {
-                        closeModal,
-                        openSubstituteFinderModal: (gid, dstr, code) => openSubstituteFinderModal(gid, dstr, code, refreshAllViews),
-                        refreshAllViews
-                    });
-                    return;
-                }
-            }
-
             closeModal();
-            applyShiftChange(guardId, dateStr, newShift, false, {
+
+            applyShiftChange(guardId, dateStr, newShift, newShift.startsWith('IN-'), {
                 closeModal,
                 openSubstituteFinderModal: (gid, dstr, code) => openSubstituteFinderModal(gid, dstr, code, refreshAllViews),
                 refreshAllViews
