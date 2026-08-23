@@ -36,7 +36,7 @@ import {
 import { syncReliefShiftsForGuard, applyShiftChange } from './reliefEngine.js';
 
 export function closeModal() {
-    document.querySelectorAll('.modal').forEach(m => m.classList.remove('active'));
+    document.querySelectorAll('.modal, .modal-overlay').forEach(m => m.classList.remove('active'));
 }
 
 export function populateContractDropdowns(onRefresh) {
@@ -412,7 +412,11 @@ export function openSwapGuardsModal(preselectedGuardId, onRefresh) {
 }
 
 export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefresh) {
+    closeModal();
+
     const guard = guardsState.find(g => g.id === guardId);
+    if (!guard) return;
+
     const contract = contractsState.find(c => c.id === guard.contractId);
 
     const baseRot = generateRotationSchedule(guard, currentYear, currentMonth);
@@ -447,10 +451,14 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
 
     const turnoTexto = (targetReliefCode === 'N-REL') ? 'Turno NOCHE (18:00–06:00)' : 'Turno DÍA (06:00–18:00)';
 
-    document.getElementById('subsituteModalTitle').innerText = `Seleccionar Comodín — Reemplazo para: ${guard.name}`;
+    const titleEl = document.getElementById('subsituteModalTitle') || document.getElementById('substituteModalTitle');
+    if (titleEl) titleEl.innerText = `Seleccionar Comodín — Reemplazo para: ${guard.name}`;
+
     const catalogName = NOVELTIES_CATALOG[noveltyCode]?.name || SHIFT_TYPES[noveltyCode]?.name || noveltyCode;
-    document.getElementById('substituteModalDate').innerText =
-        `📅 ${dateStr}  |  📋 ${catalogName}  |  🕐 ${turnoTexto}  |  🏢 ${contract ? contract.name : 'Sede'}`;
+    const dateEl = document.getElementById('substituteModalDate');
+    if (dateEl) {
+        dateEl.innerText = `📅 ${dateStr}  |  📋 ${catalogName}  |  🕐 ${turnoTexto}  |  🏢 ${contract ? contract.name : 'Sede'}`;
+    }
 
     const singleDateTxtEl = document.getElementById('reliefScopeSingleDateTxt');
     if (singleDateTxtEl) singleDateTxtEl.innerText = dateStr;
@@ -466,6 +474,8 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
 
     const candidates = findBestReliefCandidates(dateStr, targetReliefCode, guardsState, masterSchedule, guardId, reliefFixedGuardMap);
     const container = document.getElementById('substitutesListContainer');
+
+    if (!container) return;
 
     if (candidates.length === 0) {
         container.innerHTML = `
@@ -525,7 +535,7 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
                 const date = e.currentTarget.dataset.date;
                 const shift = e.currentTarget.dataset.shift;
                 const contractId = e.currentTarget.dataset.contract;
-                const targetGuardId = activeModalCell ? activeModalCell.guardId : null;
+                const targetGuardId = guardId || (activeModalCell ? activeModalCell.guardId : null);
 
                 const scopeMode = document.querySelector('input[name="reliefScopeMode"]:checked')?.value || 'SINGLE';
 
@@ -562,15 +572,13 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
 
                 saveAppState();
                 closeModal();
-                const subModal = document.getElementById('substituteFinderModal');
-                if (subModal) subModal.classList.remove('active');
                 if (typeof onRefresh === 'function') onRefresh();
             });
         });
     }
 
-    if (typeof onRefresh === 'function') onRefresh();
-    document.getElementById('substituteFinderModal').classList.add('active');
+    const subModal = document.getElementById('substituteFinderModal');
+    if (subModal) subModal.classList.add('active');
 }
 
 export function openShiftModal(guardId, dateStr) {
