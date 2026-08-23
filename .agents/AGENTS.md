@@ -57,6 +57,9 @@ src/
 1. **Ámbito Estricto de Proyecto y Directorio (REGLA MANDATORIA)**:
    - **Directorio Único**: Solo se opera, lee y modifica código dentro del workspace actual (`c:\Users\fausb\Downloads\Seguridad`). Ningún otro directorio externo o proyecto debe ser tocado.
    - **Proyecto de Firebase Exclusivo**: El único proyecto de Firebase vinculado y autorizado para compilar y desplegar es **`seguridad-original`** (`https://seguridad-original.web.app`). No se debe desplegar ni conmutar a ningún otro proyecto de Firebase (`attendance-pwa-dev`, etc.).
-2. **Preservar la Resiliencia Offline**: Todas las vistas deben funcionar sin conexión a internet utilizando almacenamiento en `localStorage` e `IndexedDB`.
-3. **Cero Bloqueos en el Hilo Principal**: Ninguna consulta de red externa (NTP, Nominatim, Firestore) debe bloquear la captura de la foto ni la previsualización del usuario.
-4. **Validaciones de Seguridad GPS / Fake GPS**: La app audita anomalías como la manipulación de reloj del dispositivo (`ERR-08`), discrepancias de precisión o altitud, guardándolas como metadatos para auditoría del administrador.
+2. **Commits Automáticos por Instrucción (REGLA MANDATORIA)**:
+   - Realizar siempre un commit de Git al finalizar con éxito los cambios de cada instrucción/tarea solicitada por el usuario.
+   - El mensaje del commit debe ser descriptivo y redactado en **español**.
+3. **Preservar la Resiliencia Offline**: Todas las vistas deben funcionar sin conexión a internet utilizando almacenamiento en `localStorage` e `IndexedDB`.
+4. **Cero Bloqueos en el Hilo Principal**: Ninguna consulta de red externa (NTP, Nominatim, Firestore) debe bloquear la captura de la foto ni la previsualización del usuario.
+5. **Validaciones de Seguridad GPS / Fake GPS**: La app audita anomalías como la manipulación de reloj del dispositivo (`ERR-08`), discrepancias de precisión o altitud, guardándolas como metadatos para auditoría del administrador.
