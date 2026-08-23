@@ -669,32 +669,42 @@ function populateContractDropdowns() {
     let filterHTML = `<option value="ALL">Todos los Contratos y Sedes</option>`;
     let newGuardHTML = '';
     let editHTML = '';
-    let multiHTML = '';
+    let regularMultiHTML = '';
 
-    contractsState.forEach(c => {
+    // 1. Filtrar sedes regulares (empresas/contratos) y ordenar
+    const regularContracts = contractsState.filter(c => c.id !== 'RELIEVISTA');
+    const relievistaContract = contractsState.find(c => c.id === 'RELIEVISTA') || { id: 'RELIEVISTA', name: 'Pool Comodines / Relievistas' };
+
+    regularContracts.forEach(c => {
         const scheme = ROTATION_SCHEMES[c.defaultRotationPattern] || { name: c.defaultRotationPattern };
         const postsCount = c.posts ? c.posts.length : (c.totalPosts || 1);
         const guardsNeeded = getGuardsNeededForContract(c);
 
         filterHTML += `<option value="${c.id}">${c.name} (${postsCount} puesto${postsCount > 1 ? 's' : ''} | ${guardsNeeded} vig.)</option>`;
-
-        if (c.id === 'RELIEVISTA') {
-            newGuardHTML += `<option value="RELIEVISTA">Pool Comodines (Sin sede fija — Rotativo)</option>`;
-        } else {
-            newGuardHTML += `<option value="${c.id}">${c.name} — [Regla: ${scheme.name}]</option>`;
-            editHTML += `<option value="${c.id}">${c.name} (${postsCount} puesto${postsCount > 1 ? 's' : ''} | ${scheme.name})</option>`;
-        }
+        newGuardHTML += `<option value="${c.id}">${c.name} — [Regla: ${scheme.name}]</option>`;
+        editHTML += `<option value="${c.id}">${c.name} (${postsCount} puesto${postsCount > 1 ? 's' : ''} | ${scheme.name})</option>`;
 
         const isChecked = isContractSelected(c.id);
-        const isRelievista = (c.id === 'RELIEVISTA');
-        const icon = isRelievista ? '🛡️' : '🏢';
-        const badgeTag = isRelievista ? ' <span style="font-size:0.65rem; background:rgba(16,185,129,0.2); color:#10b981; padding:0.1rem 0.35rem; border-radius:4px; font-weight:700; margin-left:0.25rem;">POOL</span>' : '';
-
-        multiHTML += `<label style="display:flex; align-items:center; gap:0.5rem; padding:0.35rem 0.4rem; border-radius:6px; cursor:pointer; font-size:0.82rem; color:#e2e8f0; transition:background 0.15s; ${isRelievista ? 'border-top:1px solid rgba(255,255,255,0.08); margin-top:0.35rem; padding-top:0.5rem;' : ''}" onmouseover="this.style.background='rgba(99,102,241,0.12)'" onmouseout="this.style.background=''">
+        regularMultiHTML += `<label style="display:flex; align-items:center; gap:0.5rem; padding:0.35rem 0.4rem; border-radius:6px; cursor:pointer; font-size:0.82rem; color:#e2e8f0; transition:background 0.15s;" onmouseover="this.style.background='rgba(99,102,241,0.12)'" onmouseout="this.style.background=''">
             <input type="checkbox" data-contract-id="${c.id}" ${isChecked ? 'checked' : ''} style="accent-color:#6366f1; width:15px; height:15px; cursor:pointer;">
-            <span>${icon} ${c.name}${badgeTag}</span>
+            <span>🏢 ${c.name}</span>
         </label>`;
     });
+
+    // 2. Pool de Comodines: SIEMPRE AL FINAL, DESPUÉS DE LA LÍNEA SEPARADORA
+    filterHTML += `<option value="RELIEVISTA">🛡️ ${relievistaContract.name || 'Pool Comodines / Relievistas'}</option>`;
+    newGuardHTML += `<option value="RELIEVISTA">🛡️ Pool Comodines (Sin sede fija — Rotativo)</option>`;
+
+    const isPoolChecked = isContractSelected('RELIEVISTA');
+    const poolMultiHTML = `
+        <div style="border-top:1px solid rgba(255,255,255,0.12); margin:0.4rem 0; padding-top:0.35rem;"></div>
+        <label style="display:flex; align-items:center; gap:0.5rem; padding:0.35rem 0.4rem; border-radius:6px; cursor:pointer; font-size:0.82rem; color:#e2e8f0; transition:background 0.15s; background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.2);" onmouseover="this.style.background='rgba(16,185,129,0.15)'" onmouseout="this.style.background='rgba(16,185,129,0.06)'">
+            <input type="checkbox" data-contract-id="RELIEVISTA" ${isPoolChecked ? 'checked' : ''} style="accent-color:#10b981; width:15px; height:15px; cursor:pointer;">
+            <span>🛡️ ${relievistaContract.name || 'Pool Comodines / Relievistas'} <span style="font-size:0.65rem; background:rgba(16,185,129,0.25); color:#34d399; padding:0.1rem 0.35rem; border-radius:4px; font-weight:700; margin-left:0.25rem;">POOL</span></span>
+        </label>
+    `;
+
+    const multiHTML = regularMultiHTML + poolMultiHTML;
 
     // Solo actualizar el select legacy si existe en el DOM
     if (filterSelect) filterSelect.innerHTML = filterHTML;
