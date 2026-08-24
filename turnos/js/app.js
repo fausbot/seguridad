@@ -68,6 +68,8 @@ import {
     setGuardModalMode,
     populateGuardSearchDropdown,
     loadGuardIntoForm,
+    populateSwapGuardsDropdowns,
+    updateSwapPreviewSummary,
     openSwapGuardsModal,
     openSubstituteFinderModal,
     openShiftModal,
@@ -212,6 +214,14 @@ export function executeGuardSwap(guard1Id, guard2Id, startDay) {
             masterSchedule[g1.id][dateStr] = shift2;
             masterSchedule[g2.id][dateStr] = shift1;
         }
+    }
+
+    if (startDay === 1) {
+        g1.contractId = contract2Id;
+        g2.contractId = contract1Id;
+        const tempPost = g1.postId;
+        g1.postId = g2.postId;
+        g2.postId = tempPost;
     }
 
     saveAppState();
@@ -394,6 +404,24 @@ function setupEventListeners() {
 
     const btnGuardModeEdit = document.getElementById('btnGuardModeEdit');
     if (btnGuardModeEdit) btnGuardModeEdit.addEventListener('click', () => setGuardModalMode('EDIT'));
+
+    const btnGuardModeSwap = document.getElementById('btnGuardModeSwap');
+    if (btnGuardModeSwap) btnGuardModeSwap.addEventListener('click', () => setGuardModalMode('SWAP'));
+
+    const swapGuard1Select = document.getElementById('swapGuard1Select');
+    if (swapGuard1Select) {
+        swapGuard1Select.addEventListener('change', updateSwapPreviewSummary);
+    }
+
+    const swapGuard2Select = document.getElementById('swapGuard2Select');
+    if (swapGuard2Select) {
+        swapGuard2Select.addEventListener('change', updateSwapPreviewSummary);
+    }
+
+    const swapStartDaySelect = document.getElementById('swapStartDaySelect');
+    if (swapStartDaySelect) {
+        swapStartDaySelect.addEventListener('change', updateSwapPreviewSummary);
+    }
 
     const guardSearchInput = document.getElementById('guardSearchInput');
     if (guardSearchInput) {
@@ -692,26 +720,24 @@ function setupEventListeners() {
         });
     }
 
-    const btnSwap = document.getElementById('btnSwapGuards');
-    if (btnSwap) {
-        btnSwap.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            openSwapGuardsModal(null, refreshAllViews);
-        });
-    }
-
     const swapForm = document.getElementById('swapGuardsForm');
     if (swapForm) {
         swapForm.addEventListener('submit', (e) => {
             e.preventDefault();
-            const g1Id = document.getElementById('swapGuardASelect')?.value || document.getElementById('swapGuard1Select')?.value;
-            const g2Id = document.getElementById('swapGuardBSelect')?.value || document.getElementById('swapGuard2Select')?.value;
-            const startDay = parseInt(document.getElementById('swapStartDateInput')?.value?.split('-')[2] || document.getElementById('swapStartDaySelect')?.value || '16');
+            const g1Id = document.getElementById('swapGuard1Select')?.value;
+            const g2Id = document.getElementById('swapGuard2Select')?.value;
+            const startDay = parseInt(document.getElementById('swapStartDaySelect')?.value || '16');
+
+            if (!g1Id || !g2Id || g1Id === g2Id) {
+                alert('⚠️ Debes seleccionar dos vigilantes distintos para realizar el intercambio.');
+                return;
+            }
 
             executeGuardSwap(g1Id, g2Id, startDay);
             closeModal();
-            alert(`✓ Traslado ejecutado exitosamente a partir del Día ${startDay}.`);
+            const g1 = guardsState.find(g => g.id === g1Id);
+            const g2 = guardsState.find(g => g.id === g2Id);
+            alert(`✓ Traslado entre ${g1 ? g1.name : 'Vigilante 1'} y ${g2 ? g2.name : 'Vigilante 2'} ejecutado exitosamente a partir del Día ${startDay}.`);
         });
     }
 

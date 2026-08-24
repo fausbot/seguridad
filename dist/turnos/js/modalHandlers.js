@@ -273,11 +273,21 @@ export function setGuardModalMode(mode, targetGuard = null) {
     setCurrentGuardModalMode(mode);
     const btnCreate = document.getElementById('btnGuardModeCreate');
     const btnEdit = document.getElementById('btnGuardModeEdit');
+    const btnSwap = document.getElementById('btnGuardModeSwap');
     const searchContainer = document.getElementById('guardSearchContainer');
+    const addGuardForm = document.getElementById('addGuardForm');
+    const guardSwapContainer = document.getElementById('guardSwapContainer');
     const titleElem = document.getElementById('addGuardModalTitle');
     const submitBtn = document.getElementById('btnGuardSubmit');
     const searchInput = document.getElementById('guardSearchInput');
-    const searchSelect = document.getElementById('guardSearchSelect');
+
+    // Resetear estilos base de los 3 botones de selección
+    [btnCreate, btnEdit, btnSwap].forEach(btn => {
+        if (btn) {
+            btn.style.background = 'transparent';
+            btn.style.color = '#9ca3af';
+        }
+    });
 
     if (mode === 'CREATE') {
         setCurrentEditingGuardId(null);
@@ -285,33 +295,34 @@ export function setGuardModalMode(mode, targetGuard = null) {
             btnCreate.style.background = 'linear-gradient(135deg,#3b82f6,#2563eb)';
             btnCreate.style.color = '#fff';
         }
-        if (btnEdit) {
-            btnEdit.style.background = 'transparent';
-            btnEdit.style.color = '#9ca3af';
-        }
         if (searchContainer) searchContainer.style.display = 'none';
+        if (addGuardForm) addGuardForm.style.display = 'flex';
+        if (guardSwapContainer) guardSwapContainer.style.display = 'none';
         if (titleElem) titleElem.innerText = '➕ Crear Nuevo Vigilante';
         if (submitBtn) {
             submitBtn.innerText = '➕ Crear Vigilante';
             submitBtn.className = 'btn btn-success';
         }
-        document.getElementById('newCedula').value = '';
-        document.getElementById('newCedula').readOnly = false;
-        document.getElementById('newName').value = '';
-        document.getElementById('newType').value = 'FIJO';
+        const cedInp = document.getElementById('newCedula');
+        if (cedInp) {
+            cedInp.value = '';
+            cedInp.readOnly = false;
+        }
+        const nameInp = document.getElementById('newName');
+        if (nameInp) nameInp.value = '';
+        const typeSelect = document.getElementById('newType');
+        if (typeSelect) typeSelect.value = 'FIJO';
         const contractSelect = document.getElementById('newContract');
         if (contractSelect) contractSelect.disabled = false;
         updatePostSelectForNewGuard();
-    } else {
-        if (btnCreate) {
-            btnCreate.style.background = 'transparent';
-            btnCreate.style.color = '#9ca3af';
-        }
+    } else if (mode === 'EDIT') {
         if (btnEdit) {
             btnEdit.style.background = 'linear-gradient(135deg,#3b82f6,#2563eb)';
             btnEdit.style.color = '#fff';
         }
         if (searchContainer) searchContainer.style.display = 'block';
+        if (addGuardForm) addGuardForm.style.display = 'flex';
+        if (guardSwapContainer) guardSwapContainer.style.display = 'none';
         if (titleElem) titleElem.innerText = '✏️ Editar Datos del Vigilante';
         if (submitBtn) {
             submitBtn.innerText = '💾 Guardar Cambios';
@@ -320,10 +331,23 @@ export function setGuardModalMode(mode, targetGuard = null) {
         if (searchInput) searchInput.value = '';
         populateGuardSearchDropdown('');
         if (targetGuard) {
-            loadGuardIntoForm(targetGuard);
+            const gObj = typeof targetGuard === 'object' ? targetGuard : guardsState.find(g => g.id === targetGuard);
+            if (gObj) loadGuardIntoForm(gObj);
         } else if (guardsState.length > 0) {
             loadGuardIntoForm(guardsState[0]);
         }
+    } else if (mode === 'SWAP') {
+        if (btnSwap) {
+            btnSwap.style.background = 'linear-gradient(135deg,#6366f1,#4f46e5)';
+            btnSwap.style.color = '#fff';
+        }
+        if (searchContainer) searchContainer.style.display = 'none';
+        if (addGuardForm) addGuardForm.style.display = 'none';
+        if (guardSwapContainer) guardSwapContainer.style.display = 'block';
+        if (titleElem) titleElem.innerText = '🔄 Intercambiar / Trasladar Vigilantes';
+
+        const targetId = targetGuard ? (typeof targetGuard === 'object' ? targetGuard.id : targetGuard) : null;
+        populateSwapGuardsDropdowns(targetId);
     }
 }
 
@@ -352,10 +376,15 @@ export function populateGuardSearchDropdown(filterText = '') {
 export function loadGuardIntoForm(guard) {
     if (!guard) return;
     setCurrentEditingGuardId(guard.id);
-    document.getElementById('newCedula').value = guard.cedula || '';
-    document.getElementById('newCedula').readOnly = true;
-    document.getElementById('newName').value = guard.name.replace(/\s*\(Comodín\)/gi, '') || '';
-    document.getElementById('newType').value = guard.type || 'FIJO';
+    const cedInp = document.getElementById('newCedula');
+    if (cedInp) {
+        cedInp.value = guard.cedula || '';
+        cedInp.readOnly = true;
+    }
+    const nameInp = document.getElementById('newName');
+    if (nameInp) nameInp.value = guard.name.replace(/\s*\(Comodín\)/gi, '') || '';
+    const typeInp = document.getElementById('newType');
+    if (typeInp) typeInp.value = guard.type || 'FIJO';
 
     const contractSelect = document.getElementById('newContract');
     if (contractSelect) {
@@ -378,37 +407,100 @@ export function loadGuardIntoForm(guard) {
     if (searchSelect) searchSelect.value = guard.id;
 }
 
-export function openSwapGuardsModal(preselectedGuardId, onRefresh) {
-    const modal = document.getElementById('swapGuardsModal');
-    if (!modal) return;
+export function populateSwapGuardsDropdowns(preselectedGuardId = null) {
+    const select1 = document.getElementById('swapGuard1Select');
+    const select2 = document.getElementById('swapGuard2Select');
+    const selectDay = document.getElementById('swapStartDaySelect');
 
-    const selectA = document.getElementById('swapGuardASelect');
-    const selectB = document.getElementById('swapGuardBSelect');
-    const dateInput = document.getElementById('swapStartDateInput');
+    if (!select1 || !select2 || !selectDay) return;
 
     const fijos = guardsState.filter(g => g.type === 'FIJO');
+    const candidates = fijos.length >= 2 ? fijos : guardsState;
+
     let html = '';
-    fijos.forEach(g => {
-        const contract = contractsState.find(c => c.id === g.contractId) || { name: 'Sin Sede' };
+    candidates.forEach(g => {
+        const contract = contractsState.find(c => c.id === g.contractId) || { name: g.type === 'RELIEVISTA' ? 'Pool Comodines' : 'Sin Sede' };
         html += `<option value="${g.id}">C.C. ${g.cedula} — ${g.name} (${contract.name})</option>`;
     });
 
-    selectA.innerHTML = html;
-    selectB.innerHTML = html;
+    select1.innerHTML = html;
+    select2.innerHTML = html;
 
     if (preselectedGuardId) {
-        selectA.value = preselectedGuardId;
-        const remaining = fijos.filter(g => g.id !== preselectedGuardId);
-        if (remaining.length > 0) selectB.value = remaining[0].id;
-    } else if (fijos.length >= 2) {
-        selectA.value = fijos[0].id;
-        selectB.value = fijos[1].id;
+        select1.value = preselectedGuardId;
+        const remaining = candidates.filter(g => g.id !== preselectedGuardId);
+        if (remaining.length > 0) select2.value = remaining[0].id;
+    } else if (candidates.length >= 2) {
+        select1.value = candidates[0].id;
+        select2.value = candidates[1].id;
     }
 
-    const now = new Date();
-    dateInput.value = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-01`;
+    const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
+    const MONTH_NAMES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+    const currentMonthName = MONTH_NAMES[currentMonth] || 'Mes';
 
+    let dayHtml = '';
+    for (let d = 1; d <= daysInMonth; d++) {
+        const isDefault = d === 16 || (daysInMonth < 16 && d === 1);
+        dayHtml += `<option value="${d}" ${isDefault ? 'selected' : ''}>Día ${d} de ${currentMonthName} ${currentYear}</option>`;
+    }
+    selectDay.innerHTML = dayHtml;
+
+    updateSwapPreviewSummary();
+}
+
+export function updateSwapPreviewSummary() {
+    const summaryElem = document.getElementById('swapPreviewSummary');
+    const select1 = document.getElementById('swapGuard1Select');
+    const select2 = document.getElementById('swapGuard2Select');
+    const selectDay = document.getElementById('swapStartDaySelect');
+
+    if (!summaryElem || !select1 || !select2 || !selectDay) return;
+
+    const g1Id = select1.value;
+    const g2Id = select2.value;
+    const day = parseInt(selectDay.value) || 1;
+
+    if (!g1Id || !g2Id) {
+        summaryElem.innerHTML = '⚠️ Selecciona dos vigilantes para previsualizar el impacto del traslado.';
+        return;
+    }
+
+    if (g1Id === g2Id) {
+        summaryElem.innerHTML = '<span style="color:#fca5a5; font-weight:700;">⚠️ Debes seleccionar dos vigilantes distintos para realizar el intercambio.</span>';
+        return;
+    }
+
+    const g1 = guardsState.find(g => g.id === g1Id);
+    const g2 = guardsState.find(g => g.id === g2Id);
+    if (!g1 || !g2) return;
+
+    const c1 = contractsState.find(c => c.id === g1.contractId) || { name: 'Sin Sede' };
+    const c2 = contractsState.find(c => c.id === g2.contractId) || { name: 'Sin Sede' };
+
+    const MONTH_NAMES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+    const monthName = MONTH_NAMES[currentMonth] || 'Mes';
+    const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
+
+    summaryElem.innerHTML = `
+        <div style="font-weight:700; color:#fff; margin-bottom:0.35rem;">
+            📋 Impacto del Traslado a partir del Día ${day} de ${monthName}:
+        </div>
+        <div style="display:flex; flex-direction:column; gap:0.25rem;">
+            <div>• <strong>${g1.name}</strong>: Sede actual <em>${c1.name}</em> &rarr; Pasa a cubrir en <strong>${c2.name}</strong> (días ${day} al ${daysInMonth}).</div>
+            <div>• <strong>${g2.name}</strong>: Sede actual <em>${c2.name}</em> &rarr; Pasa a cubrir en <strong>${c1.name}</strong> (días ${day} al ${daysInMonth}).</div>
+            <div style="font-size:0.75rem; color:#93c5fd; margin-top:0.2rem;">
+                ✓ Los turnos del día 1 al ${day - 1} se mantienen en las sedes originales para el cálculo histórico de nómina.
+            </div>
+        </div>
+    `;
+}
+
+export function openSwapGuardsModal(preselectedGuardId, onRefresh) {
+    const modal = document.getElementById('addGuardModal');
+    if (!modal) return;
     modal.classList.add('active');
+    setGuardModalMode('SWAP', preselectedGuardId);
 }
 
 export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefresh) {
