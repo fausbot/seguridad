@@ -238,34 +238,37 @@ export function loadContractIntoEditForm(contractId) {
 }
 
 export function updatePostSelectForNewGuard() {
-    const type = document.getElementById('newType').value;
-    const contractId = document.getElementById('newContract').value;
-    const postContainer = document.getElementById('newGuardPostContainer');
+    const type = document.getElementById('newType') ? document.getElementById('newType').value : 'FIJO';
+    const contractId = document.getElementById('newContract') ? document.getElementById('newContract').value : '';
+    const postContainer = document.getElementById('newGuardPostGroup') || document.getElementById('newGuardPostContainer');
     const postSelect = document.getElementById('newGuardPostSelect');
 
-    if (!postContainer || !postSelect) return;
+    if (!postSelect) return;
 
     if (type === 'RELIEVISTA' || contractId === 'RELIEVISTA') {
-        postContainer.style.display = 'none';
+        if (postContainer) postContainer.style.display = 'none';
         postSelect.innerHTML = '';
         return;
     }
+
+    if (postContainer) postContainer.style.display = 'block';
 
     const contract = contractsState.find(c => c.id === contractId);
-    if (!contract || !contract.posts || contract.posts.length <= 1) {
-        postContainer.style.display = 'none';
-        postSelect.innerHTML = '';
-        return;
+    let html = '';
+
+    if (contract && contract.posts && contract.posts.length > 0) {
+        contract.posts.forEach((p, idx) => {
+            const pId = typeof p === 'object' ? p.id : p;
+            const pName = typeof p === 'object' ? p.name : (p || `Puesto ${idx + 1}`);
+            const pScheme = typeof p === 'object' ? (p.rotationPattern || contract.defaultRotationPattern) : (contract.defaultRotationPattern || '2D-2N-2X');
+            html += `<option value="${pId}">${pName} (${pScheme})</option>`;
+        });
+    } else {
+        const fallbackId = `${contract ? contract.id : 'SEDE'}_P1`;
+        const fallbackScheme = contract ? (contract.defaultRotationPattern || '2D-2N-2X') : '2D-2N-2X';
+        html = `<option value="${fallbackId}">Puesto 1 (${fallbackScheme})</option>`;
     }
 
-    postContainer.style.display = 'block';
-    let html = '';
-    contract.posts.forEach(p => {
-        const pId = typeof p === 'object' ? p.id : p;
-        const pName = typeof p === 'object' ? p.name : p;
-        const pScheme = typeof p === 'object' ? p.rotationPattern : contract.defaultRotationPattern;
-        html += `<option value="${pId}">${pName} (${pScheme})</option>`;
-    });
     postSelect.innerHTML = html;
 }
 
