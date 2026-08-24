@@ -88,8 +88,8 @@ export function renderRosterGrid(onCellClick) {
     });
 
     headerHTML += `
-        <th style="min-width:80px; text-align:center;">Tot. Horas</th>
-        <th style="min-width:80px; text-align:center;">Descansos</th>
+        <th style="min-width:65px; text-align:center; line-height:1.2; padding:0.4rem 0.25rem;">Total<br>Horas</th>
+        <th style="min-width:65px; text-align:center; line-height:1.2; padding:0.4rem 0.25rem;">Total<br>Descansos</th>
     `;
     tableHeader.innerHTML = `<tr>${headerHTML}</tr>`;
 
@@ -389,7 +389,7 @@ export function renderRosterGrid(onCellClick) {
 
         rowHTML += `
             <td style="font-weight:700; color:#3b82f6; text-align:center;">${payroll.totalWorkedHours}h</td>
-            <td style="font-weight:700; color:#10b981; text-align:center;" title="${payroll.totalRestDays} Días de descanso (X) en el periodo">${payroll.totalRestDays} X</td>
+            <td style="font-weight:700; color:#10b981; text-align:center;" title="${payroll.totalRestDays} Días de descanso en el periodo">${payroll.totalRestDays}</td>
             </tr>
         `;
 

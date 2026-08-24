@@ -27,7 +27,7 @@ export function exportToExcel() {
             const dayOfWeek = dayNames[item.dateObj.getDay()];
             header.push(`${String(item.day).padStart(2, '0')}/${String(item.month + 1).padStart(2, '0')} (${dayOfWeek})`);
         });
-        header.push('Total Horas', 'Total Descansos (X)');
+        header.push('Total Horas', 'Total Descansos');
         data.push(header);
 
         let guardsToExport = guardsState;
