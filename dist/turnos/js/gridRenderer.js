@@ -87,7 +87,10 @@ export function renderRosterGrid(onCellClick) {
         `;
     });
 
-    headerHTML += `<th style="min-width:90px">Tot. Horas</th>`;
+    headerHTML += `
+        <th style="min-width:80px; text-align:center;">Tot. Horas</th>
+        <th style="min-width:80px; text-align:center;">Descansos</th>
+    `;
     tableHeader.innerHTML = `<tr>${headerHTML}</tr>`;
 
     let filteredGuards = guardsState;
@@ -198,7 +201,8 @@ export function renderRosterGrid(onCellClick) {
             });
 
             rowHTML += `
-                <td style="font-weight:700; color:#ef4444; font-size:0.75rem;">Sin Asignar</td>
+                <td style="font-weight:700; color:#ef4444; font-size:0.75rem; text-align:center;">Sin Asignar</td>
+                <td style="font-weight:700; color:#6b7280; font-size:0.75rem; text-align:center;">—</td>
                 </tr>
             `;
 
@@ -384,7 +388,8 @@ export function renderRosterGrid(onCellClick) {
         });
 
         rowHTML += `
-            <td style="font-weight:700; color:#3b82f6;">${payroll.totalWorkedHours}h</td>
+            <td style="font-weight:700; color:#3b82f6; text-align:center;">${payroll.totalWorkedHours}h</td>
+            <td style="font-weight:700; color:#10b981; text-align:center;" title="${payroll.totalRestDays} Días de descanso (X) en el periodo">${payroll.totalRestDays} X</td>
             </tr>
         `;
 
