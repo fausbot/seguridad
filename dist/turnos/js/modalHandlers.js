@@ -543,14 +543,32 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
 
     const turnoTexto = (targetReliefCode === 'N-REL') ? 'Turno NOCHE (18:00–06:00)' : 'Turno DÍA (06:00–18:00)';
 
-    const titleEl = document.getElementById('subsituteModalTitle') || document.getElementById('substituteModalTitle');
-    if (titleEl) titleEl.innerText = `Seleccionar Comodín — Reemplazo para: ${guard.name}`;
+    const isNovelty = Boolean(NOVELTIES_CATALOG[noveltyCode] || (noveltyCode && noveltyCode !== 'X' && !['D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(noveltyCode)));
 
+    const titleEl = document.getElementById('subsituteModalTitle') || document.getElementById('substituteModalTitle');
     const catalogName = NOVELTIES_CATALOG[noveltyCode]?.name || SHIFT_TYPES[noveltyCode]?.name || noveltyCode;
+
+    if (titleEl) {
+        if (isNovelty) {
+            titleEl.innerText = `Asignar Comodín Puntual — ${catalogName}`;
+        } else {
+            titleEl.innerText = `Seleccionar Comodín — Reemplazo para: ${guard.name}`;
+        }
+    }
+
     const dateEl = document.getElementById('substituteModalDate');
     if (dateEl) {
         dateEl.innerText = `📅 ${dateStr}  |  📋 ${catalogName}  |  🕐 ${turnoTexto}  |  🏢 ${contract ? contract.name : 'Sede'}`;
     }
+
+    // Ocultar sección de alcance en Novedades (solo aplica para descansos 'X')
+    const scopeContainer = document.getElementById('reliefScopeContainer') || document.querySelector('.relief-scope-container');
+    if (scopeContainer) {
+        scopeContainer.style.display = isNovelty ? 'none' : 'block';
+    }
+
+    const defaultRadio = document.getElementById('scopeModeSingle');
+    if (defaultRadio) defaultRadio.checked = true;
 
     const singleDateTxtEl = document.getElementById('reliefScopeSingleDateTxt');
     if (singleDateTxtEl) singleDateTxtEl.innerText = dateStr;
@@ -561,8 +579,14 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
         allRestsTxtEl.innerText = restCount > 0 ? `todos los ${restCount} descansos ('X')` : "todos los descansos ('X')";
     }
 
-    const defaultRadio = document.getElementById('scopeModeSingle');
-    if (defaultRadio) defaultRadio.checked = true;
+    const introEl = document.getElementById('substituteModalIntro');
+    if (introEl) {
+        if (isNovelty) {
+            introEl.innerHTML = `El motor analiza la disponibilidad de <strong>Comodines/Relievistas</strong> para cubrir esta novedad puntual el <strong>${dateStr}</strong> descartando quienes violen descansos obligatorios:`;
+        } else {
+            introEl.innerHTML = `El motor analiza la disponibilidad de vigilantes <strong>Comodines/Relievistas</strong> descartando automáticamente quienes violen el descanso obligatorio de 48h post-noche y priorizando al de menor carga de horas semanales:`;
+        }
+    }
 
     const candidates = findBestReliefCandidates(dateStr, targetReliefCode, guardsState, masterSchedule, guardId, reliefFixedGuardMap);
     const container = document.getElementById('substitutesListContainer');
@@ -629,7 +653,7 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
                 const contractId = e.currentTarget.dataset.contract;
                 const targetGuardId = guardId || (activeModalCell ? activeModalCell.guardId : null);
 
-                const scopeMode = document.querySelector('input[name="reliefScopeMode"]:checked')?.value || 'SINGLE';
+                const scopeMode = isNovelty ? 'SINGLE' : (document.querySelector('input[name="reliefScopeMode"]:checked')?.value || 'SINGLE');
 
                 masterSchedule[subId] = masterSchedule[subId] || {};
 
