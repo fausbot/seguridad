@@ -423,6 +423,9 @@ export function executeResetToDefaults(onRefreshCallback) {
     isResetting = true;
     isRemoteUpdating = true;
 
+    const modal = document.getElementById('resetConfirmModal');
+    if (modal) modal.classList.remove('active');
+
     clearAndRebuild();
     if (typeof onRefreshCallback === 'function') onRefreshCallback();
     updateSyncBadge('cloud', '☁️ Guardando en Nube...');

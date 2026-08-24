@@ -373,9 +373,11 @@ function setupEventListeners() {
     const btnConfirmReset = document.getElementById('btnConfirmResetAction');
     if (btnConfirmReset) {
         btnConfirmReset.addEventListener('click', () => {
+            closeModal();
             executeResetToDefaults();
             populateContractDropdowns(refreshAllViews);
             refreshAllViews();
+            alert('✓ Todos los datos han sido restablecidos a la configuración inicial de fábrica.');
         });
     }
 
