@@ -306,12 +306,14 @@ export function renderRosterGrid(onCellClick) {
             if (!isBelongingToSelectedFilter) {
                 const otherContract = contractsState.find(c => c.id === activeContractOnDate);
                 const otherName = otherContract ? otherContract.name : 'Otra Sede';
+                const cellTooltip = `🔒 ${guard.name} • Asignado en: ${otherName}`;
                 rowHTML += `
                     <td class="${dayBgClass}" style="${borderStyle}">
-                        <div class="cell-shift" 
-                             style="background:rgba(255,255,255,0.02); border:1px dashed rgba(255,255,255,0.08); cursor:not-allowed; opacity:0.35;"
-                             title="${guard.name} — Prestando servicio o trasladado a ${otherName} en esta fecha">
-                            <span style="font-size:0.75rem; color:#6b7280;">—</span>
+                        <div class="cell-shift cell-shift-busy" 
+                             style="background:rgba(245,158,11,0.06); border:1px dashed rgba(245,158,11,0.35); cursor:not-allowed; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:2px 0; line-height:1; min-height:28px;"
+                             title="${cellTooltip}">
+                            <span style="font-size:0.68rem; line-height:1; margin-bottom:1px;">🔒</span>
+                            <span style="font-size:0.55rem; font-weight:800; color:#fbbf24; letter-spacing:0.04em; line-height:1;">OCUP</span>
                         </div>
                     </td>
                 `;
