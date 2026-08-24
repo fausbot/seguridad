@@ -87,7 +87,6 @@ export const INITIAL_CONTRACTS = [
         defaultRotationPattern: 'SOLO_DIA_12H',
         totalPosts: 1,
         guardsNeeded: 1,
-        preferredReliefGuardId: 'V004',
         description: '1 Puesto Diurno 12h (1 Vigilante Fijo Día + Comodín en Descansos)',
         posts: [
             { id: 'ALMACEN_DIURNO_P1', name: 'Acceso Peatonal', rotationPattern: 'SOLO_DIA_12H', guardsNeeded: 1 }

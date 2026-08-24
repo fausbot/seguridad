@@ -657,14 +657,13 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
 
                 masterSchedule[subId] = masterSchedule[subId] || {};
 
-                if (targetGuardId) {
-                    guardReliefMap[targetGuardId] = subId;
-                }
-
                 if (scopeMode === 'ALL_RESTS' && targetGuardId) {
+                    // Modo ALL_RESTS: Fijar comodín recurrente para todos los descansos del mes
+                    guardReliefMap[targetGuardId] = subId;
                     contractReliefMap[contractId] = subId;
                     syncReliefShiftsForGuard(targetGuardId);
                 } else {
+                    // Modo SINGLE: Asignar EXCLUSIVAMENTE para la fecha puntual seleccionada
                     if (targetGuardId) {
                         guardsState.forEach(g => {
                             if (g.type === 'RELIEVISTA' && g.id !== subId && masterSchedule[g.id]) {
@@ -678,12 +677,11 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
                         });
                     }
                     masterSchedule[subId][date] = shift;
-                    if (targetGuardId) reliefFixedGuardMap[`${subId}_${date}`] = targetGuardId;
-                    reliefContractMap[`${subId}_${date}`] = contractId;
-
                     if (targetGuardId) {
-                        syncReliefShiftsForGuard(targetGuardId);
+                        reliefFixedGuardMap[`${subId}_${date}`] = targetGuardId;
+                        delete reliefConflictMap[`${targetGuardId}_${date}`];
                     }
+                    reliefContractMap[`${subId}_${date}`] = contractId;
                 }
 
                 saveAppState();

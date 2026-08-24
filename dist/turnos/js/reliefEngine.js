@@ -108,34 +108,9 @@ export function syncReliefShiftsForGuard(fixedGuardId) {
     const fixedGuard = guardsState.find(g => g.id === fixedGuardId);
     if (!fixedGuard) return;
 
-    // 1. Deducir o recuperar el comodín anclado a este vigilante fijo
-    let subGuardId = guardReliefMap[fixedGuardId] || contractReliefMap[fixedGuard.contractId];
-
-    if (!subGuardId) {
-        for (const g of guardsState) {
-            if (g.type === 'RELIEVISTA' && masterSchedule[g.id]) {
-                const hasAssigned = Object.keys(reliefFixedGuardMap).some(k => 
-                    k.startsWith(`${g.id}_`) && reliefFixedGuardMap[k] === fixedGuardId
-                );
-                if (hasAssigned) {
-                    subGuardId = g.id;
-                    guardReliefMap[fixedGuardId] = subGuardId;
-                    break;
-                }
-            }
-        }
-    }
-
-    if (!subGuardId) return;
-
-    const subGuard = guardsState.find(g => g.id === subGuardId);
-    if (!subGuard) return;
-
     const fixedSchedule = masterSchedule[fixedGuardId] || {};
-    masterSchedule[subGuardId] = masterSchedule[subGuardId] || {};
-    const subSchedule = masterSchedule[subGuardId];
 
-    // 2. Limpiar turnos anteriores de CUALQUIER comodín vinculados a este titular donde ahora trabaja
+    // 1. Limpiar turnos anteriores de CUALQUIER comodín vinculados a este titular donde el titular ahora trabaja
     guardsState.forEach(g => {
         if (g.type === 'RELIEVISTA' && masterSchedule[g.id]) {
             const sch = masterSchedule[g.id];
@@ -151,6 +126,22 @@ export function syncReliefShiftsForGuard(fixedGuardId) {
             });
         }
     });
+
+    // 2. Solo sincronizar descansos recurrentes SI existe un relievista recurrente explícito en guardReliefMap o contractReliefMap
+    const subGuardId = guardReliefMap[fixedGuardId] || contractReliefMap[fixedGuard.contractId];
+    if (!subGuardId) {
+        saveAppState();
+        return;
+    }
+
+    const subGuard = guardsState.find(g => g.id === subGuardId);
+    if (!subGuard) {
+        saveAppState();
+        return;
+    }
+
+    masterSchedule[subGuardId] = masterSchedule[subGuardId] || {};
+    const subSchedule = masterSchedule[subGuardId];
 
     // 3. Asignar los turnos de relevo en todas las fechas donde el titular ahora tiene descanso 'X'
     Object.keys(fixedSchedule).forEach(dateStr => {
