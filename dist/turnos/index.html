@@ -14,9 +14,9 @@
 
     <!-- SheetJS CDN para exportación a Excel -->
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-  <script type="module" crossorigin src="/assets/turnos-Bpg8jMvU.js"></script>
+  <script type="module" crossorigin src="/assets/turnos-DcbTiEn9.js"></script>
   <link rel="modulepreload" crossorigin href="/assets/index.esm-CnYbVsjb.js">
-  <link rel="stylesheet" crossorigin href="/assets/turnos-BIsGKNlg.css">
+  <link rel="stylesheet" crossorigin href="/assets/turnos-BvTlF4lW.css">
 <link rel="manifest" href="/manifest.webmanifest"></head>
 <body>
 
@@ -399,12 +399,23 @@
             </div>
 
             <!-- Buscador en vivo para modo Editar -->
-            <div id="guardSearchContainer" style="display:none; background:rgba(59,130,246,0.08); border:1px solid rgba(59,130,246,0.25); border-radius:10px; padding:0.75rem 1rem; margin-bottom:1rem;">
-                <label style="font-size:0.8rem; font-weight:700; color:#93c5fd; display:block; margin-bottom:0.4rem;">
-                    🔎 Buscar Vigilante a Editar (Escribe Nombre o Cédula):
-                </label>
-                <input type="text" id="guardSearchInput" class="form-input" placeholder="Ej: Carlos, Alexander, 1098..." style="width:100%; font-size:0.9rem; background:rgba(0,0,0,0.3); border-color:rgba(59,130,246,0.4);">
-                <select id="guardSearchSelect" class="form-select" size="4" style="display:none; margin-top:0.5rem; width:100%; font-size:0.85rem; background:#0f172a; color:#fff; border-color:#3b82f6;"></select>
+            <div id="guardSearchContainer" style="display:none; background:rgba(30,41,59,0.7); border:1px solid rgba(59,130,246,0.35); border-radius:12px; padding:0.85rem 1rem; margin-bottom:1.1rem; box-shadow:0 4px 16px rgba(0,0,0,0.3);">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.45rem;">
+                    <label for="guardSearchInput" style="font-size:0.82rem; font-weight:700; color:#93c5fd; display:flex; align-items:center; gap:0.35rem; margin:0;">
+                        <span>🔎</span> Buscar Vigilante (Nombre, Cédula o "Comodín"):
+                    </label>
+                    <span id="guardSearchCounter" style="font-size:0.75rem; color:#94a3b8; font-weight:600;"></span>
+                </div>
+                
+                <div style="position:relative; display:flex; align-items:center;">
+                    <input type="text" id="guardSearchInput" class="form-input" placeholder="Ej: Carlos, Edison, 1098, comodin..." autocomplete="off" style="width:100%; font-size:0.9rem; padding-right:2rem; background:rgba(15,23,42,0.85); border:1px solid rgba(59,130,246,0.5); border-radius:8px; color:#fff;">
+                    <button type="button" id="btnClearGuardSearch" title="Limpiar búsqueda" style="display:none; position:absolute; right:8px; background:none; border:none; color:#94a3b8; font-size:1.2rem; cursor:pointer; line-height:1; padding:2px 6px;">&times;</button>
+                </div>
+
+                <!-- Lista visual de resultados estilo tarjeta interactiva -->
+                <div id="guardSearchResultsList" style="display:flex; flex-direction:column; gap:6px; max-height:200px; overflow-y:auto; margin-top:0.65rem; padding-right:4px;"></div>
+
+                <select id="guardSearchSelect" class="form-select" size="4" style="display:none;"></select>
             </div>
 
             <!-- Formulario Crear / Editar (Modos 1 y 2) -->
