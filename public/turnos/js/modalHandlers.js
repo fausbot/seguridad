@@ -573,10 +573,26 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
     const singleDateTxtEl = document.getElementById('reliefScopeSingleDateTxt');
     if (singleDateTxtEl) singleDateTxtEl.innerText = dateStr;
 
-    const restCount = Object.values(baseRot).filter(s => s === 'X').length;
+    const totalRests = Object.keys(baseRot).filter(d => baseRot[d] === 'X');
+    const uncoveredRests = totalRests.filter(d => {
+        return !guardsState.some(g => {
+            if (g.type === 'RELIEVISTA' && masterSchedule[g.id]) {
+                const shift = masterSchedule[g.id][d];
+                const isRelief = ['D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(shift);
+                return isRelief && (
+                    reliefFixedGuardMap[`${g.id}_${d}`] === guardId ||
+                    (!reliefFixedGuardMap[`${g.id}_${d}`] && reliefContractMap[`${g.id}_${d}`] === guard.contractId)
+                );
+            }
+            return false;
+        });
+    });
+
     const allRestsTxtEl = document.getElementById('reliefScopeAllRestsCountTxt');
     if (allRestsTxtEl) {
-        allRestsTxtEl.innerText = restCount > 0 ? `todos los ${restCount} descansos ('X')` : "todos los descansos ('X')";
+        allRestsTxtEl.innerText = uncoveredRests.length > 0 
+            ? `los ${uncoveredRests.length} descansos ('X') libres` 
+            : "todos los descansos ('X') libres";
     }
 
     const introEl = document.getElementById('substituteModalIntro');

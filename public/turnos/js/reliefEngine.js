@@ -143,9 +143,26 @@ export function syncReliefShiftsForGuard(fixedGuardId) {
     masterSchedule[subGuardId] = masterSchedule[subGuardId] || {};
     const subSchedule = masterSchedule[subGuardId];
 
-    // 3. Asignar los turnos de relevo en todas las fechas donde el titular ahora tiene descanso 'X'
+    // 3. Asignar los turnos de relevo en todas las fechas donde el titular tiene descanso 'X'
     Object.keys(fixedSchedule).forEach(dateStr => {
         if (fixedSchedule[dateStr] === 'X') {
+            // Si este descanso ya está cubierto por OTRO comodín asignado específicamente, NO volver a cubrirlo ni duplicar turno
+            const coveredByOtherSub = guardsState.some(g => {
+                if (g.type === 'RELIEVISTA' && g.id !== subGuardId && masterSchedule[g.id]) {
+                    const shift = masterSchedule[g.id][dateStr];
+                    const isRelief = ['D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(shift);
+                    return isRelief && (
+                        reliefFixedGuardMap[`${g.id}_${dateStr}`] === fixedGuardId ||
+                        (!reliefFixedGuardMap[`${g.id}_${dateStr}`] && reliefContractMap[`${g.id}_${dateStr}`] === fixedGuard.contractId)
+                    );
+                }
+                return false;
+            });
+
+            if (coveredByOtherSub) {
+                return; // Respetar la asignación puntual existente
+            }
+
             const currentSubShift = subSchedule[dateStr] || 'X';
             const reliefShiftCode = getMissingReliefShiftForGuardRest(fixedGuard, dateStr);
             const isAlreadyForThisGuard = (reliefFixedGuardMap[`${subGuardId}_${dateStr}`] === fixedGuardId);
