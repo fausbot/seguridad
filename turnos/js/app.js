@@ -34,6 +34,7 @@ import {
     deleteGuard,
     ensureContractGuards,
     ensureScheduleForYear,
+    getGuardsNeededForContract,
     isContractSelected,
     getDateRangeArray,
     parseUserDateInput,
