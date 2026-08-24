@@ -452,9 +452,17 @@ export function executeResetToDefaults(onRefreshCallback) {
 
 export function setupInitialSchedules() {
     for (let member in reliefContractMap) delete reliefContractMap[member];
+    for (let member in guardDailyContractMap) delete guardDailyContractMap[member];
+    for (let member in reliefFixedGuardMap) delete reliefFixedGuardMap[member];
+    for (let member in guardReliefMap) delete guardReliefMap[member];
+    for (let member in contractReliefMap) delete contractReliefMap[member];
+    for (let member in reliefConflictMap) delete reliefConflictMap[member];
+
     contractsState.forEach(contract => {
-        ensureContractGuards(contract, false);
+        ensureContractGuards(contract, true);
     });
+
+    ensureScheduleForYear(currentYear);
 }
 
 export function getGuardsNeededForContract(contract) {
@@ -483,11 +491,23 @@ export function ensureContractGuards(contract, overwriteSchedule = false) {
         ? contract.posts
         : [{ id: `${contract.id}_P1`, name: 'Portería 1', rotationPattern: contract.defaultRotationPattern || '2D-2N-2X' }];
 
+    const allContractFixedGuards = guardsState.filter(g => g.contractId === contract.id && g.type === 'FIJO');
+    const unassignedGuards = allContractFixedGuards.filter(g => !g.postId);
+    let unassignedIndex = 0;
+
     postsList.forEach(postObj => {
         const pId = typeof postObj === 'object' ? postObj.id : postObj;
         const pPattern = typeof postObj === 'object' ? postObj.rotationPattern : (contract.defaultRotationPattern || '2D-2N-2X');
+        const pNeeded = typeof postObj === 'object' && postObj.guardsNeeded ? postObj.guardsNeeded : (pPattern === '4D-4N-2X' ? 2 : pPattern.startsWith('SOLO_') ? 1 : 3);
 
-        const postGuards = guardsState.filter(g => g.contractId === contract.id && g.type === 'FIJO' && (g.postId === pId || (!g.postId && postsList.length === 1)));
+        let postGuards = allContractFixedGuards.filter(g => g.postId === pId);
+
+        // Si no tiene vigilantes asignados y hay vigilantes sin puesto en la sede, asignarlos secuencialmente
+        if (postGuards.length === 0 && unassignedIndex < unassignedGuards.length) {
+            postGuards = unassignedGuards.slice(unassignedIndex, unassignedIndex + pNeeded);
+            unassignedIndex += postGuards.length;
+            postGuards.forEach(g => { g.postId = pId; });
+        }
 
         postGuards.forEach((guard, postGuardIndex) => {
             const patternChanged = (guard.rotationPattern !== pPattern);
@@ -512,11 +532,11 @@ export function ensureContractGuards(contract, overwriteSchedule = false) {
         });
     });
 
-    // Comodines: NUNCA sobreescribir mallas existentes
+    // Comodines: Inicializar malla rotativa limpia
     guardsState.filter(g => g.type === 'RELIEVISTA').forEach(guard => {
         guard.contractId = 'RELIEVISTA';
         guard.rotationPattern = 'COMODIN';
-        if (!masterSchedule[guard.id] || Object.keys(masterSchedule[guard.id]).length === 0) {
+        if (overwriteSchedule || !masterSchedule[guard.id] || Object.keys(masterSchedule[guard.id]).length === 0) {
             masterSchedule[guard.id] = masterSchedule[guard.id] || {};
             for (let m = 0; m < 12; m++) {
                 const rot = generateRotationSchedule(guard, currentYear, m);
