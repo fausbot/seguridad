@@ -24,6 +24,7 @@ import {
     getGuardsNeededForContract
 } from './stateManager.js';
 import { isFixedGuardRestCovered } from './reliefEngine.js';
+import { isGuardMatchSearch } from './modalHandlers.js';
 
 export function getSortSurnameKey(name) {
     if (!name) return '';
@@ -520,15 +521,7 @@ export function renderGuardsDirectory(callbacks = {}) {
 
     let displayGuards = [...baseGuards];
     if (directorySearchQuery.trim()) {
-        const q = directorySearchQuery.toLowerCase().trim();
-        displayGuards = displayGuards.filter(g => {
-            const contract = contractsState.find(c => c.id === g.contractId) || { name: '' };
-            const surname = getSortSurnameKey(g.name).toLowerCase();
-            return g.name.toLowerCase().includes(q) ||
-                   surname.includes(q) ||
-                   g.cedula.includes(q) ||
-                   contract.name.toLowerCase().includes(q);
-        });
+        displayGuards = displayGuards.filter(g => isGuardMatchSearch(g, directorySearchQuery));
     }
 
     displayGuards.sort((a, b) => {

@@ -427,9 +427,68 @@ function setupEventListeners() {
     }
 
     const guardSearchInput = document.getElementById('guardSearchInput');
+    const btnClearGuardSearch = document.getElementById('btnClearGuardSearch');
+
     if (guardSearchInput) {
         guardSearchInput.addEventListener('input', (e) => {
             populateGuardSearchDropdown(e.target.value);
+        });
+
+        guardSearchInput.addEventListener('keydown', (e) => {
+            const resultsContainer = document.getElementById('guardSearchResultsList');
+            if (!resultsContainer) return;
+            const cards = Array.from(resultsContainer.querySelectorAll('.guard-search-card'));
+            if (cards.length === 0) return;
+
+            const currentIndex = cards.findIndex(c => c.classList.contains('active') || c.classList.contains('nav-highlight'));
+
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                const nextIndex = (currentIndex + 1) < cards.length ? currentIndex + 1 : 0;
+                cards.forEach((c, idx) => {
+                    if (idx === nextIndex) {
+                        c.classList.add('nav-highlight');
+                        c.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                    } else {
+                        c.classList.remove('nav-highlight');
+                    }
+                });
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                const prevIndex = (currentIndex - 1) >= 0 ? currentIndex - 1 : cards.length - 1;
+                cards.forEach((c, idx) => {
+                    if (idx === prevIndex) {
+                        c.classList.add('nav-highlight');
+                        c.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                    } else {
+                        c.classList.remove('nav-highlight');
+                    }
+                });
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                const highlighted = cards.find(c => c.classList.contains('nav-highlight')) || cards[0];
+                if (highlighted) {
+                    const gId = highlighted.getAttribute('data-guard-id');
+                    const guard = guardsState.find(g => g.id === gId);
+                    if (guard) {
+                        loadGuardIntoForm(guard);
+                        populateGuardSearchDropdown(guardSearchInput.value);
+                    }
+                }
+            } else if (e.key === 'Escape') {
+                guardSearchInput.value = '';
+                populateGuardSearchDropdown('');
+            }
+        });
+    }
+
+    if (btnClearGuardSearch) {
+        btnClearGuardSearch.addEventListener('click', () => {
+            if (guardSearchInput) {
+                guardSearchInput.value = '';
+                guardSearchInput.focus();
+            }
+            populateGuardSearchDropdown('');
         });
     }
 

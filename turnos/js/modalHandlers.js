@@ -272,6 +272,85 @@ export function updatePostSelectForNewGuard() {
     postSelect.innerHTML = html;
 }
 
+export function normalizeSearchText(str) {
+    if (!str) return '';
+    return str.toString()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .trim();
+}
+
+function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+export function isGuardMatchSearch(guard, rawQuery) {
+    if (!rawQuery || !rawQuery.trim()) return true;
+    if (!guard) return false;
+
+    const q = normalizeSearchText(rawQuery);
+    const tokens = q.split(/\s+/).filter(Boolean);
+
+    const guardName = normalizeSearchText(guard.name || '');
+    const guardCedula = normalizeSearchText(guard.cedula || '');
+    const guardType = normalizeSearchText(guard.type || '');
+    const guardPattern = normalizeSearchText(guard.rotationPattern || '');
+    const guardContractId = normalizeSearchText(guard.contractId || '');
+
+    const contract = contractsState.find(c => c.id === guard.contractId) || { name: '' };
+    const contractName = normalizeSearchText(contract.name || '');
+
+    let postName = '';
+    if (guard.postId && contract.posts && Array.isArray(contract.posts)) {
+        const foundP = contract.posts.find(p => (typeof p === 'object' ? p.id === guard.postId : p === guard.postId));
+        if (foundP) postName = normalizeSearchText(typeof foundP === 'object' ? foundP.name : foundP);
+    }
+
+    const isRelievista = guard.type === 'RELIEVISTA' ||
+                         guard.rotationPattern === 'COMODIN' ||
+                         guard.contractId === 'RELIEVISTA' ||
+                         guardName.includes('comodin') ||
+                         guardName.includes('relievista');
+
+    const isFijo = guard.type === 'FIJO';
+
+    return tokens.every(token => {
+        // Coincidencia con palabras clave de Comodín / Relievista / Pool
+        if (['comodin', 'comodines', 'relievista', 'relievistas', 'pool', 'rotativo'].some(k => k.includes(token) || token.includes(k))) {
+            if (isRelievista) return true;
+        }
+
+        // Coincidencia con "fijo"
+        if (['fijo', 'fijos'].some(k => k.includes(token) || token.includes(k))) {
+            if (isFijo) return true;
+        }
+
+        // Coincidencia en cédula
+        if (guardCedula.includes(token)) return true;
+
+        // Coincidencia en nombre o apellidos
+        if (guardName.includes(token)) return true;
+
+        // Coincidencia en sede o contrato
+        if (contractName.includes(token)) return true;
+
+        // Coincidencia en puesto
+        if (postName.includes(token)) return true;
+
+        // Coincidencia en tipo técnico o ID de contrato
+        if (guardType.includes(token) || guardPattern.includes(token) || guardContractId.includes(token)) return true;
+
+        return false;
+    });
+}
+
 export function setGuardModalMode(mode, targetGuard = null) {
     setCurrentGuardModalMode(mode);
     const btnCreate = document.getElementById('btnGuardModeCreate');
@@ -332,13 +411,25 @@ export function setGuardModalMode(mode, targetGuard = null) {
             submitBtn.className = 'btn btn-primary';
         }
         if (searchInput) searchInput.value = '';
-        populateGuardSearchDropdown('');
+        
+        let initialGuard = null;
         if (targetGuard) {
-            const gObj = typeof targetGuard === 'object' ? targetGuard : guardsState.find(g => g.id === targetGuard);
-            if (gObj) loadGuardIntoForm(gObj);
-        } else if (guardsState.length > 0) {
-            loadGuardIntoForm(guardsState[0]);
+            initialGuard = typeof targetGuard === 'object' ? targetGuard : guardsState.find(g => g.id === targetGuard);
+        } else if (currentEditingGuardId) {
+            initialGuard = guardsState.find(g => g.id === currentEditingGuardId);
         }
+        if (!initialGuard && guardsState.length > 0) {
+            initialGuard = guardsState[0];
+        }
+
+        if (initialGuard) {
+            loadGuardIntoForm(initialGuard);
+        }
+        populateGuardSearchDropdown('');
+
+        setTimeout(() => {
+            if (searchInput) searchInput.focus();
+        }, 60);
     } else if (mode === 'SWAP') {
         if (btnSwap) {
             btnSwap.style.background = 'linear-gradient(135deg,#6366f1,#4f46e5)';
@@ -356,24 +447,113 @@ export function setGuardModalMode(mode, targetGuard = null) {
 
 export function populateGuardSearchDropdown(filterText = '') {
     const searchSelect = document.getElementById('guardSearchSelect');
-    if (!searchSelect) return;
+    const resultsContainer = document.getElementById('guardSearchResultsList');
+    const counterElem = document.getElementById('guardSearchCounter');
+    const clearBtn = document.getElementById('btnClearGuardSearch');
+    const searchInput = document.getElementById('guardSearchInput');
 
-    let filtered = guardsState;
-    if (filterText.trim()) {
-        const q = filterText.toLowerCase().trim();
-        filtered = guardsState.filter(g => g.name.toLowerCase().includes(q) || g.cedula.includes(q));
+    if (clearBtn && searchInput) {
+        clearBtn.style.display = searchInput.value.trim() ? 'block' : 'none';
     }
 
-    let html = '';
-    filtered.forEach(g => {
-        const contract = contractsState.find(c => c.id === g.contractId) || { name: 'Sin Sede' };
-        html += `<option value="${g.id}">C.C. ${g.cedula} — ${g.name} (${g.type === 'RELIEVISTA' ? 'Pool Comodines' : contract.name})</option>`;
-    });
+    const filtered = guardsState.filter(g => isGuardMatchSearch(g, filterText));
 
-    if (filtered.length === 0) {
-        html = `<option value="">No se encontraron vigilantes</option>`;
+    if (counterElem) {
+        counterElem.innerText = `${filtered.length} de ${guardsState.length}`;
+        counterElem.style.color = filtered.length > 0 ? '#93c5fd' : '#f87171';
     }
-    searchSelect.innerHTML = html;
+
+    // Actualizar select oculto por retrocompatibilidad
+    if (searchSelect) {
+        let selectHtml = '';
+        filtered.forEach(g => {
+            const contract = contractsState.find(c => c.id === g.contractId) || { name: 'Sin Sede' };
+            const isRel = (g.type === 'RELIEVISTA' || g.rotationPattern === 'COMODIN');
+            selectHtml += `<option value="${g.id}">C.C. ${g.cedula} — ${g.name} (${isRel ? 'Pool Comodines' : contract.name})</option>`;
+        });
+        if (filtered.length === 0) {
+            selectHtml = `<option value="">No se encontraron vigilantes</option>`;
+        }
+        searchSelect.innerHTML = selectHtml;
+        if (currentEditingGuardId) searchSelect.value = currentEditingGuardId;
+    }
+
+    // Actualizar contenedor visual de tarjetas interactivas
+    if (resultsContainer) {
+        if (filtered.length === 0) {
+            resultsContainer.innerHTML = `
+                <div style="padding: 0.85rem; text-align: center; background: rgba(239, 68, 68, 0.08); border: 1px dashed rgba(239, 68, 68, 0.35); border-radius: 8px; color: #fca5a5; font-size: 0.83rem; line-height: 1.4;">
+                    🔍 No se encontraron vigilantes con "<strong>${escapeHtml(filterText)}</strong>"<br>
+                    <span style="font-size: 0.74rem; color: #9ca3af; margin-top: 4px; display: inline-block;">
+                        💡 Prueba por nombre (ej. <em>Carlos</em>, <em>Edison</em>), cédula (ej. <em>1098</em>) o escribe <em>"comodin"</em>.
+                    </span>
+                </div>
+            `;
+            return;
+        }
+
+        let listHtml = '';
+        filtered.forEach((g, index) => {
+            const isSelected = (currentEditingGuardId === g.id);
+            const isRelievista = (g.type === 'RELIEVISTA' || g.rotationPattern === 'COMODIN' || g.contractId === 'RELIEVISTA' || (g.name && g.name.toLowerCase().includes('comodín')));
+            const contract = contractsState.find(c => c.id === g.contractId) || { name: isRelievista ? 'Pool Comodines / Rotativo' : 'Sin Sede' };
+            
+            let postLabel = '';
+            if (!isRelievista && g.postId && contract.posts && Array.isArray(contract.posts)) {
+                const foundP = contract.posts.find(p => (typeof p === 'object' ? p.id === g.postId : p === g.postId));
+                if (foundP) {
+                    const pName = typeof foundP === 'object' ? foundP.name : foundP;
+                    postLabel = ` • <span style="color:#94a3b8;">${escapeHtml(pName)}</span>`;
+                }
+            }
+
+            const cleanName = (g.name || '').replace(/\s*\(Comodín\)/gi, '').trim();
+            const badgeType = isRelievista 
+                ? `<span style="font-size:0.68rem; font-weight:700; background:rgba(16,185,129,0.22); color:#34d399; border:1px solid rgba(16,185,129,0.45); padding:0.1rem 0.45rem; border-radius:4px; letter-spacing:0.02em;">🛡️ COMODÍN</span>`
+                : `<span style="font-size:0.68rem; font-weight:700; background:rgba(59,130,246,0.18); color:#60a5fa; border:1px solid rgba(59,130,246,0.35); padding:0.1rem 0.45rem; border-radius:4px; letter-spacing:0.02em;">🏢 FIJO</span>`;
+
+            const iconAvatar = isRelievista ? '🛡️' : '👤';
+            const activeClass = isSelected ? 'active' : '';
+
+            listHtml += `
+                <div class="guard-search-card ${activeClass}" data-guard-id="${g.id}" data-index="${index}" style="border-radius:8px; padding:0.55rem 0.75rem; cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:0.5rem; background: ${isSelected ? 'linear-gradient(135deg, rgba(59,130,246,0.28), rgba(37,99,235,0.18))' : 'rgba(255,255,255,0.03)'}; border: ${isSelected ? '1.5px solid #3b82f6' : '1px solid rgba(255,255,255,0.08)'};">
+                    <div style="display:flex; align-items:center; gap:0.65rem; min-width:0; flex:1;">
+                        <div style="font-size:1.1rem; width:28px; height:28px; display:flex; align-items:center; justify-content:center; background:rgba(255,255,255,0.05); border-radius:6px; flex-shrink:0;">
+                            ${iconAvatar}
+                        </div>
+                        <div style="min-width:0; flex:1;">
+                            <div style="display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap;">
+                                <strong style="font-size:0.87rem; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(cleanName)}</strong>
+                                ${badgeType}
+                            </div>
+                            <div style="font-size:0.75rem; color:#9ca3af; display:flex; align-items:center; gap:0.35rem; margin-top:2px; flex-wrap:wrap;">
+                                <span style="font-family:monospace; color:#cbd5e1;">C.C. ${escapeHtml(g.cedula)}</span>
+                                <span>•</span>
+                                <span style="color:#93c5fd;">${escapeHtml(contract.name)}</span>
+                                ${postLabel}
+                            </div>
+                        </div>
+                    </div>
+                    <div style="flex-shrink:0; text-align:right;">
+                        ${isSelected ? '<span style="font-size:0.75rem; font-weight:700; color:#38bdf8; display:flex; align-items:center; gap:3px;"><span style="font-size:0.85rem;">✓</span> Editando</span>' : '<span style="font-size:0.75rem; color:#64748b;">Seleccionar &rarr;</span>'}
+                    </div>
+                </div>
+            `;
+        });
+
+        resultsContainer.innerHTML = listHtml;
+
+        resultsContainer.querySelectorAll('.guard-search-card').forEach(card => {
+            card.addEventListener('click', () => {
+                const gId = card.getAttribute('data-guard-id');
+                const guard = guardsState.find(g => g.id === gId);
+                if (guard) {
+                    loadGuardIntoForm(guard);
+                    populateGuardSearchDropdown(document.getElementById('guardSearchInput') ? document.getElementById('guardSearchInput').value : '');
+                }
+            });
+        });
+    }
 }
 
 export function loadGuardIntoForm(guard) {
@@ -408,6 +588,27 @@ export function loadGuardIntoForm(guard) {
 
     const searchSelect = document.getElementById('guardSearchSelect');
     if (searchSelect) searchSelect.value = guard.id;
+
+    // Sincronizar tarjetas en el contenedor de resultados visuales
+    const resultsContainer = document.getElementById('guardSearchResultsList');
+    if (resultsContainer) {
+        resultsContainer.querySelectorAll('.guard-search-card').forEach(card => {
+            const isThis = card.getAttribute('data-guard-id') === guard.id;
+            if (isThis) {
+                card.classList.add('active');
+                card.style.background = 'linear-gradient(135deg, rgba(59,130,246,0.28), rgba(37,99,235,0.18))';
+                card.style.borderColor = '#3b82f6';
+                const rightCol = card.querySelector('div:last-child');
+                if (rightCol) rightCol.innerHTML = '<span style="font-size:0.75rem; font-weight:700; color:#38bdf8; display:flex; align-items:center; gap:3px;"><span style="font-size:0.85rem;">✓</span> Editando</span>';
+            } else {
+                card.classList.remove('active');
+                card.style.background = 'rgba(255,255,255,0.03)';
+                card.style.borderColor = 'rgba(255,255,255,0.08)';
+                const rightCol = card.querySelector('div:last-child');
+                if (rightCol) rightCol.innerHTML = '<span style="font-size:0.75rem; color:#64748b;">Seleccionar &rarr;</span>';
+            }
+        });
+    }
 }
 
 export function populateSwapGuardsDropdowns(preselectedGuardId = null) {
