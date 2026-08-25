@@ -111,19 +111,38 @@ Implementado en `Informes.jsx`.
 ---
 
 ## 🛡️ 6. Módulo Especializado: ControlVigilantes Pro (Malla de Turnos)
-Ubicado en el subdirectorio [/turnos](file:///c:/Users/fausb/Downloads/Seguridad/turnos), es una aplicación independiente basada en HTML/JS vanilla dedicada a la planificación de cuadrantes y liquidación de personal de seguridad privada.
+Ubicado en el subdirectorio [/turnos](file:///c:/Users/fausb/Downloads/Seguridad/turnos) (con réplica estática en [/public/turnos](file:///c:/Users/fausb/Downloads/Seguridad/public/turnos)), es una aplicación avanzada dedicada a la planificación de cuadrantes, gestión de comodines y liquidación legal de personal de seguridad privada (Ley 2101 / Ley 1846).
 
 ### Componentes y Lógica de Archivos:
-* **[index.html](file:///c:/Users/fausb/Downloads/Seguridad/turnos/index.html):** Interfaz interactiva de la malla con vistas de cuadrante, directorio y liquidaciones.
-* **[style.css](file:///c:/Users/fausb/Downloads/Seguridad/turnos/style.css):** Hoja de estilos del roster dinámico.
-* **[js/app.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/app.js):** Orquestador principal que maneja los eventos de UI y la coordinación de datos en el cliente.
-* **[js/data.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/data.js):** Catálogo de tipos de turnos (`D` Día, `N` Noche, `X` Descanso, `D-REL`/`N-REL` Reemplazos), esquemas de rotación (`2D-2N-2X`, `4D-4N-2X`, etc.) y novedades (`INC` Incapacidad, `VAC` Vacaciones, etc.).
-* **[js/firebase-store.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/firebase-store.js):** Módulo de sincronización en tiempo real con la base de datos Firestore bajo el documento `malla_turnos/actual`.
-* **[js/holidays.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/holidays.js):** Base de datos local de días festivos oficiales en Colombia para calcular recargos específicos.
-* **[js/payroll.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/payroll.js):** Motor de cálculo de nómina y recargos colombianos a partir de la malla asignada.
-* **[js/scheduler.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/scheduler.js):** Algoritmo que asiste en el intercambio y traslado de turnos para relievistas y comodines.
+* **[index.html](file:///c:/Users/fausb/Downloads/Seguridad/turnos/index.html):** Interfaz interactiva de la malla con vistas de cuadrante mensual, directorio general y panel de liquidación.
+* **[style.css](file:///c:/Users/fausb/Downloads/Seguridad/turnos/style.css):** Hoja de estilos glassmorphic oscura, estados de celdas, tarjetas interactivas de búsqueda y badges.
+* **[js/app.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/app.js):** Orquestador principal de eventos, navegación por teclado y formularios de administración.
+* **[js/gridRenderer.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/gridRenderer.js):** Renderizador reactivo de la cuadrícula, cálculo de vacantes, indicadores `🔒 OCUP` y columnas compactas de `Total Horas` y `Total Descansos`.
+* **[js/modalHandlers.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/modalHandlers.js):** Gestión de modales, buscador multicriterio de vigilantes (`isGuardMatchSearch`, `normalizeSearchText`), y traslado/intercambio de turnos.
+* **[js/reliefEngine.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/reliefEngine.js):** Motor de asignación de comodines, anclajes fijos, desplazamientos y validación de descansos obligatorios (48h post-noche).
+* **[js/scheduler.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/scheduler.js):** Generador de secuencias rotativas (`2D-2N-2X`, `4D-4N-2X`, `SOLO_DIA`, `SOLO_NOCHE`).
+* **[js/stateManager.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/stateManager.js):** Almacén de estado reactivo, persistencia en Firestore (`malla_turnos/actual`) y LocalStorage para trabajo offline.
+* **[js/payroll.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/payroll.js):** Motor de cálculo laboral de recargos nocturnos (35%), horas extras y dominicales/festivos diurnos (175%) y nocturnos (210%).
+* **[js/exportManager.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/exportManager.js):** Generador de reportes Excel (.xlsx) estructurados con horas, descansos, esquemas y fechas con día de la semana.
+* **[js/data.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/data.js):** Catálogo de esquemas de rotación, novedades (`INC`, `VAC`, `PRM`, `SNC`, `CAL`) y tipos de turno.
+* **[js/holidays.js](file:///c:/Users/fausb/Downloads/Seguridad/turnos/js/holidays.js):** Calendario oficial de festivos en Colombia con cálculo de Ley Emiliani.
 
-### Reglas Clave de Turnos y Conflictos
-* **Comodines (Relievistas):** NO se deben auto-asignar nunca a sedes con faltantes. La asignación es estrictamente manual.
-* **Control de Posiciones (Offsets):** El usuario asigna la posición en el ciclo desde la UI. Si Firestore genera datos solapados (varios fijos en misma posición), `fixDuplicateOffsets()` lo auto-repara.
+### Reglas Clave y Estado de Implementación:
+1. **Buscador Inteligente de Vigilantes**:
+   - Algoritmo de normalización sin tildes (`normalizeSearchText`).
+   - Búsqueda por nombre completo, apellidos, cédula (completa o parcial), sede asignada, vigilante fijo (`fijo`), y comodines (`comodin`, `comodín`, `relievista`, `pool`, `rotativo`).
+   - Navegación ágil por teclado (<kbd>Enter</kbd> para seleccionar, <kbd>↓</kbd> / <kbd>↑</kbd> para navegar, <kbd>Esc</kbd> y botón `✖` para limpiar).
+2. **Comodines Ocupados en Otra Sede**:
+   - Celdas bloqueadas con diseño minimalista `🔒 OCUP` (color ámbar con hover iluminado).
+   - Tooltip descriptivo simplificado: `🔒 [Nombre Vigilante] (Comodín) • Asignado en: [Sede Destino]`.
+   - Insignia `🔒 OCUP Ocupado en Otra Sede` en la barra de convenciones superior.
+3. **Métricas de Horas y Descansos (Cuadrícula Web y Excel)**:
+   - Encabezados compactos en dos líneas: `Total Horas` y `Total Descansos`.
+   - Visualización de descansos como valor numérico limpio en verde (ej. `8`, `10`).
+   - Exportación a Excel con columnas enriquecidas y archivo con nombre dinámico `Malla_Turnos_[Mes]_[Año].xlsx`.
+4. **Sincronización Dual Obligatoria**:
+   - Cualquier cambio en `turnos/` debe replicarse en `public/turnos/` antes de compilar con Vite (`npm run build`).
+5. **Despliegue y Hosting Oficial**:
+   - Proyecto exclusivo: **`seguridad-original`** ([https://seguridad-original.web.app/turnos/](https://seguridad-original.web.app/turnos/)).
+
 
