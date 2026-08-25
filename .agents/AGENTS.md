@@ -71,6 +71,33 @@ Seguridad/
 - **Comodines Ocupados en Otra Sede**: Celdas bloqueadas con diseño minimalista `🔒 OCUP`, tooltip informativo simplificado (`🔒 [Nombre] • Asignado en: [Sede]`) y etiqueta en la leyenda.
 - **Columnas de Totales Compactas**: Encabezados en dos líneas (`Total Horas` y `Total Descansos`) con valores numéricos limpios tanto en la cuadrícula web como en el archivo Excel generado.
 
+## 📋 Bitácora de Estado Actual del Proyecto (Punto Exacto de la Causa)
+
+### ✅ Últimas Funcionalidades Implementadas y Desplegadas:
+1. **Buscador Inteligente de Vigilantes en Modal y Directorio**:
+   - Algoritmo de normalización sin tildes (`normalizeSearchText` / `isGuardMatchSearch`).
+   - Soporte para búsqueda por nombre completo, apellidos, cédula (completa o parcial), sede asignada, vigilante fijo (`fijo`), y comodines (`comodin`, `comodín`, `relievista`, `pool`, `rotativo`).
+   - Despliegue de tarjetas interactivas de resultados con insignias `🛡️ COMODÍN` y `🏢 FIJO`.
+   - Navegación ágil por teclado (<kbd>Enter</kbd> para seleccionar, <kbd>↓</kbd> / <kbd>↑</kbd> para navegar, <kbd>Esc</kbd> y botón `✖` para limpiar).
+   - Sincronización automática de datos en el formulario de edición (`loadGuardIntoForm`).
+
+2. **Indicador Visual de Comodines Ocupados en Otra Sede**:
+   - Si un comodín está cubriendo un turno en otra sede fuera del filtro activo, la celda se bloquea mostrando:
+     - Símbolo de candado `🔒`
+     - Microetiqueta en negrita `OCUP` (color ámbar con iluminación al hover).
+   - Tooltip simplificado: `🔒 [Nombre Vigilante] (Comodín) • Asignado en: [Sede Destino]`.
+   - Insignia `🔒 OCUP Ocupado en Otra Sede` añadida en la barra de leyenda superior.
+
+3. **Métricas de Horas y Descansos (Cuadrícula Web y Excel)**:
+   - Encabezados compactos en dos líneas: `Total Horas` y `Total Descansos`.
+   - Visualización de descansos como valor numérico limpio en verde (ej. `8`, `10`).
+   - Exportación a Excel (`exportToExcel`) con columnas enriquecidas: `Cédula`, `Nombre`, `Tipo`, `Sede`, `Puesto`, `Esquema`, fechas con día de la semana (`01/08 (Sáb)`), `Total Horas` y `Total Descansos`.
+
+4. **Sincronización Dual y Despliegue**:
+   - `turnos/` y `public/turnos/` sincronizados al 100%.
+   - Proyecto compilado con Vite (`npm run build`) y desplegado en Firebase Hosting (`seguridad-original` -> [https://seguridad-original.web.app/turnos/](https://seguridad-original.web.app/turnos/)).
+   - Permisos de terminal configurados en `Always Proceed` para automatización sin interrupciones.
+
 ---
 
 ## 🛡️ Reglas y Convenciones del Desarrollo
@@ -86,4 +113,5 @@ Seguridad/
 6. **Flujo Estándar de Construcción y Despliegue**:
    - `npm run build`
    - `firebase deploy --only hosting --project seguridad-original`
+
 
