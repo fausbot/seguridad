@@ -1,34 +1,52 @@
 # Contexto y Reglas del Proyecto: ControlFace (Control de Entrada / Seguridad)
 
 ## 📌 Visión General
-**ControlFace** es una aplicación web progresiva (PWA Multitenant) para el control de asistencia de personal, registro de novedades y seguimiento de visitas a clientes en ruta.
+**ControlFace** es una aplicación web progresiva (PWA Multitenant) para el control de asistencia de personal, registro de novedades, seguimiento de visitas a clientes en ruta y programación avanzada de mallas de turnos de vigilancia (`/turnos/`).
 
-- **Stack Tecnológico**: React 19, Vite, Firebase (Firestore, Storage, Auth), TailwindCSS, `@vladmandic/face-api` (TensorFlow.js) para reconocimiento facial offline/online, PWA con Workbox.
+- **Stack Tecnológico**: React 19, Vite, Firebase (Firestore, Storage, Auth, Hosting), TailwindCSS, `@vladmandic/face-api` (TensorFlow.js) para reconocimiento facial offline/online, PWA con Workbox, SheetJS (XLSX).
 - **Zona Horaria del Sistema**: **`America/Bogota` (UTC-5)** obligatoria para todos los cálculos, estampados de marca de agua y registros.
+- **Proyecto Firebase Oficial**: **`seguridad-original`** ([https://seguridad-original.web.app](https://seguridad-original.web.app)).
 
 ---
 
 ## 🏗️ Estructura Principal del Proyecto
 
 ```
-src/
-├── pages/
-│   ├── Dashboard.jsx        # Pantalla principal de marcación (Entrada, Salida, Novedades).
-│   ├── RutaDashboard.jsx    # Pantalla de visitas a clientes / marcado en ruta.
-│   ├── Configuracion.jsx    # Configuración de empresa, parámetros de seguridad y etiquetas.
-│   ├── Informes.jsx         # Reportes detallados y consolidados con exportación Excel.
-│   ├── Datos.jsx            # Gestión de empleados, fotos y descriptores faciales.
-│   └── Login.jsx / Register # Autenticación y registro de nuevos usuarios.
-├── utils/
-│   ├── cameraManager.js     # Gestor centralizado de cámaras (Selfie, Trasera, Variable).
-│   ├── watermark.js        # Estampado visual de fecha, hora, GPS y dirección en fotos.
-│   ├── timezone.js         # Módulo centralizado de fecha/hora formateado a America/Bogota.
-│   └── timeCalculator.js   # Algoritmo de cálculo de horas laboradas, recargos y almuerzos.
-└── services/
-    ├── attendanceService.js # Operaciones Firestore para registros de asistencia.
-    ├── storageService.js    # Compresión de imágenes y subida a Firebase Storage.
-    ├── offlineStorage.js    # Cola offline IndexedDB/localStorage para sin conexión.
-    └── licenseService.js    # Verificación de licencias de uso.
+Seguridad/
+├── src/                     # Núcleo de la PWA React (Marcación y Administración)
+│   ├── pages/
+│   │   ├── Dashboard.jsx        # Pantalla principal de marcación (Entrada, Salida, Novedades).
+│   │   ├── RutaDashboard.jsx    # Pantalla de visitas a clientes / marcado en ruta.
+│   │   ├── Configuracion.jsx    # Configuración de empresa, parámetros de seguridad y etiquetas.
+│   │   ├── Informes.jsx         # Reportes detallados y consolidados con exportación Excel.
+│   │   ├── Datos.jsx            # Gestión de empleados, fotos y descriptores faciales.
+│   │   └── Login.jsx / Register # Autenticación y registro de nuevos usuarios.
+│   ├── utils/
+│   │   ├── cameraManager.js     # Gestor centralizado de cámaras (Selfie, Trasera, Variable).
+│   │   ├── watermark.js        # Estampado visual de fecha, hora, GPS y dirección en fotos.
+│   │   ├── timezone.js         # Módulo centralizado de fecha/hora formateado a America/Bogota.
+│   │   └── timeCalculator.js   # Algoritmo de cálculo de horas laboradas, recargos y almuerzos.
+│   └── services/
+│       ├── attendanceService.js # Operaciones Firestore para registros de asistencia.
+│       ├── storageService.js    # Compresión de imágenes y subida a Firebase Storage.
+│       ├── offlineStorage.js    # Cola offline IndexedDB/localStorage para sin conexión.
+│       └── licenseService.js    # Verificación de licencias de uso.
+│
+├── turnos/                  # Módulo de Programación y Malla de Turnos de Vigilancia
+│   ├── index.html           # Cuadrícula mensual, filtros por sede, modales y leyendas.
+│   ├── style.css            # Tema dark glassmorphic, tarjetas y estados de celdas.
+│   └── js/
+│       ├── app.js           # Inicialización, listeners de eventos e integración general.
+│       ├── gridRenderer.js  # Renderizado de la malla interactiva, vacantes y totales.
+│       ├── modalHandlers.js # Modales (crear/editar vigilante, traslados, buscador inteligente).
+│       ├── reliefEngine.js  # Motor de asignación de comodines, anclajes y descansos.
+│       ├── scheduler.js     # Generador de patrones rotativos (2D-2N-2X, 4D-4N-2X, etc.).
+│       ├── stateManager.js  # Estado reactivo, persistencia en Firestore y LocalStorage.
+│       ├── payroll.js       # Liquidación legal colombiana (Ley 2101 / Ley 1846).
+│       ├── exportManager.js # Exportación a Excel enriquecida con horas y descansos.
+│       └── holidays.js      # Festivos oficiales de Colombia y validación de domingos.
+│
+└── public/turnos/           # Réplica estática servida por Vite (DEBE SINCRONIZARSE CON turnos/)
 ```
 
 ---
@@ -47,9 +65,11 @@ src/
 - `fetchServerDate()` realiza peticiones paralelas ultrarrápidas (1.5s timeout) a servidores NTP externos (`worldtimeapi`, `timeapi`). Si fallan o hay red móvil lenta, cae a la hora del dispositivo usando el formateador estricto `America/Bogota`.
 - Nunca usar `new Date().toISOString()` sin convertir o formatear explícitamente a `America/Bogota`.
 
-### 4. Gestor de Cámara (`cameraManager.js`)
-- **Selfie**: Usa `acquireSelfieCamera` priorizando `{ facingMode: 'user' }` para compatibilidad máxima con iOS WebKit y Android.
-- **Liberación de Hardware**: `releaseCamera` desconecta el elemento `<video>` y detiene todos los `MediaStreamTracks`.
+### 4. Malla de Turnos y Gestión de Comodines
+- **Sincronización Dual Obligatoria**: Todo cambio realizado en `turnos/` debe copiarse a `public/turnos/` antes de compilar con Vite (`npm run build`).
+- **Buscador Inteligente de Vigilantes**: Normalización sin tildes (`normalizeSearchText`), búsqueda por tokens de nombre, cédula, comodines (`comodin`, `relievista`, `pool`) o vigilante fijo (`fijo`, sede), navegación por teclado (Enter, Flechas, Esc) y carga en vivo.
+- **Comodines Ocupados en Otra Sede**: Celdas bloqueadas con diseño minimalista `🔒 OCUP`, tooltip informativo simplificado (`🔒 [Nombre] • Asignado en: [Sede]`) y etiqueta en la leyenda.
+- **Columnas de Totales Compactas**: Encabezados en dos líneas (`Total Horas` y `Total Descansos`) con valores numéricos limpios tanto en la cuadrícula web como en el archivo Excel generado.
 
 ---
 
@@ -63,3 +83,7 @@ src/
 3. **Preservar la Resiliencia Offline**: Todas las vistas deben funcionar sin conexión a internet utilizando almacenamiento en `localStorage` e `IndexedDB`.
 4. **Cero Bloqueos en el Hilo Principal**: Ninguna consulta de red externa (NTP, Nominatim, Firestore) debe bloquear la captura de la foto ni la previsualización del usuario.
 5. **Validaciones de Seguridad GPS / Fake GPS**: La app audita anomalías como la manipulación de reloj del dispositivo (`ERR-08`), discrepancias de precisión o altitud, guardándolas como metadatos para auditoría del administrador.
+6. **Flujo Estándar de Construcción y Despliegue**:
+   - `npm run build`
+   - `firebase deploy --only hosting --project seguridad-original`
+
