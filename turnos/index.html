@@ -465,14 +465,37 @@
                 </p>
 
                 <form id="swapGuardsForm" style="display:flex; flex-direction:column; gap:1.1rem;">
-                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:1rem;">
-                        <div>
-                            <label style="display:block; font-weight:600; margin-bottom:0.3rem; color:#93c5fd; font-size:0.85rem;">Vigilante 1 (Sede Origen):</label>
-                            <select id="swapGuard1Select" class="form-select" style="width:100%; font-size:0.85rem;" required></select>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:1rem;">
+                        <!-- Columna 1: Vigilante 1 (Origen) con Buscador Inteligente -->
+                        <div style="background:rgba(30,41,59,0.7); border:1px solid rgba(59,130,246,0.35); border-radius:12px; padding:0.85rem 1rem; box-shadow:0 4px 16px rgba(0,0,0,0.3); display:flex; flex-direction:column; gap:0.45rem;">
+                            <div style="display:flex; justify-content:space-between; align-items:center;">
+                                <label for="swapGuard1SearchInput" style="font-size:0.82rem; font-weight:700; color:#93c5fd; display:flex; align-items:center; gap:0.35rem; margin:0;">
+                                    <span>👤</span> Vigilante 1 (Sede Origen):
+                                </label>
+                                <span id="swapGuard1Counter" style="font-size:0.75rem; color:#94a3b8; font-weight:600;"></span>
+                            </div>
+                            <div style="position:relative; display:flex; align-items:center;">
+                                <input type="text" id="swapGuard1SearchInput" class="form-input" placeholder="🔎 Buscar V1 (Nombre, C.C., Comodín)..." autocomplete="off" style="width:100%; font-size:0.85rem; padding-right:2rem; background:rgba(15,23,42,0.85); border:1px solid rgba(59,130,246,0.5); border-radius:8px; color:#fff;">
+                                <button type="button" id="btnClearSwapGuard1Search" title="Limpiar búsqueda" style="display:none; position:absolute; right:8px; background:none; border:none; color:#94a3b8; font-size:1.2rem; cursor:pointer; line-height:1; padding:2px 6px;">&times;</button>
+                            </div>
+                            <div id="swapGuard1SearchResultsList" style="display:flex; flex-direction:column; gap:6px; max-height:190px; overflow-y:auto; margin-top:0.2rem; padding-right:4px;"></div>
+                            <select id="swapGuard1Select" class="form-select" style="display:none;" required></select>
                         </div>
-                        <div>
-                            <label style="display:block; font-weight:600; margin-bottom:0.3rem; color:#a7f3d0; font-size:0.85rem;">Vigilante 2 (Sede Destino):</label>
-                            <select id="swapGuard2Select" class="form-select" style="width:100%; font-size:0.85rem;" required></select>
+
+                        <!-- Columna 2: Vigilante 2 (Destino) con Buscador Inteligente -->
+                        <div style="background:rgba(30,41,59,0.7); border:1px solid rgba(16,185,129,0.35); border-radius:12px; padding:0.85rem 1rem; box-shadow:0 4px 16px rgba(0,0,0,0.3); display:flex; flex-direction:column; gap:0.45rem;">
+                            <div style="display:flex; justify-content:space-between; align-items:center;">
+                                <label for="swapGuard2SearchInput" style="font-size:0.82rem; font-weight:700; color:#6ee7b7; display:flex; align-items:center; gap:0.35rem; margin:0;">
+                                    <span>👤</span> Vigilante 2 (Sede Destino):
+                                </label>
+                                <span id="swapGuard2Counter" style="font-size:0.75rem; color:#94a3b8; font-weight:600;"></span>
+                            </div>
+                            <div style="position:relative; display:flex; align-items:center;">
+                                <input type="text" id="swapGuard2SearchInput" class="form-input" placeholder="🔎 Buscar V2 (Nombre, C.C., Comodín)..." autocomplete="off" style="width:100%; font-size:0.85rem; padding-right:2rem; background:rgba(15,23,42,0.85); border:1px solid rgba(16,185,129,0.5); border-radius:8px; color:#fff;">
+                                <button type="button" id="btnClearSwapGuard2Search" title="Limpiar búsqueda" style="display:none; position:absolute; right:8px; background:none; border:none; color:#94a3b8; font-size:1.2rem; cursor:pointer; line-height:1; padding:2px 6px;">&times;</button>
+                            </div>
+                            <div id="swapGuard2SearchResultsList" style="display:flex; flex-direction:column; gap:6px; max-height:190px; overflow-y:auto; margin-top:0.2rem; padding-right:4px;"></div>
+                            <select id="swapGuard2Select" class="form-select" style="display:none;" required></select>
                         </div>
                     </div>
 

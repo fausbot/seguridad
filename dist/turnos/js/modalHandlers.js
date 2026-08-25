@@ -371,6 +371,16 @@ export function setGuardModalMode(mode, targetGuard = null) {
         }
     });
 
+    // Ajuste dinámico del ancho del modal según el modo
+    const modalCard = document.querySelector('#addGuardModal .modal-card');
+    if (modalCard) {
+        if (mode === 'SWAP') {
+            modalCard.style.maxWidth = '780px';
+        } else {
+            modalCard.style.maxWidth = '620px';
+        }
+    }
+
     if (mode === 'CREATE') {
         setCurrentEditingGuardId(null);
         if (btnCreate) {
@@ -442,6 +452,11 @@ export function setGuardModalMode(mode, targetGuard = null) {
 
         const targetId = targetGuard ? (typeof targetGuard === 'object' ? targetGuard.id : targetGuard) : null;
         populateSwapGuardsDropdowns(targetId);
+
+        setTimeout(() => {
+            const v1Inp = document.getElementById('swapGuard1SearchInput');
+            if (v1Inp) v1Inp.focus();
+        }, 60);
     }
 }
 
@@ -611,6 +626,116 @@ export function loadGuardIntoForm(guard) {
     }
 }
 
+export function populateSwapGuardSearchList(guardIndex, filterText = '') {
+    const inputElem = document.getElementById(guardIndex === 1 ? 'swapGuard1SearchInput' : 'swapGuard2SearchInput');
+    const resultsContainer = document.getElementById(guardIndex === 1 ? 'swapGuard1SearchResultsList' : 'swapGuard2SearchResultsList');
+    const counterElem = document.getElementById(guardIndex === 1 ? 'swapGuard1Counter' : 'swapGuard2Counter');
+    const clearBtn = document.getElementById(guardIndex === 1 ? 'btnClearSwapGuard1Search' : 'btnClearSwapGuard2Search');
+    const selectElem = document.getElementById(guardIndex === 1 ? 'swapGuard1Select' : 'swapGuard2Select');
+    const otherSelectElem = document.getElementById(guardIndex === 1 ? 'swapGuard2Select' : 'swapGuard1Select');
+
+    if (clearBtn && inputElem) {
+        clearBtn.style.display = inputElem.value.trim() ? 'block' : 'none';
+    }
+
+    const filtered = guardsState.filter(g => isGuardMatchSearch(g, filterText));
+
+    if (counterElem) {
+        counterElem.innerText = `${filtered.length} de ${guardsState.length}`;
+        counterElem.style.color = filtered.length > 0 ? (guardIndex === 1 ? '#93c5fd' : '#6ee7b7') : '#f87171';
+    }
+
+    if (!resultsContainer) return;
+
+    if (filtered.length === 0) {
+        resultsContainer.innerHTML = `
+            <div style="padding: 0.75rem; text-align: center; background: rgba(239, 68, 68, 0.08); border: 1px dashed rgba(239, 68, 68, 0.35); border-radius: 8px; color: #fca5a5; font-size: 0.8rem; line-height: 1.4;">
+                🔍 No se encontraron vigilantes con "<strong>${escapeHtml(filterText)}</strong>"
+            </div>
+        `;
+        return;
+    }
+
+    const currentSelectedId = selectElem ? selectElem.value : null;
+    const otherSelectedId = otherSelectElem ? otherSelectElem.value : null;
+
+    let listHtml = '';
+    filtered.forEach((g, index) => {
+        const isSelected = (currentSelectedId === g.id);
+        const isOtherSelected = (otherSelectedId === g.id);
+        const isRelievista = (g.type === 'RELIEVISTA' || g.rotationPattern === 'COMODIN' || g.contractId === 'RELIEVISTA' || (g.name && g.name.toLowerCase().includes('comodín')));
+        const contract = contractsState.find(c => c.id === g.contractId) || { name: isRelievista ? 'Pool Comodines' : 'Sin Sede' };
+
+        let postLabel = '';
+        if (!isRelievista && g.postId && contract.posts && Array.isArray(contract.posts)) {
+            const foundP = contract.posts.find(p => (typeof p === 'object' ? p.id === g.postId : p === g.postId));
+            if (foundP) {
+                const pName = typeof foundP === 'object' ? foundP.name : foundP;
+                postLabel = ` • <span style="color:#94a3b8;">${escapeHtml(pName)}</span>`;
+            }
+        }
+
+        const cleanName = (g.name || '').replace(/\s*\(Comodín\)/gi, '').trim();
+        const badgeType = isRelievista 
+            ? `<span style="font-size:0.65rem; font-weight:700; background:rgba(16,185,129,0.22); color:#34d399; border:1px solid rgba(16,185,129,0.45); padding:0.1rem 0.35rem; border-radius:4px;">🛡️ COMODÍN</span>`
+            : `<span style="font-size:0.65rem; font-weight:700; background:rgba(59,130,246,0.18); color:#60a5fa; border:1px solid rgba(59,130,246,0.35); padding:0.1rem 0.35rem; border-radius:4px;">🏢 FIJO</span>`;
+
+        const iconAvatar = isRelievista ? '🛡️' : '👤';
+        const activeClass = isSelected ? (guardIndex === 1 ? 'active' : 'active-v2') : '';
+
+        let rightStatus = '';
+        if (isSelected) {
+            const color = guardIndex === 1 ? '#38bdf8' : '#34d399';
+            rightStatus = `<span style="font-size:0.75rem; font-weight:700; color:${color}; display:flex; align-items:center; gap:3px;"><span style="font-size:0.85rem;">✓</span> Seleccionado</span>`;
+        } else if (isOtherSelected) {
+            rightStatus = `<span style="font-size:0.7rem; color:#f59e0b; font-weight:600;">(En V${guardIndex === 1 ? '2' : '1'})</span>`;
+        } else {
+            rightStatus = `<span style="font-size:0.72rem; color:#64748b;">Seleccionar &rarr;</span>`;
+        }
+
+        listHtml += `
+            <div class="guard-search-card ${activeClass}" data-swap-index="${guardIndex}" data-guard-id="${g.id}" data-index="${index}" style="border-radius:8px; padding:0.45rem 0.65rem; cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:0.4rem; background: ${isSelected ? (guardIndex === 1 ? 'linear-gradient(135deg, rgba(59,130,246,0.28), rgba(37,99,235,0.18))' : 'linear-gradient(135deg, rgba(16,185,129,0.28), rgba(5,150,105,0.18))') : 'rgba(255,255,255,0.03)'}; border: ${isSelected ? (guardIndex === 1 ? '1.5px solid #3b82f6' : '1.5px solid #10b981') : '1px solid rgba(255,255,255,0.08)'};">
+                <div style="display:flex; align-items:center; gap:0.5rem; min-width:0; flex:1;">
+                    <div style="font-size:1rem; width:26px; height:26px; display:flex; align-items:center; justify-content:center; background:rgba(255,255,255,0.05); border-radius:6px; flex-shrink:0;">
+                        ${iconAvatar}
+                    </div>
+                    <div style="min-width:0; flex:1;">
+                        <div style="display:flex; align-items:center; gap:0.35rem; flex-wrap:wrap;">
+                            <strong style="font-size:0.83rem; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(cleanName)}</strong>
+                            ${badgeType}
+                        </div>
+                        <div style="font-size:0.72rem; color:#9ca3af; display:flex; align-items:center; gap:0.3rem; margin-top:2px; flex-wrap:wrap;">
+                            <span style="font-family:monospace; color:#cbd5e1;">C.C. ${escapeHtml(g.cedula)}</span>
+                            <span>•</span>
+                            <span style="color:${guardIndex === 1 ? '#93c5fd' : '#a7f3d0'};">${escapeHtml(contract.name)}</span>
+                            ${postLabel}
+                        </div>
+                    </div>
+                </div>
+                <div style="flex-shrink:0; text-align:right;">
+                    ${rightStatus}
+                </div>
+            </div>
+        `;
+    });
+
+    resultsContainer.innerHTML = listHtml;
+
+    resultsContainer.querySelectorAll('.guard-search-card').forEach(card => {
+        card.addEventListener('click', () => {
+            const gId = card.getAttribute('data-guard-id');
+            if (selectElem) {
+                selectElem.value = gId;
+            }
+            const inp1 = document.getElementById('swapGuard1SearchInput');
+            const inp2 = document.getElementById('swapGuard2SearchInput');
+            populateSwapGuardSearchList(1, inp1 ? inp1.value : '');
+            populateSwapGuardSearchList(2, inp2 ? inp2.value : '');
+            updateSwapPreviewSummary();
+        });
+    });
+}
+
 export function populateSwapGuardsDropdowns(preselectedGuardId = null) {
     const select1 = document.getElementById('swapGuard1Select');
     const select2 = document.getElementById('swapGuard2Select');
@@ -618,11 +743,8 @@ export function populateSwapGuardsDropdowns(preselectedGuardId = null) {
 
     if (!select1 || !select2 || !selectDay) return;
 
-    const fijos = guardsState.filter(g => g.type === 'FIJO');
-    const candidates = fijos.length >= 2 ? fijos : guardsState;
-
     let html = '';
-    candidates.forEach(g => {
+    guardsState.forEach(g => {
         const contract = contractsState.find(c => c.id === g.contractId) || { name: g.type === 'RELIEVISTA' ? 'Pool Comodines' : 'Sin Sede' };
         html += `<option value="${g.id}">C.C. ${g.cedula} — ${g.name} (${contract.name})</option>`;
     });
@@ -632,12 +754,20 @@ export function populateSwapGuardsDropdowns(preselectedGuardId = null) {
 
     if (preselectedGuardId) {
         select1.value = preselectedGuardId;
-        const remaining = candidates.filter(g => g.id !== preselectedGuardId);
+        const remaining = guardsState.filter(g => g.id !== preselectedGuardId);
         if (remaining.length > 0) select2.value = remaining[0].id;
-    } else if (candidates.length >= 2) {
-        select1.value = candidates[0].id;
-        select2.value = candidates[1].id;
+    } else if (guardsState.length >= 2) {
+        select1.value = guardsState[0].id;
+        select2.value = guardsState[1].id;
     }
+
+    const inp1 = document.getElementById('swapGuard1SearchInput');
+    const inp2 = document.getElementById('swapGuard2SearchInput');
+    if (inp1) inp1.value = '';
+    if (inp2) inp2.value = '';
+
+    populateSwapGuardSearchList(1, '');
+    populateSwapGuardSearchList(2, '');
 
     const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
     const MONTH_NAMES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];

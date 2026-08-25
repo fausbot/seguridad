@@ -70,6 +70,7 @@ import {
     populateGuardSearchDropdown,
     loadGuardIntoForm,
     populateSwapGuardsDropdowns,
+    populateSwapGuardSearchList,
     updateSwapPreviewSummary,
     openSwapGuardsModal,
     openSubstituteFinderModal,
@@ -426,6 +427,141 @@ function setupEventListeners() {
         swapStartDaySelect.addEventListener('change', updateSwapPreviewSummary);
     }
 
+    // Buscador interactivo para Vigilante 1 (Sede Origen) en Traslados
+    const swapGuard1SearchInput = document.getElementById('swapGuard1SearchInput');
+    const btnClearSwapGuard1Search = document.getElementById('btnClearSwapGuard1Search');
+
+    if (swapGuard1SearchInput) {
+        swapGuard1SearchInput.addEventListener('input', (e) => {
+            populateSwapGuardSearchList(1, e.target.value);
+        });
+
+        swapGuard1SearchInput.addEventListener('keydown', (e) => {
+            const resultsContainer = document.getElementById('swapGuard1SearchResultsList');
+            if (!resultsContainer) return;
+            const cards = Array.from(resultsContainer.querySelectorAll('.guard-search-card'));
+            if (cards.length === 0) return;
+
+            const currentIndex = cards.findIndex(c => c.classList.contains('active') || c.classList.contains('nav-highlight'));
+
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                const nextIndex = (currentIndex + 1) < cards.length ? currentIndex + 1 : 0;
+                cards.forEach((c, idx) => {
+                    if (idx === nextIndex) {
+                        c.classList.add('nav-highlight');
+                        c.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                    } else {
+                        c.classList.remove('nav-highlight');
+                    }
+                });
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                const prevIndex = (currentIndex - 1) >= 0 ? currentIndex - 1 : cards.length - 1;
+                cards.forEach((c, idx) => {
+                    if (idx === prevIndex) {
+                        c.classList.add('nav-highlight');
+                        c.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                    } else {
+                        c.classList.remove('nav-highlight');
+                    }
+                });
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                const highlighted = cards.find(c => c.classList.contains('nav-highlight')) || cards[0];
+                if (highlighted) {
+                    const gId = highlighted.getAttribute('data-guard-id');
+                    if (swapGuard1Select) swapGuard1Select.value = gId;
+                    const inp2 = document.getElementById('swapGuard2SearchInput');
+                    populateSwapGuardSearchList(1, swapGuard1SearchInput.value);
+                    populateSwapGuardSearchList(2, inp2 ? inp2.value : '');
+                    updateSwapPreviewSummary();
+                }
+            } else if (e.key === 'Escape') {
+                swapGuard1SearchInput.value = '';
+                populateSwapGuardSearchList(1, '');
+            }
+        });
+    }
+
+    if (btnClearSwapGuard1Search) {
+        btnClearSwapGuard1Search.addEventListener('click', () => {
+            if (swapGuard1SearchInput) {
+                swapGuard1SearchInput.value = '';
+                swapGuard1SearchInput.focus();
+            }
+            populateSwapGuardSearchList(1, '');
+        });
+    }
+
+    // Buscador interactivo para Vigilante 2 (Sede Destino) en Traslados
+    const swapGuard2SearchInput = document.getElementById('swapGuard2SearchInput');
+    const btnClearSwapGuard2Search = document.getElementById('btnClearSwapGuard2Search');
+
+    if (swapGuard2SearchInput) {
+        swapGuard2SearchInput.addEventListener('input', (e) => {
+            populateSwapGuardSearchList(2, e.target.value);
+        });
+
+        swapGuard2SearchInput.addEventListener('keydown', (e) => {
+            const resultsContainer = document.getElementById('swapGuard2SearchResultsList');
+            if (!resultsContainer) return;
+            const cards = Array.from(resultsContainer.querySelectorAll('.guard-search-card'));
+            if (cards.length === 0) return;
+
+            const currentIndex = cards.findIndex(c => c.classList.contains('active-v2') || c.classList.contains('nav-highlight-v2'));
+
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                const nextIndex = (currentIndex + 1) < cards.length ? currentIndex + 1 : 0;
+                cards.forEach((c, idx) => {
+                    if (idx === nextIndex) {
+                        c.classList.add('nav-highlight-v2');
+                        c.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                    } else {
+                        c.classList.remove('nav-highlight-v2');
+                    }
+                });
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                const prevIndex = (currentIndex - 1) >= 0 ? currentIndex - 1 : cards.length - 1;
+                cards.forEach((c, idx) => {
+                    if (idx === prevIndex) {
+                        c.classList.add('nav-highlight-v2');
+                        c.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                    } else {
+                        c.classList.remove('nav-highlight-v2');
+                    }
+                });
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                const highlighted = cards.find(c => c.classList.contains('nav-highlight-v2')) || cards[0];
+                if (highlighted) {
+                    const gId = highlighted.getAttribute('data-guard-id');
+                    if (swapGuard2Select) swapGuard2Select.value = gId;
+                    const inp1 = document.getElementById('swapGuard1SearchInput');
+                    populateSwapGuardSearchList(1, inp1 ? inp1.value : '');
+                    populateSwapGuardSearchList(2, swapGuard2SearchInput.value);
+                    updateSwapPreviewSummary();
+                }
+            } else if (e.key === 'Escape') {
+                swapGuard2SearchInput.value = '';
+                populateSwapGuardSearchList(2, '');
+            }
+        });
+    }
+
+    if (btnClearSwapGuard2Search) {
+        btnClearSwapGuard2Search.addEventListener('click', () => {
+            if (swapGuard2SearchInput) {
+                swapGuard2SearchInput.value = '';
+                swapGuard2SearchInput.focus();
+            }
+            populateSwapGuardSearchList(2, '');
+        });
+    }
+
+    // Buscador interactivo para Modo Editar Datos
     const guardSearchInput = document.getElementById('guardSearchInput');
     const btnClearGuardSearch = document.getElementById('btnClearGuardSearch');
 
