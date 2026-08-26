@@ -2,10 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
 
-import { Settings, Shield, Eye, EyeOff, Calendar, WifiOff } from 'lucide-react';
+import { Settings, Shield, Eye, EyeOff, WifiOff, Calendar } from 'lucide-react';
 import AdminPasswordModal from '../components/AdminPasswordModal';
 import { fetchLicenseStatus } from '../services/licenseService';
 import { saveOfflineCredentials, verifyOfflineCredentials } from '../services/offlineAuth';
+import UpdateBadge from '../components/common/UpdateBadge';
 
 export default function Login() {
     const [email, setEmail] = useState('');
@@ -20,12 +21,21 @@ export default function Login() {
     const [showInstallBtn, setShowInstallBtn] = useState(false);
     const [isIOS, setIsIOS] = useState(false);
     const [isAndroid, setIsAndroid] = useState(false);
-    const [isMobile, setIsMobile] = useState(false);
-    const [deviceType, setDeviceType] = useState('desktop_windows'); // 'mobile_ios', 'mobile_android', 'mobile_other', 'desktop_windows', 'desktop_mac', 'desktop_other'
     const [isStandalone, setIsStandalone] = useState(false);
     const [isLicenseValid, setIsLicenseValid] = useState(true);
-    const [isUpdating, setIsUpdating] = useState(false);
-    const [updateMessage, setUpdateMessage] = useState('Buscando actualizaciones...');
+    const [isOffline, setIsOffline] = useState(!navigator.onLine);
+
+    // Detectar cambios de conectividad
+    useEffect(() => {
+        const handleOnline = () => setIsOffline(false);
+        const handleOffline = () => setIsOffline(true);
+        window.addEventListener('online', handleOnline);
+        window.addEventListener('offline', handleOffline);
+        return () => {
+            window.removeEventListener('online', handleOnline);
+            window.removeEventListener('offline', handleOffline);
+        };
+    }, []);
 
     useEffect(() => {
         // Detectar si ya está instalada
@@ -33,32 +43,12 @@ export default function Login() {
             setIsStandalone(true);
         }
 
-        // Detectar SO y tipo de dispositivo (Celular vs Computador de escritorio)
+        // Detectar SO
         const userAgent = window.navigator.userAgent.toLowerCase();
-        const maxTouch = navigator.maxTouchPoints || 0;
-
-        const isTouchMobile = /android|iphone|ipad|ipod|blackberry|iemobile|opera mini|mobile/i.test(userAgent) || (maxTouch > 1 && window.innerWidth < 1024);
-        const isIOSDev = /iphone|ipad|ipod/i.test(userAgent) || (navigator.platform === 'MacIntel' && maxTouch > 1);
-        const isAndroidDev = /android/i.test(userAgent);
-        const isWinDev = /windows|win32|win64/i.test(userAgent) && !isTouchMobile;
-        const isMacDev = /macintosh|mac os x/i.test(userAgent) && !isTouchMobile && !isIOSDev;
-
-        setIsIOS(isIOSDev);
-        setIsAndroid(isAndroidDev);
-        setIsMobile(isTouchMobile);
-
-        if (isIOSDev) {
-            setDeviceType('mobile_ios');
-        } else if (isAndroidDev) {
-            setDeviceType('mobile_android');
-        } else if (isTouchMobile) {
-            setDeviceType('mobile_other');
-        } else if (isWinDev) {
-            setDeviceType('desktop_windows');
-        } else if (isMacDev) {
-            setDeviceType('desktop_mac');
-        } else {
-            setDeviceType('desktop_other');
+        if (userAgent.includes('iphone') || userAgent.includes('ipad') || userAgent.includes('ipod')) {
+            setIsIOS(true);
+        } else if (userAgent.includes('android')) {
+            setIsAndroid(true);
         }
 
         window.addEventListener('beforeinstallprompt', (e) => {
@@ -76,77 +66,10 @@ export default function Login() {
         };
         checkLicense();
 
-        // LOGICA DE AUTO-ACTUALIZACION
-        const checkVersion = async () => {
-            const currentVersion = import.meta.env.VITE_APP_VERSION || '1.6.16';
-            const savedVersion = localStorage.getItem('app_version');
-
-            // NUEVO: Verificación directa contra el servidor para romper el caché silencioso
-            try {
-                const response = await fetch('/version.json?t=' + Date.now());
-                if (response.ok) {
-                    const data = await response.json();
-                    if (data.version && data.version !== currentVersion) {
-                        setIsUpdating(true);
-                        const userAgent = window.navigator.userAgent.toLowerCase();
-                        
-                        if (userAgent.includes('windows') || userAgent.includes('macintosh') || userAgent.includes('mac os')) {
-                            setUpdateMessage('ESTÁS USANDO UNA VERSIÓN ANTIGUA O EN CACHÉ.\n\nPor favor, presiona las teclas "Ctrl + F5" (en Windows) o "Cmd + Shift + R" (en Mac) para limpiar la memoria de esta página y actualizar.');
-                        } else if (userAgent.includes('iphone') || userAgent.includes('ipad')) {
-                            setUpdateMessage('ESTÁS USANDO UNA VERSIÓN ANTIGUA O EN CACHÉ.\n\nCierra esta aplicación por completo (deslizándola hacia arriba desde la multitarea) y vuelve a abrirla. Si el aviso persiste, toca el botón de "Limpiar App" abajo.');
-                        } else {
-                            setUpdateMessage('ESTÁS USANDO UNA VERSIÓN ANTIGUA O EN CACHÉ.\n\nToca el texto en la parte inferior de la pantalla que dice "Limpiar App si no se actualiza" para forzar la actualización en tu Android.');
-                        }
-                        return; // Detenemos aquí para que la pantalla quede bloqueada hasta que el usuario siga los pasos
-                    }
-                }
-            } catch (err) {
-                console.log("No se pudo verificar version.json (probablemente offline)", err);
-            }
-
-            if (savedVersion && savedVersion !== currentVersion) {
-                setIsUpdating(true);
-                const userAgent = window.navigator.userAgent.toLowerCase();
-                const isiPhone = userAgent.includes('iphone');
-                const isAndroid = userAgent.includes('android');
-
-                if (isiPhone) {
-                    setUpdateMessage('iOS: Optimizando memoria...');
-                } else if (isAndroid) {
-                    setUpdateMessage('Android: Aplicando actualización...');
-                } else {
-                    setUpdateMessage('PC: Actualizando sistema...');
-                }
-
-                // Esperar un momento muy corto (0.4s) antes de recargar
-                setTimeout(() => {
-                    // Importante: Guardar la versión antes de recargar para no entrar en loop
-                    localStorage.setItem('app_version', currentVersion);
-                    window.location.reload(true);
-                }, 400);
-            } else {
-                localStorage.setItem('app_version', currentVersion);
-            }
-        };
-        checkVersion();
+        // Sincronización silenciosa de versión instalada
+        const currentVersion = import.meta.env.VITE_APP_VERSION || '1.0.0';
+        localStorage.setItem('app_version', currentVersion);
     }, []);
-
-    const getInstallButtonText = () => {
-        switch (deviceType) {
-            case 'mobile_ios':
-                return '📱 + DESCARGAR APP EN IPHONE';
-            case 'mobile_android':
-                return '📱 + DESCARGAR APP EN CELULAR';
-            case 'mobile_other':
-                return '📱 + DESCARGAR APP EN CELULAR';
-            case 'desktop_windows':
-                return '💻 + INSTALAR APLICACIÓN EN PC (WINDOWS)';
-            case 'desktop_mac':
-                return '💻 + INSTALAR APLICACIÓN EN MAC';
-            default:
-                return '💻 + INSTALAR APLICACIÓN EN ESCRITORIO';
-        }
-    };
 
     const handleInstallClick = async () => {
         if (!deferredPrompt) return;
@@ -178,10 +101,16 @@ export default function Login() {
 
     useEffect(() => {
         const savedEmail = localStorage.getItem('saved_email');
-        const savedPass = localStorage.getItem('saved_password');
         if (savedEmail) setEmail(savedEmail);
-        if (savedPass) setPassword(atob(savedPass)); // Decodificar simple
+        // Nota: la contraseña ya NO se precarga (seguridad PBKDF2)
     }, []);
+
+    /** Códigos de error de Firebase que indican fallo de RED (no de credenciales) */
+    const NETWORK_ERROR_CODES = [
+        'auth/network-request-failed',
+        'auth/timeout',
+        'auth/internal-error',
+    ];
 
     const handleSubmit = async (e) => {
         e.preventDefault();
@@ -194,16 +123,21 @@ export default function Login() {
         setError('');
         const emailToUse = email.trim().toLowerCase();
 
-        // ─────────────────────────────────────────────────────────────────
-        // INTENTO 1: Login normal con Firebase Auth (requiere red)
-        // ─────────────────────────────────────────────────────────────────
+        // ── CASO SIN RED: ir directo al fallback offline ───────────────────────
+        if (!navigator.onLine) {
+            await handleOfflineFallback(emailToUse);
+            return;
+        }
+
+        // ── INTENTO ONLINE ─────────────────────────────────────────────────────
         try {
             const userCredential = await login(emailToUse, password);
             const user = userCredential.user;
 
-            // Verificar lista blanca en Firestore
+            // Verificar lista blanca en Firestore (BLOQUEO DE COLA DE BORRADO)
             const { db } = await import('../firebaseConfig');
             const { collection, query, where, getDocs } = await import('firebase/firestore');
+
             const q = query(collection(db, 'employees'), where('email', '==', user.email));
             const querySnapshot = await getDocs(q);
 
@@ -213,72 +147,70 @@ export default function Login() {
                 return;
             }
 
-            // ✅ Login online exitoso → guardar hash PBKDF2 para uso futuro sin red
-            const employeeData = querySnapshot.docs[0].data();
-            const displayName  = employeeData.nombre || employeeData.displayName || user.displayName || '';
-            await saveOfflineCredentials(emailToUse, password, displayName);
-
-            // También guardar email para autocompletar (sin contraseña en texto plano)
+            // LOGIN ONLINE EXITOSO: Guardar email y credenciales seguras para offline
             localStorage.setItem('saved_email', emailToUse);
-
-            navigate('/dashboard');
-            return;
-
-        } catch (firebaseErr) {
-            const code = firebaseErr?.code || '';
-
-            // ─────────────────────────────────────────────────────────────
-            // INTENTO 2: Fallback offline solo si el error es de red/timeout
-            // Errores de credenciales incorrectas NO pasan al fallback.
-            // ─────────────────────────────────────────────────────────────
-            const isNetworkError = (
-                code === 'auth/network-request-failed' ||
-                code === 'auth/timeout' ||
-                code === 'auth/internal-error' ||
-                !navigator.onLine
+            // Guardar credenciales PBKDF2 (reemplaza el antiguo btoa inseguro)
+            await saveOfflineCredentials(
+                emailToUse,
+                password,
+                user.displayName || querySnapshot.docs[0]?.data()?.nombre || ''
             );
 
+            navigate('/dashboard');
+        } catch (err) {
+            console.error('[Login] Error:', err);
+
+            // ¿Es un error de RED? → intentar fallback offline
+            const isNetworkError = NETWORK_ERROR_CODES.includes(err.code) || !navigator.onLine;
             if (isNetworkError) {
-                const offlineResult = await verifyOfflineCredentials(emailToUse, password);
-
-                if (offlineResult === null) {
-                    // No hay historial local para este email en este dispositivo
-                    setError('Sin conexión y sin sesión previa guardada. Conéctate a internet para el primer ingreso.');
-                    return;
-                }
-
-                if (!offlineResult.ok) {
-                    // Hash existe pero la contraseña no coincide
-                    setError('Contraseña incorrecta. Verifica tus datos.');
-                    return;
-                }
-
-                // ✅ Contraseña verificada localmente → crear sesión offline
-                setOfflineUser({ email: offlineResult.email, displayName: offlineResult.displayName });
-                localStorage.setItem('saved_email', emailToUse);
-                navigate('/dashboard');
-                return;
-            }
-
-            // Cualquier otro error de Firebase (contraseña incorrecta, usuario deshabilitado, etc.)
-            if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
-                setError('Contraseña incorrecta. Verifica tus datos.');
-            } else if (code === 'auth/user-not-found' || code === 'auth/invalid-email') {
-                setError('Usuario no encontrado. Verifica el correo ingresado.');
-            } else if (code === 'auth/user-disabled') {
-                setError('Esta cuenta ha sido desactivada. Contacta al administrador.');
+                await handleOfflineFallback(emailToUse);
             } else {
-                setError('Error al ingresar: Verifique sus datos.');
+                // Error de credenciales u otro: mostrar mensaje específico
+                if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' ||
+                    err.code === 'auth/invalid-credential' || err.code === 'auth/invalid-email') {
+                    setError('Correo o contraseña incorrectos.');
+                } else if (err.code === 'auth/user-disabled') {
+                    setError('Esta cuenta ha sido deshabilitada.');
+                } else if (err.code === 'auth/too-many-requests') {
+                    setError('Demasiados intentos fallidos. Intente más tarde.');
+                } else {
+                    setError('Error al ingresar. Verifique sus datos.');
+                }
             }
-            console.error('[Login] Error Firebase:', firebaseErr);
         }
+    };
+
+    /**
+     * Fallback offline: verifica contraseña contra hash PBKDF2 local.
+     * Solo se llama cuando Firebase falla por red (nunca por credenciales incorrectas).
+     */
+    const handleOfflineFallback = async (emailToUse) => {
+        const result = await verifyOfflineCredentials(emailToUse, password);
+
+        if (result === null) {
+            // Sin historial en este dispositivo
+            setError('Sin conexión: el primer ingreso requiere internet.');
+            return;
+        }
+
+        if (!result.ok) {
+            // Hash encontrado pero contraseña incorrecta
+            setError('Contraseña incorrecta. Verifique sus datos.');
+            return;
+        }
+
+        // Verificación offline exitosa → inyectar usuario virtual
+        setOfflineUser({ email: result.email, displayName: result.displayName });
+        navigate('/dashboard');
     };
 
     return (
         <div className="min-h-[100dvh] flex flex-col items-center justify-between bg-gradient-to-b from-[#3C7DA6] to-[#6FAF6B] p-4 sm:p-6 overflow-y-auto">
 
             {/* Cabecera / Navegación */}
-            <div className="w-full flex justify-center gap-1.5 sm:gap-4 flex-wrap mb-4 z-10 shrink-0">
+            <div className="w-full flex flex-col items-center gap-2 mb-2 z-10 shrink-0">
+                <UpdateBadge className="mb-1" />
+                <div className="w-full flex justify-center gap-1.5 sm:gap-4 flex-wrap">
                 {isLicenseValid && (
                     <button
                         onClick={() => { setAdminTarget('/registro'); setShowAdminModal(true); }}
@@ -313,12 +245,13 @@ export default function Login() {
                     CONFIG
                 </button>
                 <button
-                    onClick={() => { window.location.href = '/turnos/index.html'; }}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 bg-blue-600/80 hover:bg-blue-700/80 text-white rounded-lg border border-blue-300/50 backdrop-blur-sm transition text-[10px] sm:text-xs font-bold whitespace-nowrap"
+                    onClick={() => { setAdminTarget('/turnos'); setShowAdminModal(true); }}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 bg-amber-500/80 hover:bg-amber-600/80 text-white rounded-lg border border-amber-300/50 backdrop-blur-sm transition text-[10px] sm:text-xs font-bold whitespace-nowrap shadow-sm"
                 >
                     <Calendar size={14} />
                     TURNOS
                 </button>
+                </div>
             </div>
 
             <AdminPasswordModal
@@ -327,29 +260,17 @@ export default function Login() {
                 onClose={() => setShowAdminModal(false)}
                 onSuccess={() => {
                     setShowAdminModal(false);
-                    navigate(adminTarget);
+                    if (adminTarget === '/turnos') {
+                        window.location.href = '/turnos/';
+                    } else {
+                        navigate(adminTarget);
+                    }
                 }}
             />
 
             {/* Tarjeta Principal */}
             <div className="w-full flex-1 flex items-center justify-center">
                 <div className="bg-white p-6 sm:p-8 pt-16 sm:pt-20 rounded-2xl shadow-xl w-full max-w-md backdrop-blur-sm bg-opacity-90 flex flex-col items-center relative overflow-hidden z-20 my-auto">
-                {/* Overlay de Actualización Confinado a la Tarjeta */}
-                {isUpdating && (
-                    <div className="absolute inset-0 z-[100] bg-blue-900/95 backdrop-blur-md flex flex-col items-center justify-center text-white p-6 text-center">
-                        <div className="w-12 h-12 border-4 border-white/30 border-t-white rounded-full animate-spin mb-4"></div>
-                        <h2 className="text-xl font-bold mb-2 text-yellow-300">¡Nueva versión encontrada!</h2>
-                        <p className="text-blue-50 font-medium mb-6 whitespace-pre-line leading-relaxed text-sm">{updateMessage}</p>
-                        
-                        {updateMessage.includes('Ctrl') ? (
-                            <button onClick={() => window.location.reload(true)} className="px-4 py-2 bg-white text-blue-900 rounded-full font-bold text-sm shadow-lg hover:bg-gray-200 transition">
-                                Intentar Carga Forzada
-                            </button>
-                        ) : (
-                            <p className="text-xs opacity-70 italic mt-4 bg-black/20 p-2 rounded-lg border border-white/10 text-center">Sigue las instrucciones inferiores fuera este recuadro para actualizar.</p>
-                        )}
-                    </div>
-                )}
                 <img
                     src="/LogolFaceContro.jpg"
                     alt="ControlFace Logo"
@@ -366,14 +287,14 @@ export default function Login() {
                 <h3 className="text-sm text-gray-500 font-medium mb-6 uppercase tracking-wider">
                     Panel de Acceso
                 </h3>
-                {error && <div className="bg-red-100 text-red-700 p-3 rounded mb-4 w-full text-sm">{error}</div>}
-                {/* Indicador de modo sin conexión */}
-                {!navigator.onLine && (
-                    <div className="flex items-center gap-2 bg-orange-50 border border-orange-200 text-orange-700 text-xs font-semibold px-3 py-2 rounded-lg mb-3 w-full">
-                        <WifiOff size={14} />
-                        <span>Sin conexión — si ya ingresaste antes, puedes continuar con tu contraseña.</span>
+                {/* Banner sin conexión */}
+                {isOffline && (
+                    <div className="flex items-center gap-2 bg-orange-50 border border-orange-300 text-orange-800 text-xs font-medium p-3 rounded-lg mb-3 w-full">
+                        <WifiOff size={14} className="shrink-0 text-orange-500" />
+                        <span>Sin conexión — si ya ingresaste antes, puedes continuar.</span>
                     </div>
                 )}
+                {error && <div className="bg-red-100 text-red-700 p-3 rounded mb-4 w-full">{error}</div>}
                 <form onSubmit={handleSubmit} className="space-y-4">
                     <div>
                         <label className="block text-sm font-medium text-gray-700">Usuario / ID</label>
@@ -423,12 +344,12 @@ export default function Login() {
                     <div className="mt-6 w-full flex flex-col gap-3">
                         <button
                             onClick={handleInstallClick}
-                            className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-green-600 text-white rounded-xl font-bold hover:bg-green-700 transition shadow-lg border-b-4 border-green-800 animate-bounce active:translate-y-1 active:border-b-0"
+                            className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-green-500 text-white rounded-xl font-bold hover:bg-green-600 transition shadow-lg border-b-4 border-green-700 animate-bounce active:translate-y-1 active:border-b-0"
                         >
-                            {getInstallButtonText()}
+                            + DESCARGAR APP EN CELULAR
                         </button>
                         
-                        {isAndroid && isMobile && (
+                        {isAndroid && (
                             <div className="bg-yellow-50 border border-yellow-200 p-3 rounded-lg text-[10px] text-yellow-800 leading-tight">
                                 <p className="font-bold mb-1">⚠️ IMPORTANTE PARA XIAOMI / REDMI:</p>
                                 <p>Si al tocar el botón no aparece nada en tu pantalla de inicio, debes ir a:</p>
@@ -438,7 +359,7 @@ export default function Login() {
                     </div>
                 )}
 
-                {(isIOS && isMobile && !isStandalone && !showInstallBtn) && (
+                {(isIOS && !isStandalone && !showInstallBtn) && (
                     <div className="mt-6 p-4 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800 flex flex-col items-center gap-2 shadow-sm">
                         <p className="font-bold text-center">Para descargar en iPhone:</p>
                         <p className="text-center italic">Toca el botón <span className="font-bold">Compartir</span> (cuadrado con flecha) y luego <span className="font-bold">'Añadir a pantalla de inicio'</span>.</p>
