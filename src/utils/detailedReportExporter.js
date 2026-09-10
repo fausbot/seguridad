@@ -211,7 +211,7 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
 
     // 3. Construir Headers
     const headers = [
-        'NOMBRE DEL TÉCNICO', 'DÍA', 'FECHA'
+        'NOMBRE DEL TÉCNICO', 'DÍA', 'FECHA', 'ALMUERZO'
     ];
     for (let i = 1; i <= maxSegments; i++) {
         headers.push(`ENTRADA ${i}`, `SALIDA ${i}`, `TIEMPO LABORADO ${i}`);
@@ -223,7 +223,6 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
     headers.push(
         'TIEMPO TOTAL EN VISITA A CLIENTES', 
         'TIEMPO TOTAL EN TRASLADO',
-        'ALMUERZO',
         'TIEMPO TOTAL LABORADO (SIN DESCONTAR ALMUERZO)', 
         'TIEMPO TOTAL LABORADO (DESCONTANDO ALMUERZO)', 
         'BASE MES',
@@ -281,11 +280,11 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
             nombreCompleto,
             diaNombre,
             displayDate,
+            formatNumber(group.lunchMinsTotal / 60),
             ...segmentCells,
             ...visitasCells,
             totalServicio,
             totalTraslado,
-            formatNumber(group.lunchMinsTotal / 60),
             formatNumber(group.totalSinDescontarMinsTotal / 60),
             formatNumber(group.bucketsTotalHHMM),
             formatNumber(totalBaseHours), 

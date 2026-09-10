@@ -7,6 +7,11 @@
       "resumen": "Optimizaciones críticas de rendimiento en redes móviles, salvaguarda de carga, aceleración WebGL y geolocalización ultra veloz.",
       "cambios": [
         {
+          "titulo": "Fijación de Columna de Almuerzo en Informes Excel",
+          "descripcion": "Reubicación de la columna de Almuerzo a la posición fija D en los informes de Control Detallado y Consolidado, garantizando que su ubicación sea siempre predecible e independiente de la cantidad de visitas a clientes o segmentos.",
+          "categoria": "Auditoría y Reportes"
+        },
+        {
           "titulo": "Auditoría Inteligente y Auto-Cierre de Visitas en Fin de Turno",
           "descripcion": "Detección y cierre automático de visitas a clientes abiertas al registrar la salida de la jornada laboral (fijada 1 minuto antes). Incluye blindaje matemático en el motor de reportes para acotar intervalos al turno real, evitando desbordamientos de horas y nocturnas, con observaciones de auditoría automáticas en los informes de Excel.",
           "categoria": "Auditoría y Reportes"
