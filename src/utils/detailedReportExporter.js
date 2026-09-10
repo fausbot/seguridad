@@ -54,11 +54,22 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
                 if (pendingEntry) visitasEmparejadas.push({ email, fecha: pendingEntry.fecha, horaLlegada: pendingEntry.hora, fechaSalida: null, horaSalida: null, usuario: email });
                 pendingEntry = rec;
             } else if (rec.tipo === 'Salida Cliente') {
-                if (pendingEntry) { 
-                    visitasEmparejadas.push({ email, fecha: pendingEntry.fecha, horaLlegada: pendingEntry.hora, fechaSalida: rec.fecha, horaSalida: rec.hora, usuario: email }); 
+                if (pendingEntry) {
+                    const dEntry = parseStringDate(pendingEntry.fecha, pendingEntry.hora) || (pendingEntry.timestamp?.toDate ? pendingEntry.timestamp.toDate() : null);
+                    const dExit  = parseStringDate(rec.fecha, rec.hora) || (rec.timestamp?.toDate ? rec.timestamp.toDate() : null);
+                    const diffHours = (dEntry && dExit) ? (dExit - dEntry) / (1000 * 60 * 60) : 0;
+
+                    // Si la salida excede 16h o es negativa respecto a la llegada, desacoplar
+                    if (diffHours < 0 || diffHours > 16) {
+                        visitasEmparejadas.push({ email, fecha: pendingEntry.fecha, horaLlegada: pendingEntry.hora, fechaSalida: null, horaSalida: null, usuario: email });
+                        visitasEmparejadas.push({ email, fecha: rec.fecha, horaLlegada: null, fechaSalida: rec.fecha, horaSalida: rec.hora, usuario: email });
+                    } else {
+                        visitasEmparejadas.push({ email, fecha: pendingEntry.fecha, horaLlegada: pendingEntry.hora, fechaSalida: rec.fecha, horaSalida: rec.hora, usuario: email });
+                    }
                     pendingEntry = null; 
+                } else {
+                    visitasEmparejadas.push({ email, fecha: rec.fecha, horaLlegada: null, fechaSalida: rec.fecha, horaSalida: rec.hora, usuario: email });
                 }
-                else visitasEmparejadas.push({ email, fecha: rec.fecha, horaLlegada: null, fechaSalida: rec.fecha, horaSalida: rec.hora, usuario: email });
             }
         });
         if (pendingEntry) visitasEmparejadas.push({ email, fecha: pendingEntry.fecha, horaLlegada: pendingEntry.hora, fechaSalida: null, horaSalida: null, usuario: email });
@@ -147,6 +158,8 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
         const seg = day.segmentos[0];
         if (seg?.originalShift?.entry?.comentarioAdmin) group.comments.push(seg.originalShift.entry.comentarioAdmin);
         if (seg?.originalShift?.exit?.comentarioAdmin) group.comments.push(seg.originalShift.exit.comentarioAdmin);
+        if (seg?.auditComments && seg.auditComments.length > 0) group.comments.push(...seg.auditComments);
+        else if (day.auditComments && day.auditComments.length > 0) group.comments.push(...day.auditComments);
         group.segmentosDato.push({
             start: seg.segmentStart,
             end: seg.segmentEnd,

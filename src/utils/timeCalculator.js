@@ -302,6 +302,7 @@ export const processDetailedDailyReport = (shifts, visitas, config) => {
                 nombre: s.nombre || '',
                 segmentStart: seg.start,
                 segmentEnd:   seg.end,
+                isLongestSegment: idx === longestIdx,
                 applyLunchInThisSegment: idx === longestIdx && (s.exit?.applyLunch || s.entry?.applyLunch || false),
                 originalShift: s
             });
@@ -363,25 +364,81 @@ export const processDetailedDailyReport = (shifts, visitas, config) => {
             return toMins(a.horaLlegada) - toMins(b.horaLlegada);
         });
 
+        // ── Auto-Auditoría y Acotamiento de Visitas al Turno ──────────────────────
+        const auditComments = [];
+        const fmtTimeHHMM = (d) => `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+
+        const validVisits = [];
+        segVisitas.forEach(v => {
+            const entryDt = parseStringDate(v.fecha, v.horaLlegada);
+            let exitDt = parseStringDate(v.fechaSalida || v.fecha, v.horaSalida);
+
+            if (!entryDt) return;
+
+            // 1. Acotar inicio al turno: si empezó antes de segStart, inicia en segStart
+            const effectiveEntry = entryDt < segStart ? new Date(segStart.getTime()) : entryDt;
+
+            // 2. Si no hay salida o la salida es posterior al fin del turno (o cruzó de día por error):
+            // Auto-cerrar exactamente 1 minuto antes de segEnd (o en segEnd si la visita fue de menos de 1 min)
+            if (!exitDt || exitDt > segEnd || exitDt <= entryDt) {
+                const oneMinBefore = new Date(segEnd.getTime() - 60000);
+                exitDt = oneMinBefore > effectiveEntry ? oneMinBefore : new Date(segEnd.getTime());
+                v.horaSalida = fmtTimeHHMM(exitDt);
+                v.fechaSalida = v.fecha;
+                v.autoClosed = true;
+
+                const auditMsg = `Salida de visita auto-cerrada por fin de turno (${fmtTimeHHMM(exitDt)})`;
+                if (!auditComments.includes(auditMsg)) {
+                    auditComments.push(auditMsg);
+                }
+            }
+
+            // 3. Acotar fin de la visita al fin del turno
+            const effectiveExit = exitDt > segEnd ? new Date(segEnd.getTime()) : exitDt;
+
+            if (effectiveExit > effectiveEntry) {
+                validVisits.push({
+                    entry: effectiveEntry,
+                    exit: effectiveExit,
+                    original: v
+                });
+            }
+        });
+
+        // Ordenar visitas validadas por hora de entrada
+        validVisits.sort((a, b) => a.entry - b.entry);
+
+        // Guardar comentarios de auditoría en el segmento para los reportes
+        if (auditComments.length > 0) {
+            if (!seg.auditComments) seg.auditComments = [];
+            seg.auditComments.push(...auditComments);
+        }
+
         // ── Intervalos tipificados (servicio / traslado) ──────────────────────────
         const timeIntervals = [];
-        const validVisits = segVisitas
-            .map(v => ({
-                entry: parseStringDate(v.fecha, v.horaLlegada),
-                exit:  parseStringDate(v.fechaSalida || v.fecha, v.horaSalida)
-            }))
-            .filter(v => v.entry && v.exit && v.exit > v.entry);
 
         if (validVisits.length === 0) {
             timeIntervals.push({ start: segStart, end: segEnd, type: 'servicio' });
         } else {
             let cursor = new Date(segStart);
             validVisits.forEach(v => {
-                if (v.entry > cursor) timeIntervals.push({ start: new Date(cursor), end: v.entry, type: 'traslado' });
-                timeIntervals.push({ start: v.entry, end: v.exit, type: 'servicio' });
-                cursor = new Date(v.exit);
+                // Si hay espacio antes de la visita (o entre visitas), computa como traslado
+                if (v.entry > cursor) {
+                    timeIntervals.push({ start: new Date(cursor), end: new Date(v.entry), type: 'traslado' });
+                    cursor = new Date(v.entry);
+                }
+                // Intervalo de visita a cliente (servicio) acotado estrictamente a [cursor, segEnd]
+                const vStart = new Date(Math.max(v.entry.getTime(), cursor.getTime()));
+                const vEnd   = new Date(Math.min(v.exit.getTime(), segEnd.getTime()));
+                if (vEnd > vStart) {
+                    timeIntervals.push({ start: vStart, end: vEnd, type: 'servicio' });
+                    cursor = new Date(vEnd);
+                }
             });
-            if (new Date(segEnd) > cursor) timeIntervals.push({ start: cursor, end: new Date(segEnd), type: 'traslado' });
+            // Si el turno no ha terminado tras la última visita, el resto es traslado hasta la salida del turno
+            if (segEnd > cursor) {
+                timeIntervals.push({ start: new Date(cursor), end: new Date(segEnd), type: 'traslado' });
+            }
         }
 
         // ── Motor de cálculo ──────────────────────────────────────────────────────
@@ -409,24 +466,26 @@ export const processDetailedDailyReport = (shifts, visitas, config) => {
             const totalRaw  = servicioMinsRaw + trasladoMinsRaw;
             const lunchMins = parseInt(config.calc_lunchMins, 10) || 60;
             let shouldDeduct = false;
+            const isTargetSegment = seg.isLongestSegment ?? true;
+
             if (config.calc_lunchMode === 'individual') {
                 shouldDeduct = seg.applyLunchInThisSegment;
             } else if (config.calc_lunchMode === 'empresa') {
                 // Modo empresa: solo el admin puede marcar desde En Vivo. Sin marca → no descuenta.
-                shouldDeduct = seg.originalShift?.exit?.applyLunch === true;
+                shouldDeduct = isTargetSegment && (seg.originalShift?.exit?.applyLunch === true || seg.originalShift?.entry?.applyLunch === true);
             } else {
                 const dayNum2  = segDate.getDay() === 0 ? '7' : String(segDate.getDay());
                 const dayConf2 = config.calc_dailyWorkdayConfig?.[dayNum2] || { hours: 8, mins: 0 };
                 const thresholdMins2 = (dayConf2.hours * 60) + (dayConf2.mins || 0);
                 if (seg.originalShift?.exit?.applyLunch === true || seg.originalShift?.entry?.applyLunch === true) {
-                    shouldDeduct = true;
+                    shouldDeduct = isTargetSegment;
                 } else if (seg.originalShift?.exit?.applyLunch === false || seg.originalShift?.entry?.applyLunch === false) {
                     shouldDeduct = false;
                 } else {
                     // Solo aplicar si el día tiene jornada laboral configurada (> 0 horas).
                     // Gabela configurable por empresa (VITE_LUNCH_TOLERANCE_MINS en .env).
                     const LUNCH_TOLERANCE_MINS = parseInt(import.meta.env.VITE_LUNCH_TOLERANCE_MINS, 10) || 0;
-                    shouldDeduct = thresholdMins2 > 0 &&
+                    shouldDeduct = isTargetSegment && thresholdMins2 > 0 &&
                         totalRaw >= (thresholdMins2 + lunchMins - LUNCH_TOLERANCE_MINS);
                 }
             }
@@ -458,6 +517,7 @@ export const processDetailedDailyReport = (shifts, visitas, config) => {
             // Array de un elemento por compatibilidad con detailedReportExporter
             segmentos: [seg],
             visitas:   segVisitas,
+            auditComments,
             totalServicioHHMM: formatMinutesToHHMM(servicioMinsRaw),
             totalTrasladoHHMM: formatMinutesToHHMM(trasladoMinsRaw),
             buckets: {

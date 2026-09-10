@@ -2,9 +2,9 @@ import React, { useState, useRef, useCallback, useEffect } from 'react';
 import Webcam from 'react-webcam';
 import { useAuth } from '../contexts/AuthContext';
 import { addWatermarkToImage, fetchServerTime, fetchServerDate, fetchLocationName } from '../utils/watermark';
-import { getColombiaDateTime } from '../utils/timezone';
+import { getColombiaDateTime, getMillisFromDateTime, getTimeZoneFromCoords } from '../utils/timezone';
 import { db } from '../firebaseConfig';
-import { collection, addDoc, query, where, getDocs, serverTimestamp, doc, getDoc, Timestamp, setDoc } from 'firebase/firestore';
+import { collection, addDoc, query, where, orderBy, limit, getDocs, serverTimestamp, doc, getDoc, Timestamp, setDoc } from 'firebase/firestore';
 import { Camera, MapPin, CheckCircle, LogOut, LogIn, UserCheck, ShieldAlert, TriangleAlert, WifiOff } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import * as faceapi from '@vladmandic/face-api';
@@ -16,6 +16,7 @@ import PreviewView from '../components/dashboard/PreviewView';
 import SuccessView from '../components/dashboard/SuccessView';
 import { saveOfflineRecord, getPendingRecords, updateOfflineRecordGPS } from '../services/offlineStorage';
 import { acquireSelfieCamera, acquireRearCamera, releaseCamera, getCameraErrorInfo } from '../utils/cameraManager';
+import UpdateBadge from '../components/common/UpdateBadge';
 
 export default function Dashboard() {
     const { currentUser, logout, isOfflineUser } = useAuth();
@@ -61,24 +62,66 @@ export default function Dashboard() {
     const [showInstallBtn, setShowInstallBtn] = useState(false);
     const [isIOS, setIsIOS] = useState(false);
     const [isStandalone, setIsStandalone] = useState(false);
-    const [storageSettings, setStorageSettings] = useState({
-        storage_saveAsistencia: true,
-        storage_saveIncidentes: true,
-        security_liveness: true,
-        security_faceRecognition: true,
-        ruta_active: false,
-        calc_lunch: false,
-        calc_lunchMode: 'general',
-        calc_lunchMins: 60
+    const [storageSettings, setStorageSettings] = useState(() => {
+        try {
+            const cached = localStorage.getItem('company_storageSettings');
+            if (cached) {
+                const parsed = JSON.parse(cached);
+                return {
+                    storage_saveAsistencia: parsed.storage_saveAsistencia !== false,
+                    storage_saveIncidentes: parsed.storage_saveIncidentes !== false,
+                    security_liveness: parsed.security_liveness === true, // 🔒 Solo true si está explícitamente activo
+                    security_faceRecognition: parsed.security_faceRecognition !== false, // 🔒 Por defecto verificación de rostro activo
+                    ruta_active: parsed.ruta_active === true,
+                    calc_lunch: parsed.calc_lunch === true,
+                    calc_lunchMode: parsed.calc_lunchMode || 'general',
+                    calc_lunchMins: parsed.calc_lunchMins || 60
+                };
+            }
+        } catch (e) {
+            console.warn("[Dashboard] Error leyendo company_storageSettings de cache:", e);
+        }
+        return {
+            storage_saveAsistencia: true,
+            storage_saveIncidentes: true,
+            security_liveness: false, // 🔒 Por defecto desactivado (verificación directa de rostro)
+            security_faceRecognition: true, // 🔒 Por defecto activo
+            ruta_active: false,
+            calc_lunch: false,
+            calc_lunchMode: 'general',
+            calc_lunchMins: 60
+        };
     });
     const [applyLunch, setApplyLunch] = useState(false);
     const [isLicenseValid, setIsLicenseValid] = useState(true);
-    const [buttonLabels, setButtonLabels] = useState({
-        entry: "Registrar Entrada",
-        exit: "Registrar Salida",
-        incident: "Reportar Novedad"
+    const [buttonLabels, setButtonLabels] = useState(() => {
+        try {
+            const cached = localStorage.getItem('company_storageSettings');
+            if (cached) {
+                const parsed = JSON.parse(cached);
+                return {
+                    entry: parsed.ui_labelEntry || "Registrar Entrada",
+                    exit: parsed.ui_labelExit || "Registrar Salida",
+                    incident: parsed.ui_labelIncident || "Reportar Novedad"
+                };
+            }
+        } catch (e) {}
+        return {
+            entry: "Registrar Entrada",
+            exit: "Registrar Salida",
+            incident: "Reportar Novedad"
+        };
     });
-    const [faceThreshold, setFaceThreshold] = useState(0.63);
+    const [faceThreshold, setFaceThreshold] = useState(() => {
+        try {
+            const cached = localStorage.getItem('company_storageSettings');
+            if (cached) {
+                const parsed = JSON.parse(cached);
+                if (parsed.security_faceThreshold !== undefined) return parsed.security_faceThreshold;
+            }
+        } catch (e) {}
+        return 0.63;
+    });
     const vipList = import.meta.env.VITE_VIP_EMAILS || "";
     const isVIP = currentUser && vipList.split(',').map(e => e.trim().toLowerCase()).includes(currentUser.email.toLowerCase());
 
@@ -132,7 +175,26 @@ export default function Dashboard() {
             for (let name of names) {
                 await caches.delete(name);
             }
+            // 🔒 PRESERVAR CLAVES CRÍTICAS DE ASISTENCIA Y SESIÓN LOCAL
+            const preserveKeys = {};
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k && (
+                    k.startsWith('lastAttendance') || 
+                    k.startsWith('lastRuta') || 
+                    k.startsWith('offline_') || 
+                    k.startsWith('face_') || 
+                    k.startsWith('employee_') ||
+                    k.startsWith('company_storageSettings')
+                )) {
+                    preserveKeys[k] = localStorage.getItem(k);
+                }
+            }
             localStorage.clear();
+            // Restaurar estado de asistencia protegido
+            Object.entries(preserveKeys).forEach(([k, v]) => {
+                if (v !== null && v !== undefined) localStorage.setItem(k, v);
+            });
             window.location.reload(true);
         }
     };
@@ -141,29 +203,51 @@ export default function Dashboard() {
     // Verificación de acceso y Migración perezosa
     // Cargar modelos, descriptor del empleado y configuraciones generales
     useEffect(() => {
+        // Helper de timeout seguro para evitar bloqueos por red móvil inestable o Firestore demorado
+        const fetchWithTimeout = (promise, ms = 3000) => {
+            return Promise.race([
+                promise,
+                new Promise((_, reject) => setTimeout(() => reject(new Error('Firebase Timeout')), ms))
+            ]);
+        };
+
         const loadModelsAndData = async () => {
             try {
                 // 1. Cargar Configuración de Storage
-                const snapSettings = await getDoc(doc(db, 'settings', 'employeeFields'));
+                const snapSettings = await fetchWithTimeout(getDoc(doc(db, 'settings', 'employeeFields')), 3000);
                 if (snapSettings.exists()) {
                     const d = snapSettings.data();
-                    setStorageSettings({
+                    const newSettings = {
                         storage_saveAsistencia: d.storage_saveAsistencia !== false,
                         storage_saveIncidentes: d.storage_saveIncidentes !== false,
-                        security_liveness: d.security_liveness !== false,
+                        security_liveness: d.security_liveness === true, // 🔒 Solo true si está explícitamente activo
                         security_faceRecognition: d.security_faceRecognition !== false,
                         ruta_active: d.ruta_active === true,
                         calc_lunch: d.calc_lunch === true,
                         calc_lunchMode: d.calc_lunchMode || 'general',
                         calc_lunchMins: d.calc_lunchMins || 60
-                    });
-                    setButtonLabels({
+                    };
+                    setStorageSettings(newSettings);
+                    const newLabels = {
                         entry: d.ui_labelEntry || "Registrar Entrada",
                         exit: d.ui_labelExit || "Registrar Salida",
                         incident: d.ui_labelIncident || "Reportar Novedad"
-                    });
+                    };
+                    setButtonLabels(newLabels);
                     if (d.security_faceThreshold !== undefined) {
                         setFaceThreshold(d.security_faceThreshold);
+                    }
+
+                    // Guardar en cache local para resiliencia offline instantánea
+                    try {
+                        localStorage.setItem('company_storageSettings', JSON.stringify({
+                            ...d,
+                            ...newSettings,
+                            ...newLabels,
+                            security_faceThreshold: d.security_faceThreshold !== undefined ? d.security_faceThreshold : 0.63
+                        }));
+                    } catch (cacheErr) {
+                        console.warn("[Dashboard] Error actualizando cache de company_storageSettings:", cacheErr);
                     }
                 }
 
@@ -179,6 +263,26 @@ export default function Dashboard() {
                 await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
                 await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
                 await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+
+                // ⚡ GPU / WebGL Warm-up: Pre-compilar shaders en iOS Safari para eliminar congelamientos la 1ª vez
+                try {
+                    const dummyCanvas = document.createElement('canvas');
+                    dummyCanvas.width = 112;
+                    dummyCanvas.height = 112;
+                    const ctx = dummyCanvas.getContext('2d');
+                    if (ctx) {
+                        ctx.fillStyle = '#808080';
+                        ctx.fillRect(0, 0, 112, 112);
+                        await faceapi.detectSingleFace(
+                            dummyCanvas,
+                            new faceapi.TinyFaceDetectorOptions({ inputSize: 128, scoreThreshold: 0.5 })
+                        );
+                        console.log("⚡ [face-api] WebGL Shaders precompilados exitosamente.");
+                    }
+                } catch (gpuErr) {
+                    console.warn("⚡ [face-api] Warmup de GPU omitido:", gpuErr);
+                }
+
                 setModelsLoaded(true);
 
                 // 3. Cargar datos del empleado actual
@@ -197,7 +301,7 @@ export default function Dashboard() {
 
                     // Intentar actualizar desde Firestore si hay red
                     const q = query(collection(db, "employees"), where("email", "==", currentUser.email));
-                    const snap = await getDocs(q);
+                    const snap = await fetchWithTimeout(getDocs(q), 3000);
                     if (!snap.empty) {
                         const data = snap.docs[0].data();
                         if (data.faceDescriptor) {
@@ -221,21 +325,47 @@ export default function Dashboard() {
         };
         loadModelsAndData();
 
+        // 📍 GPS Warm-Up en segundo plano para eliminar la demora en la primera marca (especialmente en iOS Safari)
+        if (navigator.geolocation) {
+            try {
+                const watchId = navigator.geolocation.watchPosition(
+                    (pos) => {
+                        if (pos && pos.coords) {
+                            latestGpsRef.current = {
+                                latitude: pos.coords.latitude,
+                                longitude: pos.coords.longitude,
+                                timestamp: Date.now()
+                            };
+                            setGpsReady(true);
+                            console.log("📍 [GPS Warm-Up Dashboard] Coordenadas precargadas:", pos.coords.latitude, pos.coords.longitude);
+                        }
+                    },
+                    (err) => console.warn("📍 [GPS Warm-Up Dashboard] Esperando fijación...", err.message),
+                    { enableHighAccuracy: false, maximumAge: 60000, timeout: 10000 }
+                );
+                watchPositionIdRef.current = watchId;
+            } catch (e) {
+                console.warn("📍 [GPS Warm-Up Dashboard] Error iniciando rastreador:", e);
+            }
+        }
+
         const checkAccess = async () => {
-            if (!currentUser) return;
+            if (!currentUser || isOfflineUser) return;
 
             try {
-                const q = query(collection(db, "employees"), where("email", "==", currentUser.email));
-                const querySnapshot = await getDocs(q);
+                const userEmail = (currentUser.email || '').trim().toLowerCase();
+                const q = query(collection(db, "employees"), where("email", "==", userEmail));
+                const querySnapshot = await fetchWithTimeout(getDocs(q), 3000);
 
-                if (querySnapshot.empty) {
+                // Solo si la respuesta de Firestore es definitiva y el dispositivo está 100% online
+                if (querySnapshot.empty && navigator.onLine) {
                     console.warn("Acceso denegado: Usuario no encontrado en lista activa.");
                     logout();
                     navigate('/login');
                 }
             } catch (err) {
-                // OFFLINE SAFETY: Si no hay internet, permitimos seguir
-                console.warn("Error verificando acceso (probablemente offline):", err);
+                // OFFLINE SAFETY: Si no hay internet o falla la red, permitimos seguir sin cerrar sesión
+                console.warn("Error verificando acceso (modo resiliente):", err);
             }
         };
 
@@ -256,44 +386,21 @@ export default function Dashboard() {
                 return;
             }
 
-            // ── Helpers de tiempo ─────────────────────────────────────────
-            const getMillisFromDateTime = (fecha, hora) => {
-                if (!fecha || !hora) return 0;
-                try {
-                    const separator = fecha.includes('/') ? '/' : '-';
-                    const parts = fecha.split(separator);
-                    if (parts.length !== 3) return 0;
+            const rawEmail = currentUser.email || '';
+            const userEmail = rawEmail.trim().toLowerCase();
 
-                    let d, m, y;
-                    if (parts[0].length === 4) {
-                        // Formato YYYY-MM-DD
-                        [y, m, d] = parts;
-                    } else {
-                        // Formato DD/MM/YYYY o DD-MM-YYYY
-                        [d, m, y] = parts;
+            const getRecordMillis = (r) => {
+                if (!r) return 0;
+                if (r.timestamp) {
+                    if (typeof r.timestamp.toMillis === 'function') return r.timestamp.toMillis();
+                    if (r.timestamp instanceof Date) return r.timestamp.getTime();
+                    if (typeof r.timestamp === 'number') return r.timestamp;
+                    if (typeof r.timestamp === 'string') {
+                        const parsed = new Date(r.timestamp).getTime();
+                        if (!isNaN(parsed)) return parsed;
                     }
-
-                    const cleanHora = hora.replace(/[^0-9:]/g, '');
-                    const timeParts = cleanHora.split(':');
-                    if (timeParts.length < 2) return 0;
-
-                    const h = timeParts[0];
-                    const min = timeParts[1];
-                    const s = timeParts[2] || '00';
-
-                    const dateObj = new Date(parseInt(y), parseInt(m) - 1, parseInt(d), parseInt(h), parseInt(min), parseInt(s));
-                    const millis = dateObj.getTime();
-                    return isNaN(millis) ? 0 : millis;
-                } catch { return 0; }
-            };
-
-            const getMillisFromTs = (ts) => {
-                if (!ts) return 0;
-                if (typeof ts.toMillis === 'function') return ts.toMillis(); // Firestore Timestamp
-                if (ts instanceof Date) return ts.getTime();
-                if (typeof ts === 'number') return ts;
-                if (typeof ts === 'string') return new Date(ts).getTime();
-                return 0;
+                }
+                return getMillisFromDateTime(r.fecha, r.hora);
             };
 
             /**
@@ -311,10 +418,12 @@ export default function Dashboard() {
                 if (normalizedType === 'salida') {
                     setAllowedActions({ entry: true, exit: false });
                     if (saveToLS) {
-                        localStorage.setItem(`lastAttendanceType_${currentUser.email}`, 'Salida');
-                        // Guardar el timestamp REAL del registro (no Date.now())
-                        localStorage.setItem(`lastAttendanceTime_${currentUser.email}`, recordMs > 0 ? recordMs.toString() : now.toString());
-                        localStorage.removeItem(`lastRutaType_${currentUser.email}`);
+                        localStorage.setItem(`lastAttendanceType_${userEmail}`, 'Salida');
+                        if (rawEmail && rawEmail !== userEmail) localStorage.setItem(`lastAttendanceType_${rawEmail}`, 'Salida');
+                        localStorage.setItem(`lastAttendanceTime_${userEmail}`, recordMs > 0 ? recordMs.toString() : now.toString());
+                        if (rawEmail && rawEmail !== userEmail) localStorage.setItem(`lastAttendanceTime_${rawEmail}`, recordMs > 0 ? recordMs.toString() : now.toString());
+                        localStorage.removeItem(`lastRutaType_${userEmail}`);
+                        if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaType_${rawEmail}`);
                     }
                     return;
                 }
@@ -332,96 +441,140 @@ export default function Dashboard() {
                         console.warn(`⏰ Más de ${RESET_HOURS}h desde la última ${tipo}. Reiniciando a Entrada.`);
                         setAllowedActions({ entry: true, exit: false });
                         if (saveToLS) {
-                            // Guardamos 'Salida' como estado simulado para que la próxima
-                            // carga sin internet muestre Entrada (el opuesto de Salida)
-                            localStorage.setItem(`lastAttendanceType_${currentUser.email}`, 'Salida');
-                            localStorage.setItem(`lastAttendanceTime_${currentUser.email}`, now.toString());
-                            localStorage.removeItem(`lastRutaType_${currentUser.email}`);
+                            localStorage.setItem(`lastAttendanceType_${userEmail}`, 'Salida');
+                            if (rawEmail && rawEmail !== userEmail) localStorage.setItem(`lastAttendanceType_${rawEmail}`, 'Salida');
+                            localStorage.setItem(`lastAttendanceTime_${userEmail}`, now.toString());
+                            if (rawEmail && rawEmail !== userEmail) localStorage.setItem(`lastAttendanceTime_${rawEmail}`, now.toString());
+                            localStorage.removeItem(`lastRutaType_${userEmail}`);
+                            if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaType_${rawEmail}`);
                         }
                     } else {
                         setAllowedActions({ entry: false, exit: true });
                         if (saveToLS) {
-                            localStorage.setItem(`lastAttendanceType_${currentUser.email}`, 'Entrada');
-                            // CLAVE: guardar el timestamp REAL del registro, no Date.now()
-                            localStorage.setItem(`lastAttendanceTime_${currentUser.email}`, recordMs > 0 ? recordMs.toString() : now.toString());
+                            localStorage.setItem(`lastAttendanceType_${userEmail}`, 'Entrada');
+                            if (rawEmail && rawEmail !== userEmail) localStorage.setItem(`lastAttendanceType_${rawEmail}`, 'Entrada');
+                            localStorage.setItem(`lastAttendanceTime_${userEmail}`, recordMs > 0 ? recordMs.toString() : now.toString());
+                            if (rawEmail && rawEmail !== userEmail) localStorage.setItem(`lastAttendanceTime_${rawEmail}`, recordMs > 0 ? recordMs.toString() : now.toString());
                         }
                     }
                     return;
                 }
 
                 // ── CASO NOVEDAD u otro tipo ─────────────────────
-                // La Novedad NO cambia el estado de entrada/salida.
-                // Intentamos usar el estado previo de localStorage si existe.
-                const lastTypeLS = localStorage.getItem(`lastAttendanceType_${currentUser.email}`);
-                const lastTimeLS = parseInt(localStorage.getItem(`lastAttendanceTime_${currentUser.email}`) || '0', 10);
+                const lastTypeLS = localStorage.getItem(`lastAttendanceType_${userEmail}`) || localStorage.getItem(`lastAttendanceType_${rawEmail}`);
+                const lastTimeLS = parseInt(localStorage.getItem(`lastAttendanceTime_${userEmail}`) || localStorage.getItem(`lastAttendanceTime_${rawEmail}`) || '0', 10);
                 if (lastTypeLS) {
-                    // Reaplica el estado previo sin sobreescribir localStorage
                     applyLastState(lastTypeLS, lastTimeLS, false);
                 } else {
-                    // Primer uso / sin historial: forzar a mostrar Entrada
                     setAllowedActions({ entry: true, exit: false });
                 }
             };
 
             // ── PASO 1: Cargar localStorage de inmediato ───────────────────
-            // Respuesta instantánea al usuario mientras Firestore responde
-            const lastTypeLS = localStorage.getItem(`lastAttendanceType_${currentUser.email}`);
-            const lastTimeLS = parseInt(localStorage.getItem(`lastAttendanceTime_${currentUser.email}`) || '0', 10);
+            const lastTypeLS = localStorage.getItem(`lastAttendanceType_${userEmail}`) || localStorage.getItem(`lastAttendanceType_${rawEmail}`);
+            const lastTimeLS = parseInt(localStorage.getItem(`lastAttendanceTime_${userEmail}`) || localStorage.getItem(`lastAttendanceTime_${rawEmail}`) || '0', 10);
 
             if (lastTypeLS) {
                 applyLastState(lastTypeLS, lastTimeLS, false);
-                setIsOfflineFallback(true); // Mostrar indicador offline hasta que Firestore confirme
+                setIsOfflineFallback(true);
             } else {
                 setAllowedActions({ entry: true, exit: false });
             }
 
-            // ── PASO 2: Consultar Firestore (fuente de verdad) ───────────
-            try {
-                const q = query(
-                    collection(db, "attendance"),
-                    where("usuario", "==", currentUser.email)
-                );
-                const snap = await getDocs(q);
+            // Salvaguarda global: en un máximo de 3.5 segundos, forzar la liberación de loadingState sí o sí
+            const safetyTimer = setTimeout(() => {
+                setLoadingState(false);
+            }, 3500);
 
-                if (!snap.empty) {
-                    // Ordenar en memoria: el más reciente primero
-                    const records = snap.docs.map(d => d.data());
-                    records.sort((a, b) => {
-                        const tA = getMillisFromTs(a.timestamp) || getMillisFromDateTime(a.fecha, a.hora) || 0;
-                        const tB = getMillisFromTs(b.timestamp) || getMillisFromDateTime(b.fecha, b.hora) || 0;
+            // ── PASO 2: Consultar Cola Offline (IndexedDB) y Firestore ───────────
+            try {
+                let candidateRecords = [];
+
+                // 2.1 Registros pendientes en IndexedDB local
+                try {
+                    const pendingOffline = await getPendingRecords();
+                    if (Array.isArray(pendingOffline)) {
+                        const userOffline = pendingOffline.filter(r => {
+                            const rUser = (r.metadata?.usuario || '').trim().toLowerCase();
+                            return rUser === userEmail && r.mode !== 'incident';
+                        }).map(r => ({
+                            tipo: r.metadata?.tipo || (r.mode === 'entry' ? 'Entrada' : 'Salida'),
+                            fecha: r.metadata?.fecha,
+                            hora: r.metadata?.hora,
+                            timestamp: r.capturedAt || r.metadata?.timestamp
+                        }));
+                        candidateRecords.push(...userOffline);
+                    }
+                } catch (offErr) {
+                    console.warn("⚠️ No se pudo leer cola offline IndexedDB:", offErr);
+                }
+
+                // 2.2 Consultar Firestore con timeout seguro
+                const qLower = query(
+                    collection(db, "attendance"),
+                    where("usuario", "==", userEmail)
+                );
+                const snapLower = await fetchWithTimeout(getDocs(qLower), 2800);
+                if (!snapLower.empty) {
+                    candidateRecords.push(...snapLower.docs.map(d => d.data()));
+                }
+
+                // Si el email original tenía mayúsculas y difiere de userEmail
+                if (rawEmail && rawEmail !== userEmail) {
+                    const qRaw = query(
+                        collection(db, "attendance"),
+                        where("usuario", "==", rawEmail)
+                    );
+                    const snapRaw = await fetchWithTimeout(getDocs(qRaw), 2800);
+                    if (!snapRaw.empty) {
+                        candidateRecords.push(...snapRaw.docs.map(d => d.data()));
+                    }
+                }
+
+                // 2.3 Filtrar solo registros de asistencia general ('Entrada' y 'Salida')
+                const attendanceOnly = candidateRecords.filter(r => {
+                    const t = (r.tipo || '').trim().toLowerCase();
+                    return t === 'entrada' || t === 'salida' || t === 'en cliente' || t === 'en tránsito' || t === 'llegada cliente' || t === 'salida cliente';
+                });
+
+                if (attendanceOnly.length > 0) {
+                    // Ordenar con el algoritmo robusto: el más reciente primero
+                    attendanceOnly.sort((a, b) => {
+                        const tA = getRecordMillis(a);
+                        const tB = getRecordMillis(b);
                         return tB - tA;
                     });
 
-                    const lastDoc = records[0];
+                    const lastDoc = attendanceOnly[0];
                     const lastTipo = lastDoc.tipo;
-                    const recordMs = getMillisFromTs(lastDoc.timestamp) || getMillisFromDateTime(lastDoc.fecha, lastDoc.hora) || 0;
+                    const recordMs = getRecordMillis(lastDoc);
 
-                    console.log(`📡 Firestore: último tipo='${lastTipo}' ts=${recordMs} (${new Date(recordMs).toLocaleString()})`);
+                    console.log(`📡 Estado verificado: último tipo='${lastTipo}' ts=${recordMs} (${new Date(recordMs).toLocaleString()})`);
 
-                    // Firestore siempre gana sobre localStorage — actualiza estado y cache
                     applyLastState(lastTipo, recordMs, true);
-                    setIsOfflineFallback(false); // Datos confirmados por servidor
+                    setIsOfflineFallback(false);
                 } else {
-                    // Sin registros en Firestore: puede ser primer uso o colección vacía
-                    // Dejar el estado del localStorage si hay, o Entrada si no hay nada
                     if (!lastTypeLS) {
                         setAllowedActions({ entry: true, exit: false });
                     }
                     setIsOfflineFallback(false);
                 }
             } catch (err) {
-                console.warn("⚠️ Sin conexión a Firestore. Usando cache local:", err.message);
-                // El estado ya fue cargado desde localStorage en el Paso 1
-                // isOfflineFallback permanece true para mostrar el indicador
+                console.warn("⚠️ Sin conexión a Firestore o tiempo agotado. Usando estado local/resiliente:", err.message);
+            } finally {
+                clearTimeout(safetyTimer);
+                setLoadingState(false);
             }
-
-            setLoadingState(false);
         };
         checkLastStatus();
 
         return () => {
             window.removeEventListener('online', handleOnline);
             window.removeEventListener('offline', handleOffline);
+            if (watchPositionIdRef.current !== null && navigator.geolocation) {
+                try { navigator.geolocation.clearWatch(watchPositionIdRef.current); } catch (e) {}
+                watchPositionIdRef.current = null;
+            }
             if (streamRef.current) {
                 streamRef.current.getTracks().forEach(track => {
                     track.stop();
@@ -593,7 +746,7 @@ export default function Dashboard() {
                             if (storageSettings.security_liveness !== false) {
                                 startLivenessCheck();
                             } else {
-                                setStatusMessage('Posicione su rostro y presione Tomar Foto Ahora');
+                                setStatusMessage('Posicione su rostro y presione Verificar Identidad Ahora');
                             }
                         }
                     }, 100);
@@ -982,51 +1135,47 @@ export default function Dashboard() {
             let isSuspiciousGPS = false;
             let gpsAnomalies = [];
             
-            // --- INICIO VERIFICACIÓN EXTERNA DE HORA ---
             // ═══════════════════════════════════════════════════════════════
-            // LÓGICA:
-            //   1. FUENTE PRINCIPAL: captureInstant (hora del teléfono al momento exacto del botón)
-            //   2. ÁRBITRO: GPS timestamp (atómico, independiente del SO)
-            //      - Si teléfono y GPS concuerdan (diff ≤ 10 min): GANA el teléfono (exacto)
-            //      - Si difieren significativamente (diff > 10 min): GANA el GPS (reloj manipulado)
-            //        El GPS puede tener hasta ~5 min de error por fix antiguo — aceptable.
-            //   3. NTP (worldtimeapi): SOLO marca la anomalía ERR-08, ya NO sobreescribe la hora.
-            //      Los APIs de tiempo tienen latencia de red y caché que causan desfases de minutos.
+            // CONTROL DE HORA CENTRALIZADO (PROTECCIÓN Y SELECCIÓN DE HORA)
             // ═══════════════════════════════════════════════════════════════
-            let finalServerTimeObj = captureInstant; // Fuente primaria: teléfono
-            let finalServerTime = captureInstant.toLocaleString('es-CO', { timeZone: 'America/Bogota' });
+            // 1. FUENTE PRINCIPAL: captureInstant (hora exacta del clic en la cámara).
+            // 2. PROTECCIÓN TIMEZONE & FIX DE CACHÉ GPS:
+            //    Nunca sobreescribir finalServerTimeObj con position.timestamp de la geolocalización,
+            //    ya que Android/navegadores pueden entregar timestamps de fijación GPS antiguos en caché
+            //    (ej: lecturas de 10:52 AM reusadas a las 10:52 PM por falta de satélites), causando
+            //    que 22:52 cambie erróneamente a 10:52 AM en la marca de agua y base de datos.
+            // 3. AUDITORÍA NTP: Se compara contra el servidor de tiempo (serverDate) para marcar
+            //    ERR-08 si el reloj del dispositivo difiere > 10 min de la red, sin corromper la hora.
+            // ═══════════════════════════════════════════════════════════════
+            const targetTz = getTimeZoneFromCoords(latitude, longitude);
+            let finalServerTimeObj = captureInstant; // Fuente primaria: instante de captura
+            let finalServerTime = captureInstant.toLocaleString('es-CO', { timeZone: targetTz });
             let isTimeAltered = false;
 
-            // ÁRBITRO GPS: Solo interviene si la lectura es fresca (no del warm-up cache)
-            if (!position.fromCache && position.timestamp && position.timestamp > 1600000000000 && (latitude !== 0 || longitude !== 0)) {
-                const gpsDate = new Date(position.timestamp);
-                const diffMinutes = Math.abs(captureInstant.getTime() - gpsDate.getTime()) / 60000;
-                
-                if (diffMinutes <= 10) {
-                    // ✅ Concuerdan (dentro de 10 min): el teléfono tiene la hora exacta de la captura
-                    console.log(`✅ [Hora] Teléfono y GPS concuerdan (${diffMinutes.toFixed(1)} min de diferencia). Usando hora del teléfono.`);
-                } else {
-                    // 🚨 Desfase significativo (>10 min): reloj del teléfono posiblemente manipulado
-                    console.warn(`🚨 [Seguridad] Desfase de ${diffMinutes.toFixed(1)} min entre teléfono y GPS. Usando hora del GPS.`);
-                    finalServerTimeObj = gpsDate;
-                    finalServerTime = gpsDate.toLocaleString('es-CO', { timeZone: 'America/Bogota' });
-                    isTimeAltered = true;
-                }
-            } else if (position.fromCache) {
-                // GPS del warm-up cache: timestamp intencionalmente antiguo, no comparar
-                console.log("📍 [GPS] Posición desde cache — validación de hora GPS omitida.");
-            } else {
-                // Sin GPS disponible: usar NTP como árbitro secundario (solo para marcar anomalía)
+            // Auditoría de hora contra servidor NTP (si está disponible)
+            if (serverDate && serverDate instanceof Date && !isNaN(serverDate.getTime())) {
                 const ntpDiffMinutes = Math.abs(captureInstant.getTime() - serverDate.getTime()) / 60000;
                 if (ntpDiffMinutes > 10) {
                     console.warn(`🚨 [NTP] Desfase de ${ntpDiffMinutes.toFixed(1)} min entre teléfono y servidor NTP. Marcando ERR-08.`);
                     isTimeAltered = true;
-                    // Nota: NTP ya NO sobreescribe el timestamp para evitar desfases por latencia/caché
+                } else {
+                    console.log(`✅ [NTP] Hora del teléfono verificada contra servidor de red (${ntpDiffMinutes.toFixed(1)} min de dif).`);
+                }
+            } else if (!position.fromCache && position.timestamp && position.timestamp > 1600000000000 && (latitude !== 0 || longitude !== 0)) {
+                // Verificación secundaria por GPS solo para auditoría (nunca sobreescribe el objeto de fecha)
+                const gpsDate = new Date(position.timestamp);
+                const diffMinutes = Math.abs(captureInstant.getTime() - gpsDate.getTime()) / 60000;
+                // Si la lectura de GPS es reciente (<= 10 min), confirmamos concordancia.
+                // Si la lectura es > 10 min, se asume caché antigua de ubicación del SO.
+                if (diffMinutes <= 10) {
+                    console.log(`✅ [GPS] Teléfono y GPS concuerdan (${diffMinutes.toFixed(1)} min de diferencia).`);
+                } else {
+                    console.log(`📍 [GPS] Posición GPS en caché del dispositivo (${diffMinutes.toFixed(1)} min antigua) — hora del teléfono preservada.`);
                 }
             }
 
             if (isTimeAltered) {
-                gpsAnomalies.push("ERR-08"); // Nuevo error para registrar manipulación de hora en la base de datos
+                gpsAnomalies.push("ERR-08"); // Registro de anomalía de seguridad en BD
                 isSuspiciousGPS = true;
             }
             // --- FIN VERIFICACIÓN EXTERNA DE HORA ---
@@ -1122,9 +1271,8 @@ export default function Dashboard() {
             });
 
             // STORE DATA FOR PREVIEW
-            // ✅ CORRECCIÓN TIMEZONE: Siempre usar hora de Colombia (America/Bogota)
-            // independientemente de la zona horaria configurada en el dispositivo.
-            const { fecha: dateStr, hora: timeStr } = getColombiaDateTime(finalServerTimeObj);
+            // ✅ TIMEZONE DINÁMICO: Detecta zona por GPS (ej: Europe/Madrid en España, America/Bogota en Colombia)
+            const { fecha: dateStr, hora: timeStr } = getColombiaDateTime(finalServerTimeObj, targetTz);
 
             let tipoLabel = 'Entrada';
             if (mode === 'exit') tipoLabel = 'Salida';
@@ -1147,6 +1295,10 @@ export default function Dashboard() {
                     gpsAnomalies: gpsAnomalies
                 }
             });
+
+            // ⚡ LIBERAR CÁMARA INMEDIATAMENTE: Apagar el sensor y tracks para liberar
+            // 50MB-100MB de RAM y evitar que Android cierre Chrome por falta de memoria
+            stopCamera();
 
             setStep('preview');
             setIsCapturing(false);
@@ -1219,7 +1371,7 @@ export default function Dashboard() {
         }
     };
 
-    const getOneSecondBefore = (fechaStr, horaStr) => {
+    const getOneMinuteBefore = (fechaStr, horaStr) => {
         try {
             const separator = fechaStr.includes('/') ? '/' : '-';
             const parts = fechaStr.split(separator);
@@ -1233,21 +1385,21 @@ export default function Dashboard() {
             }
             
             const dateObj = new Date(parseInt(y), parseInt(m) - 1, parseInt(d), parseInt(hours), parseInt(minutes), parseInt(seconds || 0));
-            const oneSecBeforeObj = new Date(dateObj.getTime() - 1000);
+            const oneMinBeforeObj = new Date(dateObj.getTime() - 60000);
             
             const pad = (num) => String(num).padStart(2, '0');
-            const formattedHora = `${pad(oneSecBeforeObj.getHours())}:${pad(oneSecBeforeObj.getMinutes())}:${pad(oneSecBeforeObj.getSeconds())}`;
+            const formattedHora = `${pad(oneMinBeforeObj.getHours())}:${pad(oneMinBeforeObj.getMinutes())}${seconds !== undefined ? `:${pad(oneMinBeforeObj.getSeconds())}` : ''}`;
             
             let formattedFecha;
             if (parts[0].length === 4) {
-                formattedFecha = `${oneSecBeforeObj.getFullYear()}${separator}${pad(oneSecBeforeObj.getMonth() + 1)}${separator}${pad(oneSecBeforeObj.getDate())}`;
+                formattedFecha = `${oneMinBeforeObj.getFullYear()}${separator}${pad(oneMinBeforeObj.getMonth() + 1)}${separator}${pad(oneMinBeforeObj.getDate())}`;
             } else {
-                formattedFecha = `${pad(oneSecBeforeObj.getDate())}${separator}${pad(oneSecBeforeObj.getMonth() + 1)}${separator}${oneSecBeforeObj.getFullYear()}`;
+                formattedFecha = `${pad(oneMinBeforeObj.getDate())}${separator}${pad(oneMinBeforeObj.getMonth() + 1)}${separator}${oneMinBeforeObj.getFullYear()}`;
             }
             
             return { fecha: formattedFecha, hora: formattedHora };
         } catch (e) {
-            console.error("Error restando un segundo:", e);
+            console.error("Error restando un minuto:", e);
             return { fecha: fechaStr, hora: horaStr };
         }
     };
@@ -1271,17 +1423,43 @@ export default function Dashboard() {
 
             // --- AUTO CERRAR VISITAS ABIERTAS (ONLINE) ---
             if (mode === 'exit') {
-                const isVisitOpen = localStorage.getItem(`lastRutaType_${currentUser.email}`) === 'Llegada Cliente';
+                const _normEm = (currentUser.email || '').trim().toLowerCase();
+                let isVisitOpen = localStorage.getItem(`lastRutaType_${_normEm}`) === 'Llegada Cliente' ||
+                    localStorage.getItem(`lastRutaType_${currentUser.email}`) === 'Llegada Cliente';
+                let lastLocation = localStorage.getItem(`lastRutaLocation_${_normEm}`) || localStorage.getItem(`lastRutaLocation_${currentUser.email}`) || 'Cliente';
+
+                // Verificación defensiva contra Firestore si no estaba en localStorage
+                if (!isVisitOpen && navigator.onLine) {
+                    try {
+                        const qVisitas = query(
+                            collection(db, "visitas"),
+                            where("usuario", "==", currentUser.email),
+                            orderBy("timestamp", "desc"),
+                            limit(1)
+                        );
+                        const snapV = await getDocs(qVisitas);
+                        if (!snapV.empty) {
+                            const lastV = snapV.docs[0].data();
+                            if (lastV.tipo === 'Llegada Cliente') {
+                                isVisitOpen = true;
+                                lastLocation = lastV.localidad || 'Cliente';
+                            }
+                        }
+                    } catch (checkErr) {
+                        console.warn("No se pudo verificar última visita en Firestore:", checkErr);
+                    }
+                }
+
                 if (isVisitOpen) {
                     try {
-                        const { fecha: clientExitFecha, hora: clientExitHora } = getOneSecondBefore(md.fecha, md.hora);
+                        const { fecha: clientExitFecha, hora: clientExitHora } = getOneMinuteBefore(md.fecha, md.hora);
                         const clientExitMetadata = {
                             usuario: currentUser.email,
                             tipo: 'Salida Cliente',
                             fecha: clientExitFecha,
                             hora: clientExitHora,
-                            localidad: localStorage.getItem(`lastRutaLocation_${currentUser.email}`) || 'Cliente',
-                            observacion: 'Salida automática por fin de turno',
+                            localidad: lastLocation,
+                            observacion: 'Salida de visita auto-cerrada por fin de turno',
                             latitud: md.latitud,
                             longitud: md.longitud,
                             timestamp: serverTimestamp(),
@@ -1303,11 +1481,14 @@ export default function Dashboard() {
                         };
                         await setDoc(doc(db, "attendance", clientDeterministicDocId), clientAttendanceData);
 
-                        console.log(`✅ Salida de visita auto-generada online para: ${clientExitMetadata.localidad}`);
+                        console.log(`✅ Salida de visita auto-generada online (1 min antes) para: ${clientExitMetadata.localidad}`);
 
-                        // Limpiar localStorage de visitas
-                        localStorage.setItem(`lastRutaType_${currentUser.email}`, 'Salida Cliente');
-                        localStorage.removeItem(`lastRutaLocation_${currentUser.email}`);
+                        // Limpiar localStorage de visitas (normalizado)
+                        const _normEmO = (currentUser.email || '').trim().toLowerCase();
+                        localStorage.setItem(`lastRutaType_${_normEmO}`, 'Salida Cliente');
+                        if (currentUser.email !== _normEmO) localStorage.setItem(`lastRutaType_${currentUser.email}`, 'Salida Cliente');
+                        localStorage.removeItem(`lastRutaLocation_${_normEmO}`);
+                        if (currentUser.email !== _normEmO) localStorage.removeItem(`lastRutaLocation_${currentUser.email}`);
                     } catch (visitErr) {
                         console.error("Error auto-cerrando visita online:", visitErr);
                     }
@@ -1492,17 +1673,19 @@ export default function Dashboard() {
 
             // --- AUTO CERRAR VISITAS ABIERTAS (OFFLINE) ---
             if (mode === 'exit') {
-                const isVisitOpen = localStorage.getItem(`lastRutaType_${currentUser.email}`) === 'Llegada Cliente';
+                const _normEm2 = (currentUser.email || '').trim().toLowerCase();
+                const isVisitOpen = localStorage.getItem(`lastRutaType_${_normEm2}`) === 'Llegada Cliente' ||
+                    localStorage.getItem(`lastRutaType_${currentUser.email}`) === 'Llegada Cliente';
                 if (isVisitOpen) {
                     try {
-                        const { fecha: clientExitFecha, hora: clientExitHora } = getOneSecondBefore(capturedData.metadata.fecha, capturedData.metadata.hora);
+                        const { fecha: clientExitFecha, hora: clientExitHora } = getOneMinuteBefore(capturedData.metadata.fecha, capturedData.metadata.hora);
                         const clientExitMetadata = {
                             usuario: currentUser.email,
                             tipo: 'Salida Cliente',
                             fecha: clientExitFecha,
                             hora: clientExitHora,
                             localidad: localStorage.getItem(`lastRutaLocation_${currentUser.email}`) || 'Cliente',
-                            observacion: 'Salida automática por fin de turno',
+                            observacion: 'Salida de visita auto-cerrada por fin de turno',
                             latitud: capturedData.metadata.latitud,
                             longitud: capturedData.metadata.longitud,
                             isAutoExit: true
@@ -1517,11 +1700,14 @@ export default function Dashboard() {
                             longitude: capturedData.metadata.longitud
                         });
 
-                        console.log(`✅ Salida de visita auto-generada offline para: ${clientExitMetadata.localidad}`);
+                        console.log(`✅ Salida de visita auto-generada offline (1 min antes) para: ${clientExitMetadata.localidad}`);
 
-                        // Limpiar localStorage de visitas
-                        localStorage.setItem(`lastRutaType_${currentUser.email}`, 'Salida Cliente');
-                        localStorage.removeItem(`lastRutaLocation_${currentUser.email}`);
+                        // Limpiar localStorage de visitas (normalizado)
+                        const _normEmV = (currentUser.email || '').trim().toLowerCase();
+                        localStorage.setItem(`lastRutaType_${_normEmV}`, 'Salida Cliente');
+                        if (currentUser.email !== _normEmV) localStorage.setItem(`lastRutaType_${currentUser.email}`, 'Salida Cliente');
+                        localStorage.removeItem(`lastRutaLocation_${_normEmV}`);
+                        if (currentUser.email !== _normEmV) localStorage.removeItem(`lastRutaLocation_${currentUser.email}`);
                     } catch (visitErr) {
                         console.error("Error auto-cerrando visita offline:", visitErr);
                     }
@@ -1534,15 +1720,22 @@ export default function Dashboard() {
 
         const tipoActual = mode === 'exit' ? 'Salida' : mode === 'entry' ? 'Entrada' : null;
         if (tipoActual) {
-            setAllowedActions(tipoActual === 'Entrada' 
-                ? { entry: false, exit: true } 
+            setAllowedActions(tipoActual === 'Entrada'
+                ? { entry: false, exit: true }
                 : { entry: true, exit: false });
-            // Guardar en localStorage como backup específico por usuario
-            localStorage.setItem(`lastAttendanceType_${currentUser.email}`, tipoActual);
-            localStorage.setItem(`lastAttendanceTime_${currentUser.email}`, Date.now().toString());
-            
+            // 🔒 BLINDAJE: siempre guardar con email normalizado (minúsculas) + original si difiere
+            const rawEm = currentUser.email || '';
+            const normEm = rawEm.trim().toLowerCase();
+            const nowMs = Date.now().toString();
+            localStorage.setItem(`lastAttendanceType_${normEm}`, tipoActual);
+            localStorage.setItem(`lastAttendanceTime_${normEm}`, nowMs);
+            if (rawEm && rawEm !== normEm) {
+                localStorage.setItem(`lastAttendanceType_${rawEm}`, tipoActual);
+                localStorage.setItem(`lastAttendanceTime_${rawEm}`, nowMs);
+            }
             if (tipoActual === 'Salida') {
-                localStorage.removeItem(`lastRutaType_${currentUser.email}`);
+                localStorage.removeItem(`lastRutaType_${normEm}`);
+                if (rawEm && rawEm !== normEm) localStorage.removeItem(`lastRutaType_${rawEm}`);
             }
         }
 
@@ -1561,18 +1754,18 @@ export default function Dashboard() {
         <div className="min-h-screen bg-gradient-to-b from-[#3C7DA6] to-[#6FAF6B] flex flex-col">
             {/* Header */}
             <div className="bg-white shadow p-4 flex justify-between items-center gap-2 overflow-x-auto">
-                <div className="flex flex-col flex-1 min-w-0">
-                    <h1 className="text-lg font-bold text-gray-800 truncate">Control Asistencia</h1>
-                    {isOfflineUser && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-orange-600 bg-orange-50 border border-orange-200 rounded-full px-2 py-0.5 w-fit mt-0.5">
-                            <WifiOff size={10} /> Sesión offline — registros en cola local
-                        </span>
-                    )}
-                </div>
+                <h1 className="text-lg font-bold text-gray-800 flex-1 text-left truncate">Control Asistencia</h1>
+                {isOfflineUser && (
+                    <div className="flex items-center gap-1.5 px-3 py-1.5 bg-orange-100 border border-orange-300 text-orange-700 text-xs font-semibold rounded-full whitespace-nowrap">
+                        <WifiOff size={13} />
+                        <span>Sesión offline — registros en cola local</span>
+                    </div>
+                )}
                 <button onClick={() => logout()} className="px-6 py-2.5 bg-white text-gray-800 font-bold flex items-center gap-2 rounded-xl border border-gray-100 shadow-lg hover:bg-gray-50 transition whitespace-nowrap">
                     <LogOut size={20} /> Salir
                 </button>
             </div>
+
 
             {(showInstallBtn && !isStandalone) && (
                 <div className="bg-green-500 p-2 flex justify-center animate-pulse">
@@ -1594,7 +1787,10 @@ export default function Dashboard() {
             <div className="flex-1 p-4 flex flex-col items-center justify-center max-w-md mx-auto w-full">
 
                 {step === 'idle' && (
-                    <div className="grid grid-cols-1 gap-6 w-full">
+                    <div className="grid grid-cols-1 gap-4 w-full">
+                        {/* Aviso discreto y no invasivo de nueva versión */}
+                        <UpdateBadge />
+
                         <div className="bg-white p-6 rounded-xl shadow-2xl text-center flex flex-col items-center">
                             {employeePhoto && (
                                 <img 
@@ -1759,8 +1955,15 @@ export default function Dashboard() {
                 {step === 'success' && <SuccessView onShare={shareImage} onClose={handleCloseSuccess} savedOffline={savedOffline} />}
             </div>
             {/* Version Indicator */}
-            <div className="p-2 text-center flex flex-col items-center gap-1 opacity-50">
-                <span className="text-[10px] text-black font-mono px-2 py-0.5 rounded">v{import.meta.env.VITE_APP_VERSION || '1.3.1'}</span>
+            <div className="p-2 text-center flex flex-col items-center gap-1 opacity-50 hover:opacity-100 transition-opacity">
+                <button
+                    type="button"
+                    onClick={() => navigate('/novedades')}
+                    className="text-[10px] text-black font-mono px-2 py-0.5 rounded hover:underline hover:text-blue-700 transition-colors pointer-events-auto cursor-pointer"
+                    title="Ver novedades del sistema"
+                >
+                    v{import.meta.env.VITE_APP_VERSION || '1.3.1'}
+                </button>
                 <button
                     onClick={clearAppCache}
                     className="text-[9px] text-blue-600 underline decoration-blue-300 hover:text-blue-800 transition pointer-events-auto"

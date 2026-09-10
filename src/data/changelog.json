@@ -1,0 +1,229 @@
+{
+  "versiones": [
+    {
+      "version": "1.8.75",
+      "fecha": "Septiembre 2026",
+      "destacado": true,
+      "resumen": "Optimizaciones críticas de rendimiento en redes móviles, salvaguarda de carga, aceleración WebGL y geolocalización ultra veloz.",
+      "cambios": [
+        {
+          "titulo": "Auditoría Inteligente y Auto-Cierre de Visitas en Fin de Turno",
+          "descripcion": "Detección y cierre automático de visitas a clientes abiertas al registrar la salida de la jornada laboral (fijada 1 minuto antes). Incluye blindaje matemático en el motor de reportes para acotar intervalos al turno real, evitando desbordamientos de horas y nocturnas, con observaciones de auditoría automáticas en los informes de Excel.",
+          "categoria": "Auditoría y Reportes"
+        },
+        {
+          "titulo": "Salvaguarda contra Bloqueo en Red Móvil Lenta",
+          "descripcion": "Protección automática con temporizadores de 2.8s - 3.5s que evitan pantallas de espera colgadas si Firestore o la red móvil del operador experimentan latencia severa.",
+          "categoria": "Rendimiento"
+        },
+        {
+          "titulo": "Calentamiento Predictivo de GPS (GPS Warm-Up)",
+          "descripcion": "Inicio anticipado del sensor satelital en segundo plano para que la captura de ubicación geográfica sea instantánea (0 ms) al presionar el botón de registro, eliminando las demoras habituales en iOS y Android.",
+          "categoria": "Geolocalización"
+        },
+        {
+          "titulo": "Aceleración WebGL para Reconocimiento Facial",
+          "descripcion": "Pre-compilación silenciosa de sombreadores gráficos (GLSL shaders) en la GPU antes de la primera marcación, logrando un reconocimiento biométrico ultra fluido y sin demoras.",
+          "categoria": "Biometría"
+        },
+        {
+          "titulo": "Sincronización Horaria NTP Multi-Servidor",
+          "descripcion": "Auditoría horaria paralela con servidores atómicos internacionales para certificar la hora real sin depender de la configuración del reloj del teléfono del operario.",
+          "categoria": "Seguridad"
+        },
+        {
+          "titulo": "Detección de Anomalías y Suplantación GPS",
+          "descripcion": "Validación heurística de precisión satelital, altitud y saltos de coordenadas que detecta y audita intentos de uso de aplicaciones de ubicación simulada (Fake GPS).",
+          "categoria": "Seguridad"
+        },
+        {
+          "titulo": "Compresión Inteligente de Imágenes en el Dispositivo",
+          "descripcion": "Procesamiento de imágenes por canvas nativo antes de la transmisión, reduciendo el consumo de datos móviles hasta un 85% manteniendo total nitidez facial.",
+          "categoria": "Rendimiento"
+        },
+        {
+          "titulo": "Normalización Estricta a Zona Horaria America/Bogota",
+          "descripcion": "Módulo centralizado que asegura que cada registro, informe y marca de agua use con exactitud matemática el huso horario colombiano (UTC-5).",
+          "categoria": "Integridad"
+        },
+        {
+          "titulo": "Persistencia Local y Resiliencia de Parámetros Faciales",
+          "descripcion": "Caché offline inmediato de directrices de seguridad corporativa que garantiza la verificación directa de identidad facial sin exigir pruebas de movimiento de cabeza ante latencias de red móvil.",
+          "categoria": "Biometría"
+        }
+      ]
+    },
+    {
+      "version": "1.8.0",
+      "fecha": "Agosto 2026",
+      "destacado": false,
+      "resumen": "Nuevos módulos gerenciales, analítica gráfica avanzada, auditoría fotográfica forense y modo ruta para visitas.",
+      "cambios": [
+        {
+          "titulo": "Tablero Gerencial con Métricas en Tiempo Real",
+          "descripcion": "Panel de control para administradores con indicadores clave de asistencia, personal activo, llegadas tarde y novedades del turno.",
+          "categoria": "Gerencial"
+        },
+        {
+          "titulo": "Gráficas Analíticas de Tendencias y Asistencia",
+          "descripcion": "Visualización gráfica interactiva de cumplimiento por sedes, comparativas semanales y curvas de afluencia de personal.",
+          "categoria": "Gerencial"
+        },
+        {
+          "titulo": "Modo Ruta y Control de Visitas a Clientes",
+          "descripcion": "Módulo especializado para supervisores y asesores de campo con registro de visita, geocercas, foto de evidencia y observaciones en tiempo real.",
+          "categoria": "Operaciones"
+        },
+        {
+          "titulo": "Marca de Agua Forense en Fotografías",
+          "descripcion": "Estampado automático indeleble de fecha, hora exacta, coordenadas GPS, precisión y dirección física geocodificada sobre cada fotografía de marcación.",
+          "categoria": "Auditoría"
+        },
+        {
+          "titulo": "Geolocalización Inversa y Geocodificación Automática",
+          "descripcion": "Conversión automática de coordenadas GPS a nomenclatura urbana (calle, carrera, barrio y ciudad) para facilitar la lectura inmediata.",
+          "categoria": "Geolocalización"
+        },
+        {
+          "titulo": "Cámara Inteligente con Detección Automática de Hardware",
+          "descripcion": "Gestor inteligente de periféricos que conmuta limpiamente entre cámara frontal y posterior, asegurando compatibilidad óptima con Safari iOS y navegadores Android.",
+          "categoria": "Hardware"
+        },
+        {
+          "titulo": "Reporte Consolidado y Detallado con Exportación Excel",
+          "descripcion": "Descarga de informes de nómina formateados profesionalmente con totales de horas ordinarias, recargos y novedades listos para procesar.",
+          "categoria": "Reportes"
+        }
+      ]
+    },
+    {
+      "version": "1.7.0",
+      "fecha": "Julio 2026",
+      "destacado": false,
+      "resumen": "Motor laboral inteligente de horas laboradas, deducción de almuerzos y turnos rotativos nocturnos.",
+      "cambios": [
+        {
+          "titulo": "Algoritmo Inteligente de Deducción de Almuerzos",
+          "descripcion": "Cálculo configurable para descontar automáticamente tiempos de alimentación o computar pausas reales según la política de cada empresa.",
+          "categoria": "Gestión Laboral"
+        },
+        {
+          "titulo": "Turnos Nocturnos y Cruce de Medianoche",
+          "descripcion": "Algoritmo avanzado de emparejamiento de entradas y salidas que reconoce turnos continuos que inician en un día y terminan al día siguiente.",
+          "categoria": "Gestión Laboral"
+        },
+        {
+          "titulo": "Cálculo Automático de Recargos Diurnos y Nocturnos",
+          "descripcion": "Discriminación precisa de horas nocturnas, festivas y dominicales adaptada a la normativa laboral vigente.",
+          "categoria": "Gestión Laboral"
+        },
+        {
+          "titulo": "Registro Rápido de Novedades e Incidencias",
+          "descripcion": "Formulario ágil para reportar permisos, incapacidades, descansos o contingencias con respaldo fotográfico.",
+          "categoria": "Operaciones"
+        },
+        {
+          "titulo": "Historial de Marcaciones con Búsqueda y Filtros Avanzados",
+          "descripcion": "Buscador instantáneo por colaborador, rango de fechas, sede o tipo de evento (entrada/salida) con respuesta inmediata.",
+          "categoria": "Consultas"
+        },
+        {
+          "titulo": "Exportación Formateada de Novedades y Horas Extras",
+          "descripcion": "Generación de archivos detallados con desgloses de eventos extraordinarios para auditorías contables.",
+          "categoria": "Reportes"
+        },
+        {
+          "titulo": "Indicador Dinámico de Estado de Conexión y Cola Pendiente",
+          "descripcion": "Insignia visual en pantalla que notifica discretamente la cantidad de marcaciones en cola a la espera de señal.",
+          "categoria": "Interfaz"
+        }
+      ]
+    },
+    {
+      "version": "1.6.0",
+      "fecha": "Mayo 2026",
+      "destacado": false,
+      "resumen": "Arquitectura offline-first con sincronización en segundo plano y seguridad multiempresa.",
+      "cambios": [
+        {
+          "titulo": "Modo 100% Offline con Cola Resiliente",
+          "descripcion": "Capacidad total de marcación biométrica y almacenamiento local en IndexedDB aun si el dispositivo no tiene ninguna señal o plan de datos.",
+          "categoria": "Conectividad"
+        },
+        {
+          "titulo": "Sincronización Automática en Segundo Plano",
+          "descripcion": "Reconexión silenciosa que sube marcaciones y fotos pendientes automáticamente apenas el dispositivo detecta internet, sin interacción del usuario.",
+          "categoria": "Sincronización"
+        },
+        {
+          "titulo": "Arquitectura Multitenant con Aislamiento Total",
+          "descripcion": "Separación lógica y de seguridad por empresa; cada cliente accede únicamente a sus datos, empleados y configuraciones sin riesgo de cruces.",
+          "categoria": "Seguridad"
+        },
+        {
+          "titulo": "Control de Sesiones y Protección contra Duplicidad",
+          "descripcion": "Validación preventiva que impide registros dobles accidentales cuando se presiona varias veces seguidas el botón de marcación.",
+          "categoria": "Seguridad"
+        },
+        {
+          "titulo": "Gestión Centralizada de Empleados y Descriptores",
+          "descripcion": "Módulo administrativo para registrar personal, enrolar rostros y actualizar parámetros corporativos de manera centralizada.",
+          "categoria": "Administración"
+        },
+        {
+          "titulo": "Registro y Acreditación de Fotos de Referencia",
+          "descripcion": "Flujo de enrolamiento facial de alta fidelidad que genera vectores biométricos matemáticos seguros de 128 dimensiones.",
+          "categoria": "Biometría"
+        },
+        {
+          "titulo": "Guardianes de Ruta y Licenciamiento por Suscripción",
+          "descripcion": "Sistema de validación de vigencia de servicio y permisos por rol que protege las operaciones de la plataforma.",
+          "categoria": "Seguridad"
+        }
+      ]
+    },
+    {
+      "version": "1.4.0",
+      "fecha": "Marzo 2026",
+      "destacado": false,
+      "resumen": "Base progresiva PWA, optimización táctil, políticas de privacidad y utilidades de auto-mantenimiento.",
+      "cambios": [
+        {
+          "titulo": "Instalación PWA Nativa y Notificaciones de Actualización",
+          "descripcion": "Capacidad de instalarse como aplicación nativa en la pantalla de inicio de Android e iOS sin pasar por tiendas, con actualización transparente vía Service Worker.",
+          "categoria": "PWA"
+        },
+        {
+          "titulo": "Carga Perezosa (Lazy Loading) y Optimización de Paquetes",
+          "descripcion": "División de código por módulos que permite cargar la app en menos de un segundo reduciendo drásticamente la transferencia inicial.",
+          "categoria": "Rendimiento"
+        },
+        {
+          "titulo": "Gestión Segura de Contraseñas y Credenciales",
+          "descripcion": "Módulo para actualización autónoma de credenciales de administradores con validaciones de complejidad y cifrado robusto.",
+          "categoria": "Seguridad"
+        },
+        {
+          "titulo": "Cumplimiento Legal y Política de Privacidad Integrada",
+          "descripcion": "Consentimiento informado de biometría y tratamiento de datos personales conforme a la Ley Estatutaria 1581 de 2012 de Colombia.",
+          "categoria": "Cumplimiento"
+        },
+        {
+          "titulo": "Limpieza Segura de Caché desde la Portada",
+          "descripcion": "Acceso rápido de soporte para purgar caché de Service Workers y datos temporales en caso de que un teléfono retenga versiones viejas.",
+          "categoria": "Soporte"
+        },
+        {
+          "titulo": "Interfaz Táctil Moderna y Adaptativa",
+          "descripcion": "Diseño ergonómico pensado para pantallas de smartphones y tablets de campo, con botones grandes de alto contraste y feedback visual.",
+          "categoria": "Diseño"
+        },
+        {
+          "titulo": "Despliegue PWA Atómico con Notificaciones de Service Worker",
+          "descripcion": "Estrategia de despliegue que avisa a los usuarios activos cuando hay una nueva versión disponible, permitiendo actualizar con un solo toque.",
+          "categoria": "Infraestructura"
+        }
+      ]
+    }
+  ]
+}

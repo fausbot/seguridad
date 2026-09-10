@@ -60,7 +60,17 @@ export const handleExportConsolidated = async (shifts, employeesMap, csvUserFilt
                     pendingEntry = rec;
                 } else if (rec.tipo === 'Salida Cliente') {
                     if (pendingEntry) {
-                        visitasEmparejadas.push({ email, fecha: pendingEntry.fecha, horaLlegada: pendingEntry.hora, fechaSalida: rec.fecha, horaSalida: rec.hora, usuario: email });
+                        const dEntry = parseStringDate(pendingEntry.fecha, pendingEntry.hora) || (pendingEntry.timestamp?.toDate ? pendingEntry.timestamp.toDate() : null);
+                        const dExit  = parseStringDate(rec.fecha, rec.hora) || (rec.timestamp?.toDate ? rec.timestamp.toDate() : null);
+                        const diffHours = (dEntry && dExit) ? (dExit - dEntry) / (1000 * 60 * 60) : 0;
+
+                        // Si la salida excede 16h o es negativa respecto a la llegada, desacoplar
+                        if (diffHours < 0 || diffHours > 16) {
+                            visitasEmparejadas.push({ email, fecha: pendingEntry.fecha, horaLlegada: pendingEntry.hora, fechaSalida: null, horaSalida: null, usuario: email });
+                            visitasEmparejadas.push({ email, fecha: rec.fecha, horaLlegada: null, fechaSalida: rec.fecha, horaSalida: rec.hora, usuario: email });
+                        } else {
+                            visitasEmparejadas.push({ email, fecha: pendingEntry.fecha, horaLlegada: pendingEntry.hora, fechaSalida: rec.fecha, horaSalida: rec.hora, usuario: email });
+                        }
                         pendingEntry = null;
                     } else {
                         visitasEmparejadas.push({ email, fecha: rec.fecha, horaLlegada: null, fechaSalida: rec.fecha, horaSalida: rec.hora, usuario: email });
