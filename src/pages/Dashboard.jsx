@@ -4,7 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { addWatermarkToImage, fetchServerTime, fetchServerDate, fetchLocationName } from '../utils/watermark';
 import { getColombiaDateTime, getMillisFromDateTime, getTimeZoneFromCoords } from '../utils/timezone';
 import { db } from '../firebaseConfig';
-import { collection, addDoc, query, where, orderBy, limit, getDocs, serverTimestamp, doc, getDoc, Timestamp, setDoc } from 'firebase/firestore';
+import { collection, addDoc, query, where, orderBy, limit, getDocs, serverTimestamp, doc, getDoc, Timestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { Camera, MapPin, CheckCircle, LogOut, LogIn, UserCheck, ShieldAlert, TriangleAlert, WifiOff } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import * as faceapi from '@vladmandic/face-api';
@@ -1028,18 +1028,14 @@ export default function Dashboard() {
 
             const locationPromise = (async () => {
                 try {
-                    // Si el warm-up ya consiguió coordenadas válidas recientes (menos de 5 min), usarlas de inmediato
                     const now = Date.now();
                     const warmGps = latestGpsRef.current;
-                    if (warmGps && warmGps.latitude !== 0 && (now - warmGps.timestamp < 300000)) {
+                    // Si el warm-up ya consiguió coordenadas válidas recientes (menos de 10 min), usarlas de inmediato
+                    if (warmGps && warmGps.latitude !== 0 && (now - warmGps.timestamp < 600000)) {
                         console.log("📍 [GPS] Usando coordenadas del warm-up instantáneamente.");
-                        // ⚠️ IMPORTANTE: fromCache:true indica que este timestamp GPS es intencionalmente
-                        // antiguo (hasta 5 min), NO debe usarse para validar si el reloj del dispositivo
-                        // fue alterado, de lo contrario se sobreescribe la hora correcta del servidor.
                         return { coords: { latitude: warmGps.latitude, longitude: warmGps.longitude, altitude: null, accuracy: null, speed: null, heading: null }, timestamp: warmGps.timestamp, fromCache: true };
                     }
 
-                    // Helper function to force timeout on navigator APIs that ignore the timeout option
                     const getPositionWithTimeout = (options, timeoutMs) => {
                         return Promise.race([
                             new Promise((resolve, reject) => {
@@ -1053,30 +1049,65 @@ export default function Dashboard() {
                         ]);
                     };
 
-                    // Intento 1: Alta precisión (8s)
+                    // Intento 1: Alta precisión (6s)
                     try {
-                        return await getPositionWithTimeout({
+                        const pos1 = await getPositionWithTimeout({
                             enableHighAccuracy: true,
-                            timeout: 8000,
+                            timeout: 6000,
                             maximumAge: 0
-                        }, 8000);
+                        }, 6000);
+                        if (pos1?.coords?.latitude) {
+                            localStorage.setItem('lastKnownGps', JSON.stringify({
+                                latitude: pos1.coords.latitude,
+                                longitude: pos1.coords.longitude,
+                                timestamp: Date.now()
+                            }));
+                            return pos1;
+                        }
                     } catch (gpsError) {
                         console.warn("Alta precisión GPS falló, modo rápido...", gpsError);
                     }
-                    // Intento 2: Baja precisión, acepta cache de hasta 5 minutos (5s)
+
+                    // Intento 2: Baja precisión (antenas/WiFi), acepta cache de hasta 10 min (4s)
                     try {
-                        return await getPositionWithTimeout({
+                        const pos2 = await getPositionWithTimeout({
                             enableHighAccuracy: false,
-                            timeout: 5000,
-                            maximumAge: 300000 // Acepta posición de hasta 5 min de antigüedad
-                        }, 5000);
+                            timeout: 4000,
+                            maximumAge: 600000
+                        }, 4000);
+                        if (pos2?.coords?.latitude) {
+                            localStorage.setItem('lastKnownGps', JSON.stringify({
+                                latitude: pos2.coords.latitude,
+                                longitude: pos2.coords.longitude,
+                                timestamp: Date.now()
+                            }));
+                            return pos2;
+                        }
                     } catch (gpsError2) {
-                        console.warn("GPS en modo rápido también falló. Continuando sin GPS.", gpsError2);
+                        console.warn("GPS en modo rápido también falló.", gpsError2);
+                    }
+
+                    // Intento 3: Memoria de última posición válida conocida (hasta 2 horas)
+                    try {
+                        const cachedGpsStr = localStorage.getItem('lastKnownGps');
+                        if (cachedGpsStr) {
+                            const cachedGps = JSON.parse(cachedGpsStr);
+                            if (cachedGps && cachedGps.latitude && (now - cachedGps.timestamp < 7200000)) {
+                                console.log("📍 [GPS] Usando última posición conocida en caché del dispositivo (interior/sótano).");
+                                return {
+                                    coords: { latitude: cachedGps.latitude, longitude: cachedGps.longitude, altitude: null, accuracy: null, speed: null, heading: null },
+                                    timestamp: cachedGps.timestamp,
+                                    fromCache: true
+                                };
+                            }
+                        }
+                    } catch (cacheErr) {
+                        console.warn("Error leyendo lastKnownGps de localStorage:", cacheErr);
                     }
                 } catch (err) {
                     console.error("📍 [GPS] Error global en locationPromise de geolocalización:", err);
                 }
-                // Fallback absoluto e inquebrantable: Devolver posición nula
+                // Fallback absoluto e inquebrantable: Devolver posición nula (se activará recuperación en segundo plano)
                 return { coords: { latitude: 0, longitude: 0, altitude: null, accuracy: null, speed: null, heading: null } };
             })();
 
@@ -1422,11 +1453,13 @@ export default function Dashboard() {
             }
 
             // --- AUTO CERRAR VISITAS ABIERTAS (ONLINE) ---
+            let generatedClientDocId = null;
             if (mode === 'exit') {
                 const _normEm = (currentUser.email || '').trim().toLowerCase();
                 let isVisitOpen = localStorage.getItem(`lastRutaType_${_normEm}`) === 'Llegada Cliente' ||
                     localStorage.getItem(`lastRutaType_${currentUser.email}`) === 'Llegada Cliente';
                 let lastLocation = localStorage.getItem(`lastRutaLocation_${_normEm}`) || localStorage.getItem(`lastRutaLocation_${currentUser.email}`) || 'Cliente';
+                let lastVData = null;
 
                 // Verificación defensiva contra Firestore si no estaba en localStorage
                 if (!isVisitOpen && navigator.onLine) {
@@ -1443,6 +1476,7 @@ export default function Dashboard() {
                             if (lastV.tipo === 'Llegada Cliente') {
                                 isVisitOpen = true;
                                 lastLocation = lastV.localidad || 'Cliente';
+                                lastVData = lastV;
                             }
                         }
                     } catch (checkErr) {
@@ -1453,6 +1487,15 @@ export default function Dashboard() {
                 if (isVisitOpen) {
                     try {
                         const { fecha: clientExitFecha, hora: clientExitHora } = getOneMinuteBefore(md.fecha, md.hora);
+                        let clientLat = md.latitud;
+                        let clientLng = md.longitud;
+                        // Si la salida no tiene GPS pero la llegada sí tenía coordenadas reales, heredarlas
+                        if (clientLat === 0 && clientLng === 0 && lastVData && lastVData.latitud && lastVData.longitud) {
+                            clientLat = lastVData.latitud;
+                            clientLng = lastVData.longitud;
+                            console.log("📍 [Auto-Cierre] Heredando coordenadas reales de la llegada a cliente:", clientLat, clientLng);
+                        }
+
                         const clientExitMetadata = {
                             usuario: currentUser.email,
                             tipo: 'Salida Cliente',
@@ -1460,8 +1503,8 @@ export default function Dashboard() {
                             hora: clientExitHora,
                             localidad: lastLocation,
                             observacion: 'Salida de visita auto-cerrada por fin de turno',
-                            latitud: md.latitud,
-                            longitud: md.longitud,
+                            latitud: clientLat,
+                            longitud: clientLng,
                             timestamp: serverTimestamp(),
                             isAutoExit: true
                         };
@@ -1470,6 +1513,7 @@ export default function Dashboard() {
                         const clientSafeFecha = clientExitFecha.replace(/\//g, '-');
                         const clientSafeHora = clientExitHora.replace(/:/g, '-').replace(/\s/g, '');
                         const clientDeterministicDocId = `${clientSafeEmail}_${clientSafeFecha}_${clientSafeHora}`;
+                        generatedClientDocId = clientDeterministicDocId;
 
                         // Guardar en 'visitas'
                         await setDoc(doc(db, "visitas", clientDeterministicDocId), clientExitMetadata);
@@ -1504,54 +1548,91 @@ export default function Dashboard() {
             } else {
                 await setDoc(doc(db, "attendance", deterministicDocId), md);
             }
-            return true;
+            return {
+                success: true,
+                deterministicDocId,
+                clientDeterministicDocId: generatedClientDocId
+            };
 
         } catch (error) {
             console.error(error);
             alert(`Error guardando datos: ${error.message}`);
             setStep('preview');
-            return false;
+            return { success: false, error };
         }
     };
 
-    const startBackgroundGPSRecovery = (recordId) => {
+    const startBackgroundGPSRecovery = (params) => {
         if (!('geolocation' in navigator)) return;
-        console.log(`📍 [GPS Latencia] Iniciando recuperación en segundo plano para registro ${recordId}...`);
+        const recordId = typeof params === 'object' ? params.recordId : params;
+        const onlineTargets = (typeof params === 'object' && params.onlineTargets) ? params.onlineTargets : [];
+
+        console.log(`📍 [GPS Latencia] Iniciando recuperación en segundo plano (online/offline)...`);
         
         const startTime = Date.now();
-        const MAX_TIME = 3 * 60 * 1000; // 3 minutos
+        const MAX_TIME = 90 * 1000; // 90 segundos
         
         const watchId = navigator.geolocation.watchPosition(
             async (position) => {
-                // Validación estricta: Si el navegador fue suspendido y despertó media hora después, NO actualizar
                 if (Date.now() - startTime > MAX_TIME) {
-                    console.log("📍 [GPS Latencia] Tiempo agotado (detectado tras suspensión). Se descarta señal tardía.");
                     navigator.geolocation.clearWatch(watchId);
                     return;
                 }
 
                 const { latitude, longitude, accuracy } = position.coords;
-                // Si la precisión es decente (ej. < 150m) o si ya pasaron 2 mins y agarramos lo que sea
-                if (accuracy < 150 || (Date.now() - startTime > 120000)) {
-                    console.log(`📍 [GPS Latencia] ¡Señal recuperada! Actualizando registro ${recordId}`);
-                    await updateOfflineRecordGPS(recordId, latitude, longitude);
+                // Si la precisión es decente (< 150m) o pasaron 30s con coordenadas válidas
+                if ((latitude !== 0 || longitude !== 0) && (accuracy < 150 || (Date.now() - startTime > 30000))) {
+                    console.log(`📍 [GPS Latencia] ¡Señal GPS recuperada en segundo plano! Lat: ${latitude}, Lng: ${longitude}, Precisión: ${accuracy}m`);
                     navigator.geolocation.clearWatch(watchId);
+
+                    // 1. Persistir como última posición válida
+                    localStorage.setItem('lastKnownGps', JSON.stringify({
+                        latitude,
+                        longitude,
+                        timestamp: Date.now()
+                    }));
+
+                    // 2. Si hay documentos Online en Firestore, resolver dirección y actualizar
+                    if (onlineTargets.length > 0 && navigator.onLine) {
+                        try {
+                            const address = await fetchLocationName(latitude, longitude);
+                            for (const target of onlineTargets) {
+                                if (target.docId && target.collection) {
+                                    await updateDoc(doc(db, target.collection, target.docId), {
+                                        latitud: latitude,
+                                        longitud: longitude,
+                                        localidad: address
+                                    });
+                                    console.log(`✅ [GPS Latencia Online] Doc ${target.docId} en ${target.collection} actualizado en Firestore con: ${address}`);
+                                }
+                            }
+                        } catch (fireErr) {
+                            console.warn("⚠️ [GPS Latencia Online] Error actualizando doc en Firestore:", fireErr);
+                        }
+                    }
+
+                    // 3. Si hay registro Offline en IndexedDB, actualizarlo
+                    if (recordId) {
+                        try {
+                            await updateOfflineRecordGPS(recordId, latitude, longitude);
+                            console.log(`✅ [GPS Latencia Offline] Registro ${recordId} actualizado en IndexedDB.`);
+                        } catch (offErr) {
+                            console.warn("⚠️ [GPS Latencia Offline] Error actualizando offline record:", offErr);
+                        }
+                    }
                 }
             },
             (error) => {
-                console.warn("📍 [GPS Latencia] Buscando señal...", error.message);
+                console.warn("📍 [GPS Latencia] Esperando señal satelital...", error.message);
                 if (Date.now() - startTime > MAX_TIME) {
-                    console.log("📍 [GPS Latencia] Tiempo agotado. Se detiene la búsqueda.");
                     navigator.geolocation.clearWatch(watchId);
                 }
             },
             { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
         );
 
-        // Seguridad: forzar detención a los 3 minutos exactos
         setTimeout(() => {
             navigator.geolocation.clearWatch(watchId);
-            console.log(`📍 [GPS Latencia] Proceso detenido por timeout para registro ${recordId}`);
         }, MAX_TIME);
     };
 
@@ -1577,8 +1658,19 @@ export default function Dashboard() {
             // 15s da suficiente margen para redes 3G lentas en campo sin bloquear la UI indefinidamente
             const saveTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error("Firebase Timeout")), 15000));
             const saved = await Promise.race([saveRecord(), saveTimeout]);
-            
-            if (!saved) throw new Error("Firestore save failed");
+            if (!saved || !saved.success) throw new Error("Firestore save failed");
+
+            // Si se guardó online pero sin GPS satelital (0,0), recuperar en segundo plano y actualizar Firestore
+            if (capturedData.metadata.latitud === 0 && capturedData.metadata.longitud === 0) {
+                const onlineTargets = [
+                    { collection: isIncidente ? 'incidents' : 'attendance', docId: saved.deterministicDocId }
+                ];
+                if (saved.clientDeterministicDocId) {
+                    onlineTargets.push({ collection: 'visitas', docId: saved.clientDeterministicDocId });
+                    onlineTargets.push({ collection: 'attendance', docId: saved.clientDeterministicDocId });
+                }
+                startBackgroundGPSRecovery({ onlineTargets });
+            }
 
             // ─── CAPA 2: Subir foto (sin bloquear UI, con timeout propio de 20s) ────
             if (savePhoto) {

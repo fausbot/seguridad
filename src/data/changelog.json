@@ -7,6 +7,16 @@
       "resumen": "Optimizaciones críticas de rendimiento en redes móviles, salvaguarda de carga, aceleración WebGL y geolocalización ultra veloz.",
       "cambios": [
         {
+          "titulo": "Recuperación Activa de GPS en Segundo Plano (Online y Offline)",
+          "descripcion": "Si un registro de asistencia o visita en ruta se captura en interiores o zonas de señal satelital débil (0, 0), el sistema mantiene un rastreador en segundo plano durante 90 segundos. Al fijar los satélites, actualiza automáticamente Firestore e IndexedDB con las coordenadas y dirección resuelta en tiempo real.",
+          "categoria": "Geolocalización"
+        },
+        {
+          "titulo": "Geocodificación Resiliente de Doble Proveedor y Caché",
+          "descripcion": "Integración de un proveedor de mapas secundario de alta velocidad (BigDataCloud Client API) ante latencia o límites de tasa de Nominatim (OpenStreetMap), junto con memoria de última ubicación conocida (hasta 2h) para sótanos y caché espacial de coordenadas.",
+          "categoria": "Geolocalización"
+        },
+        {
           "titulo": "Fijación de Columna de Almuerzo en Informes Excel",
           "descripcion": "Reubicación de la columna de Almuerzo a la posición fija D en los informes de Control Detallado y Consolidado, garantizando que su ubicación sea siempre predecible e independiente de la cantidad de visitas a clientes o segmentos.",
           "categoria": "Auditoría y Reportes"
