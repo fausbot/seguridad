@@ -8,9 +8,11 @@ import threading
 
 import db
 import deploy_engine
+import scheduler_service
 from ui import theme as T
 from ui.project_form import ProjectFormDialog
 from ui.license_dialog import LicenseDialog
+from ui.schedule_dialog import ScheduleDialog
 from ui.console import ConsolePanel
 
 
@@ -131,57 +133,113 @@ class ProjectCard(ctk.CTkFrame):
 class DetailPanel(ctk.CTkFrame):
     """Right-hand panel showing project details and actions."""
 
-    def __init__(self, parent, on_edit, on_delete, **kw):
+    def __init__(self, parent, on_edit, on_delete, on_toggle_global=None, on_license=None, on_new=None, var_stop_on_error=None, **kw):
         super().__init__(parent, fg_color=T.BG_SURFACE, corner_radius=0, **kw)
         self._on_edit = on_edit
         self._on_delete = on_delete
+        self._on_toggle_global = on_toggle_global
+        self._on_license = on_license
+        self._on_new = on_new
+        self._var_stop_on_error = var_stop_on_error
         self._project = None
         self._build()
 
     def _build(self):
-        # ── Header ──────────────────────────────────────────────────────────────────
-        self.header = ctk.CTkFrame(self, fg_color=T.BG_CARD, corner_radius=0, height=90)
+        # ── Header con dos filas ──────────────────────────────────────────
+        self.header = ctk.CTkFrame(self, fg_color=T.BG_CARD, corner_radius=0, height=92)
         self.header.pack(fill="x")
         self.header.pack_propagate(False)
 
-        # Left column: project title + deploying indicator
-        left_col = ctk.CTkFrame(self.header, fg_color="transparent")
-        left_col.pack(side="left", fill="y", padx=T.PAD, pady=8)
+        # Fila 1: Título completo del proyecto (izquierda) y Botones de acción (derecha)
+        row1 = ctk.CTkFrame(self.header, fg_color="transparent")
+        row1.pack(fill="x", padx=T.PAD, pady=(8, 2))
+
+        self.btn_frame = ctk.CTkFrame(row1, fg_color="transparent")
+        self.btn_frame.pack(side="right")
+
+        # Botones de acción agrupados (Nuevo, Licencias, Editar, Eliminar)
+        self.btn_new = ctk.CTkButton(
+            self.btn_frame, text="＋  Nuevo", width=84, height=32,
+            fg_color=T.ACCENT, hover_color=T.ACCENT_HOV, text_color="white",
+            corner_radius=7, font=(T.FONT_FAMILY, 11, "bold"),
+            command=self._new, state="normal"
+        )
+        self.btn_new.pack(side="left", padx=(0, 4))
+
+        self.btn_license = ctk.CTkButton(
+            self.btn_frame, text="🔑  Licencias", width=95, height=32,
+            fg_color=T.BG_INPUT, hover_color=T.SUCCESS, text_color=T.TEXT_PRI,
+            corner_radius=7, font=(T.FONT_FAMILY, 11),
+            command=self._license, state="normal"
+        )
+        self.btn_license.pack(side="left", padx=4)
+
+        self.btn_edit = ctk.CTkButton(
+            self.btn_frame, text="✏  Editar", width=78, height=32,
+            fg_color=T.BG_INPUT, hover_color=T.ACCENT, text_color=T.MUTED,
+            corner_radius=7, font=(T.FONT_FAMILY, 11),
+            command=self._edit, state="disabled"
+        )
+        self.btn_edit.pack(side="left", padx=4)
+
+        self.btn_del = ctk.CTkButton(
+            self.btn_frame, text="🗑  Eliminar", width=82, height=32,
+            fg_color=T.BG_INPUT, hover_color=T.ERROR, text_color=T.MUTED,
+            corner_radius=7, font=(T.FONT_FAMILY, 11),
+            command=self._delete, state="disabled"
+        )
+        self.btn_del.pack(side="left", padx=(4, 0))
 
         self.lbl_title = ctk.CTkLabel(
-            left_col, text="Selecciona un proyecto →",
+            row1, text="Selecciona un proyecto →",
             font=T.FONT_TITLE, text_color=T.TEXT_PRI, anchor="w"
         )
-        self.lbl_title.pack(anchor="w")
+        self.lbl_title.pack(side="left", fill="x", expand=True)
 
-        # Deploy indicator label (hidden when not deploying)
+        # Fila 2: Indicador de despliegue (izquierda) y Toggles de deploy globales (derecha)
+        row2 = ctk.CTkFrame(self.header, fg_color="transparent")
+        row2.pack(fill="x", padx=T.PAD, pady=(2, 6))
+
         self.lbl_deploying = ctk.CTkLabel(
-            left_col, text="",
-            font=(T.FONT_FAMILY, 14, "bold"),
+            row2, text="",
+            font=(T.FONT_FAMILY, 13, "bold"),
             text_color="#F59E0B",
             anchor="w",
         )
-        # NOT packed initially — shown by set_deploying_indicator()
+        # Empacado dinámicamente mediante set_deploying_indicator()
 
-        # action buttons (hidden until project selected)
-        self.btn_frame = ctk.CTkFrame(self.header, fg_color="transparent")
-        self.btn_frame.pack(side="right", padx=T.PAD, pady=12)
+        self.global_tools = ctk.CTkFrame(row2, fg_color="transparent")
+        self.global_tools.pack(side="right")
 
-        self.btn_edit = ctk.CTkButton(
-            self.btn_frame, text="✏  Editar", width=100, height=36,
-            fg_color=T.BG_INPUT, hover_color=T.ACCENT, text_color=T.TEXT_PRI,
-            corner_radius=8, command=self._edit
+        self.btn_toggle_cors = ctk.CTkButton(
+            self.global_tools, text="🛡️ CORS: ON", width=98, height=28,
+            fg_color="#064e3b", hover_color="#059669", text_color="#a7f3d0",
+            corner_radius=6, font=(T.FONT_FAMILY, 11, "bold"),
+            command=lambda: self._toggle("apply_cors")
         )
-        self.btn_edit.pack(side="left", padx=(0, 8))
+        self.btn_toggle_cors.pack(side="right", padx=2)
 
-        self.btn_del = ctk.CTkButton(
-            self.btn_frame, text="🗑  Eliminar", width=110, height=36,
-            fg_color=T.BG_INPUT, hover_color=T.ERROR, text_color=T.TEXT_PRI,
-            corner_radius=8, command=self._delete
+        self.btn_toggle_functions = ctk.CTkButton(
+            self.global_tools, text="⚡ Functions: OFF", width=112, height=28,
+            fg_color=T.BG_INPUT, hover_color="#d97706", text_color=T.TEXT_SEC,
+            corner_radius=6, font=(T.FONT_FAMILY, 11, "bold"),
+            command=lambda: self._toggle("deploy_functions")
         )
-        self.btn_del.pack(side="left")
+        self.btn_toggle_functions.pack(side="right", padx=2)
 
-        self.btn_frame.pack_forget()  # hidden initially
+        self.btn_toggle_hosting = ctk.CTkButton(
+            self.global_tools, text="🌐 Hosting: ON", width=102, height=28,
+            fg_color="#1e3a8a", hover_color="#2563eb", text_color="#bfdbfe",
+            corner_radius=6, font=(T.FONT_FAMILY, 11, "bold"),
+            command=lambda: self._toggle("deploy_hosting")
+        )
+        self.btn_toggle_hosting.pack(side="right", padx=2)
+
+        lbl_todos = ctk.CTkLabel(
+            self.global_tools, text="TODOS:",
+            font=(T.FONT_FAMILY, 10, "bold"), text_color=T.MUTED
+        )
+        lbl_todos.pack(side="right", padx=(0, 4))
 
         # ── Info Cards (scrollable) ─────────────────────────────────────────────────
         self.info_frame = ctk.CTkScrollableFrame(
@@ -199,10 +257,56 @@ class DetailPanel(ctk.CTkFrame):
         )
         self.placeholder.place(relx=0.5, rely=0.4, anchor="center")
 
+    def _toggle(self, flag_name: str):
+        if self._on_toggle_global:
+            self._on_toggle_global(flag_name)
+
+    def update_global_buttons(self, state: dict):
+        """Actualiza el texto y colores de los 3 botones globales según su estado."""
+        # Hosting
+        if state.get("hosting", True):
+            self.btn_toggle_hosting.configure(
+                text="🌐 Hosting: ON",
+                fg_color="#1e3a8a", hover_color="#2563eb", text_color="#bfdbfe"
+            )
+        else:
+            self.btn_toggle_hosting.configure(
+                text="🌐 Hosting: OFF",
+                fg_color=T.BG_INPUT, hover_color=T.BORDER, text_color=T.TEXT_SEC
+            )
+
+        # Functions
+        if state.get("functions", False):
+            self.btn_toggle_functions.configure(
+                text="⚡ Functions: ON",
+                fg_color="#78350f", hover_color="#d97706", text_color="#fde68a"
+            )
+        else:
+            self.btn_toggle_functions.configure(
+                text="⚡ Functions: OFF",
+                fg_color=T.BG_INPUT, hover_color=T.BORDER, text_color=T.TEXT_SEC
+            )
+
+        # CORS
+        if state.get("cors", False):
+            self.btn_toggle_cors.configure(
+                text="🛡️ CORS: ON",
+                fg_color="#064e3b", hover_color="#059669", text_color="#a7f3d0"
+            )
+        else:
+            self.btn_toggle_cors.configure(
+                text="🛡️ CORS: OFF",
+                fg_color=T.BG_INPUT, hover_color=T.BORDER, text_color=T.TEXT_SEC
+            )
+
     def show_project(self, project: dict):
         self._project = project
         self.placeholder.place_forget()
-        self.btn_frame.pack(side="right", padx=T.PAD, pady=12)
+
+        # Activar botones de edición/eliminación/licencia
+        self.btn_edit.configure(state="normal", text_color=T.TEXT_PRI)
+        self.btn_del.configure(state="normal", text_color=T.TEXT_PRI)
+        self.btn_license.configure(state="normal", text_color=T.TEXT_PRI)
 
         # Clear old info cards
         for w in self.info_frame.winfo_children():
@@ -216,6 +320,8 @@ class DetailPanel(ctk.CTkFrame):
             ("Archivo .env",        project["env_path"]),
             ("Hosting",  "✅ Sí" if project["deploy_hosting"]   else "❌ No"),
             ("Functions","✅ Sí" if project["deploy_functions"]  else "❌ No"),
+            ("Reglas CORS", "✅ Sí" if project.get("apply_cors", 1) else "❌ No"),
+            ("Bucket Storage", project.get("storage_bucket") or "—"),
             ("Último deploy",       project.get("last_deploy") or "—"),
             ("Vencimiento Licencia", project.get("license_expiry") or "—"),
             ("Estado",              project.get("last_status") or "PENDING"),
@@ -246,7 +352,7 @@ class DetailPanel(ctk.CTkFrame):
         self.lbl_deploying.configure(
             text=f"▶️  Desplegando: {project_name}"
         )
-        self.lbl_deploying.pack(anchor="w")  # make it visible
+        self.lbl_deploying.pack(side="left")  # make it visible
 
     def clear_deploying_indicator(self):
         """Hide the deploy indicator."""
@@ -256,10 +362,16 @@ class DetailPanel(ctk.CTkFrame):
     def clear(self):
         self._project = None
         self.lbl_title.configure(text="Selecciona un proyecto →")
-        self.btn_frame.pack_forget()
+        self.btn_edit.configure(state="disabled", text_color=T.MUTED)
+        self.btn_del.configure(state="disabled", text_color=T.MUTED)
+        self.btn_license.configure(state="normal", text="🔑  Licencias", text_color=T.TEXT_PRI)
         for w in self.info_frame.winfo_children():
             w.destroy()
         self.placeholder.place(relx=0.5, rely=0.4, anchor="center")
+
+    def _new(self):
+        if self._on_new:
+            self._on_new()
 
     def _edit(self):
         if self._project:
@@ -268,6 +380,10 @@ class DetailPanel(ctk.CTkFrame):
     def _delete(self):
         if self._project:
             self._on_delete(self._project["id"])
+
+    def _license(self):
+        if self._on_license:
+            self._on_license()
 
 
 # ── Main Window ──────────────────────────────────────────────────────────────
@@ -279,7 +395,7 @@ class DeployManagerApp(ctk.CTk):
 
         self.title("Deploy Manager")
         self.geometry(f"{T.WIN_W}x{T.WIN_H}")
-        self.minsize(900, 600)
+        self.minsize(820, 500)
         self.configure(fg_color=T.BG_DEEP)
 
         # Try to set icon
@@ -295,9 +411,14 @@ class DeployManagerApp(ctk.CTk):
         self._cards: dict[int, ProjectCard] = {}
         self._deploying = False
         self.var_stop_on_error = tk.BooleanVar(value=False)
+        self._schedule_dlg = None
+        self._last_seen_nightly_finish = None
 
         self._build_ui()
         self._refresh_projects()
+        self._update_schedule_badge()
+        self._show_last_nightly_notice()
+        self.after(3000, self._periodic_nightly_check)
 
     # ── Layout ───────────────────────────────────────────────────────────────
 
@@ -309,16 +430,21 @@ class DeployManagerApp(ctk.CTk):
         toolbar.pack_propagate(False)
 
         # Logo / title
-        ctk.CTkLabel(toolbar, text="🚀", font=(T.FONT_FAMILY, 24)).pack(
-            side="left", padx=(14, 4), pady=10)
+        ctk.CTkLabel(toolbar, text="🚀", font=(T.FONT_FAMILY, 20)).pack(
+            side="left", padx=(10, 4), pady=10)
         ctk.CTkLabel(toolbar, text="Deploy Manager",
-                     font=T.FONT_TITLE, text_color=T.TEXT_PRI).pack(
-            side="left", padx=(0, 20), pady=10)
+                     font=(T.FONT_FAMILY, 16, "bold"), text_color=T.TEXT_PRI).pack(
+            side="left", padx=(0, 10), pady=10)
 
         # Status badge
         self.lbl_status = ctk.CTkLabel(toolbar, text="🟢 Listo",
                                        font=T.FONT_SMALL, text_color=T.SUCCESS)
-        self.lbl_status.pack(side="left", padx=8)
+        self.lbl_status.pack(side="left", padx=4)
+
+        # Schedule indicator badge
+        self.lbl_schedule_badge = ctk.CTkLabel(toolbar, text="",
+                                               font=(T.FONT_FAMILY, 10, "bold"), text_color="#a5b4fc")
+        self.lbl_schedule_badge.pack(side="left", padx=4)
 
         # Current project indicator (hidden until deploy starts)
         self.lbl_current_project = ctk.CTkLabel(
@@ -327,84 +453,91 @@ class DeployManagerApp(ctk.CTk):
         )
         # NOTE: NOT packed here — removed from toolbar, now in banner below
 
-        # ── Version widget (right side of toolbar) ──────────────────────────
+        # ── Version widget ──────────────────────────────────────────────────
         ver_frame = ctk.CTkFrame(toolbar, fg_color=T.BG_INPUT, corner_radius=8)
-        ver_frame.pack(side="left", padx=(24, 0), pady=8)
+        ver_frame.pack(side="left", padx=(10, 0), pady=10)
 
         ctk.CTkLabel(
             ver_frame, text="🏷 v",
-            font=(T.FONT_FAMILY, 18, "bold"), text_color=T.TEXT_SEC
-        ).pack(side="left", padx=(10, 2), pady=4)
+            font=(T.FONT_FAMILY, 14, "bold"), text_color=T.TEXT_SEC
+        ).pack(side="left", padx=(8, 2), pady=3)
 
         self.var_version = tk.StringVar(value=db.get_setting(db.APP_VERSION_KEY, "1.0.0"))
         self.entry_version = ctk.CTkEntry(
             ver_frame,
             textvariable=self.var_version,
-            width=90, height=34,
-            font=(T.FONT_FAMILY, 22, "bold"),
+            width=78, height=30,
+            font=(T.FONT_FAMILY, 16, "bold"),
             text_color=T.ACCENT,
             fg_color="transparent",
             border_width=0,
         )
-        self.entry_version.pack(side="left", padx=(0, 4))
+        self.entry_version.pack(side="left", padx=(0, 2))
 
         ctk.CTkButton(
-            ver_frame, text="💾", width=36, height=34,
+            ver_frame, text="💾", width=30, height=30,
             fg_color="transparent", hover_color=T.ACCENT,
             text_color=T.TEXT_SEC, corner_radius=6,
-            font=(T.FONT_FAMILY, 16),
+            font=(T.FONT_FAMILY, 14),
             command=self._save_version,
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 4))
 
         # Last global deploy timestamp
         last_global = db.get_setting(db.LAST_GLOBAL_DEPLOY_KEY, "—")
         self.lbl_last_global = ctk.CTkLabel(
-            toolbar, text=f"Último deploy: {last_global}",
+            toolbar, text=f"Último: {last_global}",
             font=T.FONT_SMALL, text_color=T.MUTED
         )
-        self.lbl_last_global.pack(side="left", padx=(12, 0), pady=10)
+        self.lbl_last_global.pack(side="left", padx=(8, 0), pady=10)
 
-        # Right buttons
+        # Right buttons & switch
         right = ctk.CTkFrame(toolbar, fg_color="transparent")
-        right.pack(side="right", padx=T.PAD, pady=8)
+        right.pack(side="right", padx=8, pady=8)
 
+        # Botón 1: Despliegue Inmediato
         self.btn_deploy_all = ctk.CTkButton(
-            right, text="▶  Deploy Seleccionados", width=190, height=38,
+            right, text="▶  Deploy", width=115, height=36,
             fg_color=T.ACCENT, hover_color=T.ACCENT_HOV,
             text_color="white", corner_radius=8, font=T.FONT_H2,
             command=self._deploy_selected,
         )
-        self.btn_deploy_all.pack(side="right", padx=(8, 0))
+        self.btn_deploy_all.pack(side="right", padx=(6, 0))
 
-        ctk.CTkButton(
-            right, text="＋  Nuevo Proyecto", width=160, height=38,
-            fg_color=T.BG_INPUT, hover_color=T.ACCENT,
-            text_color=T.TEXT_PRI, corner_radius=8, font=T.FONT_BODY,
-            command=self._new_project,
-        ).pack(side="right", padx=(0, 8))
+        # Botón 2: Programar
+        self.btn_schedule = ctk.CTkButton(
+            right, text="⏰  Programar", width=115, height=36,
+            fg_color="#4f46e5", hover_color="#4338ca",
+            text_color="white", corner_radius=8, font=T.FONT_BODY,
+            command=self._open_schedule_dialog,
+        )
+        self.btn_schedule.pack(side="right", padx=(6, 0))
 
-        # Botón de Licencias
-        ctk.CTkButton(
-            right, text="🔑  Licencias", width=130, height=38,
-            fg_color=T.BG_INPUT, hover_color=T.SUCCESS,
-            text_color=T.TEXT_PRI, corner_radius=8, font=T.FONT_BODY,
-            command=self._open_license_manager,
-        ).pack(side="right", padx=(0, 8))
+        # Switch: Parar si hay error en el deploy (en 2 líneas explicativas)
+        err_frame = ctk.CTkFrame(right, fg_color="transparent")
+        err_frame.pack(side="right", padx=(8, 6), pady=2)
 
-        # Stop-on-error toggle
-        toggle_frame = ctk.CTkFrame(right, fg_color="transparent")
-        toggle_frame.pack(side="right", padx=(0, 16))
+        ctk.CTkLabel(
+            err_frame,
+            text="Parar si hay error\nen el deploy",
+            font=(T.FONT_FAMILY, 9, "bold"),
+            text_color=T.TEXT_SEC,
+            justify="right",
+            anchor="e",
+        ).pack(side="left", padx=(0, 6))
+
         ctk.CTkSwitch(
-            toggle_frame, text="Parar si hay error",
+            err_frame,
+            text="",
             variable=self.var_stop_on_error,
-            font=T.FONT_SMALL, text_color=T.TEXT_SEC,
-            fg_color=T.MUTED, progress_color=T.ERROR,
-            button_color=T.TEXT_PRI, button_hover_color=T.ERROR,
-            width=40, height=20,
+            width=38,
+            height=18,
+            fg_color=T.MUTED,
+            progress_color=T.ERROR,
+            button_color=T.TEXT_PRI,
+            button_hover_color=T.ERROR,
         ).pack(side="left")
 
         # ── Deploy banner (overlay sobre el body durante deploy) ─────────
-        # Creado aqui, enganado al root con place() para aparecer sobre el body
         self.deploy_banner = ctk.CTkFrame(
             self, fg_color="#92400E", corner_radius=0, height=56
         )
@@ -432,17 +565,21 @@ class DeployManagerApp(ctk.CTk):
                      font=T.FONT_SMALL, text_color=T.MUTED).pack(
             anchor="w", padx=T.PAD, pady=(T.PAD, 6))
 
-        # Select-all / none
+        # Select-all / none / nuevo
         sel_bar = ctk.CTkFrame(sidebar, fg_color="transparent")
         sel_bar.pack(fill="x", padx=T.PAD, pady=(0, 6))
-        ctk.CTkButton(sel_bar, text="Todos", width=60, height=24,
+        ctk.CTkButton(sel_bar, text="Todos", width=52, height=24,
                       fg_color=T.BG_CARD, hover_color=T.ACCENT,
                       text_color=T.TEXT_SEC, font=T.FONT_SMALL, corner_radius=6,
                       command=self._select_all).pack(side="left", padx=(0, 4))
-        ctk.CTkButton(sel_bar, text="Ninguno", width=70, height=24,
+        ctk.CTkButton(sel_bar, text="Ninguno", width=62, height=24,
                       fg_color=T.BG_CARD, hover_color=T.BG_INPUT,
                       text_color=T.TEXT_SEC, font=T.FONT_SMALL, corner_radius=6,
-                      command=self._select_none).pack(side="left")
+                      command=self._select_none).pack(side="left", padx=(0, 4))
+        ctk.CTkButton(sel_bar, text="＋ Nuevo", width=68, height=24,
+                      fg_color=T.BG_CARD, hover_color=T.ACCENT,
+                      text_color=T.TEXT_SEC, font=T.FONT_SMALL, corner_radius=6,
+                      command=self._new_project).pack(side="right")
 
         self.cards_frame = ctk.CTkScrollableFrame(
             sidebar, fg_color=T.BG_SURFACE, corner_radius=0
@@ -472,6 +609,9 @@ class DeployManagerApp(ctk.CTk):
             paned,
             on_edit=self._edit_project,
             on_delete=self._delete_project,
+            on_toggle_global=self._toggle_global_flag,
+            on_license=self._open_license_manager,
+            on_new=self._new_project,
         )
         paned.add(self.detail, stretch="always", minsize=120)
 
@@ -510,9 +650,39 @@ class DeployManagerApp(ctk.CTk):
             self._selected_id = None
             self.detail.clear()
 
+        # Sincronizar estado visual de los 3 botones globales
+        self.detail.update_global_buttons(db.get_global_flags_state())
+
         count = len(projects)
         self.lbl_status.configure(
             text=f"🟢 {count} proyecto{'s' if count != 1 else ''} registrado{'s' if count != 1 else ''}"
+        )
+
+    def _toggle_global_flag(self, flag_name: str):
+        """Alterna el flag especificado (Hosting, Functions, CORS) para TODAS las empresas."""
+        state = db.get_global_flags_state()
+        flag_key = "hosting" if "hosting" in flag_name else ("functions" if "functions" in flag_name else "cors")
+        current_val = state.get(flag_key, True)
+        new_val = not current_val
+
+        # Actualizar en SQLite para todos los proyectos
+        db.set_all_projects_flag(flag_name, new_val)
+
+        # Refrescar botones globales
+        new_state = db.get_global_flags_state()
+        self.detail.update_global_buttons(new_state)
+
+        # Refrescar lista de proyectos y detalle
+        self._refresh_projects()
+        if self._selected_id:
+            proj = db.get_project(self._selected_id)
+            if proj:
+                self.detail.show_project(proj)
+
+        flag_label = "Hosting" if flag_key == "hosting" else ("Cloud Functions" if flag_key == "functions" else "Reglas CORS")
+        status_txt = "ACTIVADO (ON)" if new_val else "DESACTIVADO (OFF)"
+        self.console.append(
+            f"[⚙] {flag_label} {status_txt} para todas las empresas.\n", "info"
         )
 
     def _select_project(self, project_id: int):
@@ -681,3 +851,97 @@ class DeployManagerApp(ctk.CTk):
     def _update_version_widget(self, new_version: str):
         """Called from deploy thread via after(). Updates the UI version badge."""
         self.var_version.set(new_version)
+
+    # ── Nightly Scheduler helpers ────────────────────────────────────────────────────────
+
+    def _open_schedule_dialog(self):
+        """Opens the ScheduleDialog to configure or cancel automatic nightly deploy."""
+        if self._schedule_dlg is not None:
+            try:
+                if self._schedule_dlg.winfo_exists():
+                    self._schedule_dlg.deiconify()
+                    self._schedule_dlg.lift()
+                    self._schedule_dlg.attributes("-topmost", True)
+                    self._schedule_dlg.after(120, lambda: self._schedule_dlg.attributes("-topmost", False))
+                    self._schedule_dlg.focus_force()
+                    return
+            except Exception:
+                self._schedule_dlg = None
+
+        checked = self._get_checked_projects()
+        dlg = ScheduleDialog(
+            self,
+            selected_projects=checked,
+            on_scheduled=self._update_schedule_badge
+        )
+        self._schedule_dlg = dlg
+        self.wait_window(dlg)
+        self._schedule_dlg = None
+
+    def _update_schedule_badge(self):
+        """Refreshes the badge and button status according to current Task Scheduler state."""
+        try:
+            status = scheduler_service.get_schedule_status()
+            if status.get("is_scheduled"):
+                next_run = status.get("next_run", "")
+                self.lbl_schedule_badge.configure(text=f"⏰ Prog: {next_run}")
+                self.btn_schedule.configure(
+                    text="⏰  Programado",
+                    fg_color="#312e81",
+                    hover_color="#3730a3",
+                    text_color="#c7d2fe"
+                )
+            else:
+                self.lbl_schedule_badge.configure(text="")
+                self.btn_schedule.configure(
+                    text="⏰  Programar",
+                    fg_color="#4f46e5",
+                    hover_color="#4338ca",
+                    text_color="white"
+                )
+        except Exception:
+            pass
+
+    def _show_last_nightly_notice(self):
+        """Shows summary of last night's automated deployment in the console if available."""
+        try:
+            last_res = scheduler_service.get_last_scheduled_result()
+            if last_res:
+                tag = "success" if last_res.get("success") else "error"
+                icon = "✅" if last_res.get("success") else "⚠️"
+                projs = ", ".join(last_res.get("projects", []))
+                self.console.append(
+                    f"\n[🌙 DESPLIEGUE NOCTURNO AUTOMÁTICO]\n"
+                    f"   Fecha: {last_res.get('timestamp')} → {icon} {'Exitoso' if last_res.get('success') else 'Con errores'}\n"
+                    f"   Proyectos: {projs}\n"
+                    f"   Duración: {last_res.get('duration', '—')} | Versión: v{last_res.get('version', '')}\n"
+                    f"   Log: {last_res.get('log_file')}\n\n",
+                    tag
+                )
+        except Exception:
+            pass
+
+    def _periodic_nightly_check(self):
+        """Periodically detects if a background scheduled deployment finished while UI was open."""
+        try:
+            last_res = scheduler_service.get_last_scheduled_result()
+            if last_res:
+                ft = last_res.get("finish_time", "")
+                if self._last_seen_nightly_finish is None:
+                    self._last_seen_nightly_finish = ft
+                elif ft and ft != self._last_seen_nightly_finish:
+                    self._last_seen_nightly_finish = ft
+                    self._refresh_projects()
+                    self._update_schedule_badge()
+                    last_global = db.get_setting(db.LAST_GLOBAL_DEPLOY_KEY, "")
+                    if last_global:
+                        self.lbl_last_global.configure(text=f"Último deploy: {last_global}")
+                    self._show_last_nightly_notice()
+            else:
+                self._update_schedule_badge()
+        except Exception:
+            pass
+        finally:
+            self.after(4000, self._periodic_nightly_check)
+
+
