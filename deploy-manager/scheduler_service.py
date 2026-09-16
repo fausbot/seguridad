@@ -51,6 +51,24 @@ def get_python_exe() -> str:
     return sys.executable
 
 
+def _run_powershell(ps_cmd: str, timeout: int = 15) -> subprocess.CompletedProcess:
+    """Helper centralizado para ejecutar PowerShell de forma consistente."""
+    return subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy", "Bypass",
+            "-Command", ps_cmd,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    )
+
+
 def schedule_deploy(
     project_ids: list[int],
     hour: int = 4,
@@ -73,12 +91,12 @@ def schedule_deploy(
         if not project_ids:
             return False, "No se seleccionó ningún proyecto para desplegar."
 
-        clean_project_ids = []
+        clean_project_ids: list[int] = []
         for pid in project_ids:
             try:
                 clean_project_ids.append(int(pid))
             except (ValueError, TypeError):
-                pass
+                continue
 
         if not clean_project_ids:
             return False, "Los identificadores de proyectos no son válidos."
@@ -98,22 +116,23 @@ def schedule_deploy(
 
         display_str = run_dt.strftime("%Y-%m-%d %I:%M %p")
 
-        # Validación con margen mínimo de 1 minuto para evitar condiciones de carrera
+        # Margen mínimo de 1 minuto para evitar condiciones de carrera
         if run_dt <= now + timedelta(minutes=1):
-            return False, f"La fecha y hora elegida ({display_str}) está demasiado cerca o ya pasó. Programa al menos con 1 minuto de antelación."
+            return False, (
+                f"La fecha y hora elegida ({display_str}) está demasiado cerca o ya pasó. "
+                "Programa al menos con 1 minuto de antelación."
+            )
 
         runner_script = get_python_runner_path()
         runner_dir = os.path.dirname(runner_script)
         python_exe = get_python_exe()
 
-        # Quoting seguro contra apóstrofes en nombres de carpetas o usuarios
         q_task = _ps_quote(TASK_NAME)
         q_py = _ps_quote(python_exe)
         q_script = _ps_quote(runner_script)
         q_dir = _ps_quote(runner_dir)
 
-        # Forzar UTF-8 en PowerShell y silenciar warnings
-        # Detener la tarea previa antes de desregistrarla
+        # PowerShell limpio y defensivo
         ps_cmd = f"""
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
@@ -122,32 +141,49 @@ $WarningPreference  = 'SilentlyContinue'
 $ErrorActionPreference = 'Stop'
 $taskName = '{q_task}'
 
-Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+# Detener y eliminar tarea previa si existe
+Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null
+Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
 
-$action = New-ScheduledTaskAction -Execute '{q_py}' -Argument '"{q_script}"' -WorkingDirectory '{q_dir}'
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date -Year {run_dt.year} -Month {run_dt.month} -Day {run_dt.day} -Hour {run_dt.hour} -Minute {run_dt.minute} -Second 0)
-$settings = New-ScheduledTaskSettingsSet -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -Priority 4 -ExecutionTimeLimit (New-TimeSpan -Hours 4)
-$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+$action = New-ScheduledTaskAction `
+    -Execute '{q_py}' `
+    -Argument '"{q_script}"' `
+    -WorkingDirectory '{q_dir}'
 
-Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Deploy Manager Despliegue Nocturno Automatico' -Force
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date `
+    -Year {run_dt.year} -Month {run_dt.month} -Day {run_dt.day} `
+    -Hour {run_dt.hour} -Minute {run_dt.minute} -Second 0)
+
+$settings = New-ScheduledTaskSettingsSet `
+    -WakeToRun `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -StartWhenAvailable `
+    -Priority 4 `
+    -ExecutionTimeLimit (New-TimeSpan -Hours 4)
+
+$principal = New-ScheduledTaskPrincipal `
+    -UserId $env:USERNAME `
+    -LogonType Interactive `
+    -RunLevel Limited
+
+Register-ScheduledTask `
+    -TaskName $taskName `
+    -Action $action `
+    -Trigger $trigger `
+    -Settings $settings `
+    -Principal $principal `
+    -Description 'Deploy Manager - Despliegue Nocturno Automático' `
+    -Force | Out-Null
 """
 
-        result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=15,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
+        result = _run_powershell(ps_cmd, timeout=15)
 
         if result.returncode != 0:
-            err_msg = result.stderr.strip() or result.stdout.strip()
+            err_msg = (result.stderr or result.stdout or "").strip()
             return False, f"Error de Windows al registrar tarea: {err_msg}"
 
-        # Guardar en BD con protección ante excepciones
+        # Guardar configuración en BD
         try:
             db.set_setting(SETTING_PROJECTS, json.dumps(clean_project_ids))
             db.set_setting(SETTING_TARGET_TIME, run_dt.strftime("%Y-%m-%d %H:%M:%S"))
@@ -155,8 +191,18 @@ Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Se
             db.set_setting(SETTING_SCREEN_OFF, "1" if screen_off else "0")
         except Exception as e:
             logger.exception("Error guardando settings de programación en base de datos")
-            cancel_schedule()
-            return False, f"La tarea se registró en Windows, pero ocurrió un error al guardar la configuración: {e}"
+            # Intentamos limpiar la tarea de Windows para no dejar estado inconsistente
+            cancel_ok, cancel_msg = cancel_schedule()
+            if cancel_ok:
+                return False, (
+                    f"La tarea se registró en Windows, pero falló al guardar la configuración "
+                    f"({e}). La tarea fue cancelada automáticamente."
+                )
+            else:
+                return False, (
+                    f"La tarea se registró en Windows, pero falló al guardar la configuración "
+                    f"({e}). Además no se pudo cancelar la tarea: {cancel_msg}"
+                )
 
         return True, f"Despliegue nocturno programado con éxito para el {display_str}."
 
@@ -176,26 +222,20 @@ $ProgressPreference = 'SilentlyContinue'
 $WarningPreference  = 'SilentlyContinue'
 $taskName = '{q_task}'
 
-Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null
+Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
 """
-        res = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=10,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
+        res = _run_powershell(ps_cmd, timeout=10)
 
+        # Siempre limpiamos la BD, aunque Windows falle
         _clear_schedule_settings()
 
         if res.returncode != 0:
-            err = res.stderr.strip() or res.stdout.strip()
+            err = (res.stderr or res.stdout or "").strip()
             return False, f"Error al cancelar la tarea en Windows: {err}"
 
         return True, "Programación de despliegue cancelada exitosamente."
+
     except Exception as e:
         logger.exception("Excepción en cancel_schedule")
         _clear_schedule_settings()
@@ -219,7 +259,6 @@ def get_schedule_status() -> dict:
 
     try:
         q_task = _ps_quote(TASK_NAME)
-        # Comprobación segura de NextRunTime contra [DateTime]::MinValue y supresión de warnings
         ps_cmd = f"""
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
@@ -234,27 +273,18 @@ if ($task) {{
         $nextRun = $info.NextRunTime.ToString('yyyy-MM-dd HH:mm:ss')
     }}
     [PSCustomObject]@{{
-        State = $task.State.ToString()
+        State       = $task.State.ToString()
         NextRunTime = $nextRun
-        WakeToRun = $task.Settings.WakeToRun
+        WakeToRun   = $task.Settings.WakeToRun
     }} | ConvertTo-Json -Compress
 }} else {{
     Write-Output 'null'
 }}
 """
-        res = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=10,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
+        res = _run_powershell(ps_cmd, timeout=10)
+        output = (res.stdout or "").strip().lstrip("\ufeff")
 
-        output = res.stdout.strip().lstrip("\ufeff")
-
-        # 1. Confirmación positiva: la tarea NO existe en Windows
+        # 1. La tarea no existe en Windows
         if output == "null":
             if (
                 db.get_setting(SETTING_TARGET_TIME, "").strip()
@@ -263,28 +293,34 @@ if ($task) {{
                 _clear_schedule_settings()
             return status
 
-        # 2. Salida vacía o error transitorio de PowerShell: NO destruir configuración
+        # 2. Error o salida vacía → no tocamos la configuración
         if not output or res.returncode != 0:
             return status
 
-        data = json.loads(output)
+        try:
+            data = json.loads(output)
+        except json.JSONDecodeError:
+            logger.warning("Respuesta JSON inválida de PowerShell en get_schedule_status: %s", output)
+            return status
+
         state = str(data.get("State") or "").strip()
         next_run_raw = data.get("NextRunTime")
         next_run_str = "" if next_run_raw is None else str(next_run_raw).strip()
 
         now = datetime.now()
-        next_dt = None
+        next_dt: datetime | None = None
+
         if next_run_str:
+            # Priorizamos el formato ISO que forzamos en PowerShell
             for fmt in ("%Y-%m-%d %H:%M:%S", "%m/%d/%Y %H:%M:%S", "%d/%m/%Y %H:%M:%S"):
                 try:
                     next_dt = datetime.strptime(next_run_str, fmt)
                     next_run_str = next_dt.strftime("%Y-%m-%d %H:%M:%S")
                     break
-                except Exception:
-                    pass
+                except ValueError:
+                    continue
 
         is_future_run = bool(next_dt and next_dt > now)
-        # Margen de tolerancia de 5 minutos para tareas en proceso de disparo
         is_imminent = bool(next_dt and next_dt >= now - timedelta(minutes=5))
 
         db_target = db.get_setting(SETTING_TARGET_TIME, "").strip()
@@ -293,10 +329,10 @@ if ($task) {{
             try:
                 dt_db = datetime.strptime(db_target, "%Y-%m-%d %H:%M:%S")
                 db_future = dt_db > now
-            except Exception:
+            except ValueError:
                 db_future = False
 
-        # Lógica de estado no destructiva con control de expiración
+        # Decisión de estado (no destructiva)
         if state == "Running":
             status["is_scheduled"] = True
             status["next_run"] = "En ejecución..."
@@ -308,7 +344,7 @@ if ($task) {{
                 status["is_scheduled"] = True
                 status["next_run"] = next_run_str or db_target
             else:
-                # Tarea Ready pero claramente vencida hace más de 5 minutos
+                # Tarea Ready pero claramente vencida
                 cancel_schedule()
                 status["is_scheduled"] = False
                 status["next_run"] = ""
@@ -317,38 +353,36 @@ if ($task) {{
             status["is_scheduled"] = False
             status["next_run"] = ""
         else:
-            # Estado desconocido: no destruir, pero no marcar activa
+            # Estado desconocido: no destruimos, pero no marcamos como activa
             status["is_scheduled"] = False
             status["next_run"] = ""
 
+        # Cargar siempre los datos de la BD cuando la tarea se considera activa
         if status["is_scheduled"]:
             raw_pids = db.get_setting(SETTING_PROJECTS, "")
+            clean_pids: list[int] = []
             if raw_pids:
                 try:
                     pids = json.loads(raw_pids)
-                except Exception:
-                    pids = []
+                    if isinstance(pids, list):
+                        for pid in pids:
+                            try:
+                                clean_pids.append(int(pid))
+                            except (TypeError, ValueError):
+                                continue
+                except (json.JSONDecodeError, TypeError):
+                    clean_pids = []
 
-                if not isinstance(pids, list):
-                    pids = []
+            status["project_ids"] = clean_pids
 
-                clean_pids = []
-                for pid in pids:
-                    try:
-                        clean_pids.append(int(pid))
-                    except (TypeError, ValueError):
-                        pass
-
-                status["project_ids"] = clean_pids
-
-                names = []
-                for pid in clean_pids:
-                    p = db.get_project(pid)
-                    if isinstance(p, dict):
-                        name = p.get("name")
-                        if name:
-                            names.append(name)
-                status["project_names"] = names
+            names = []
+            for pid in clean_pids:
+                p = db.get_project(pid)
+                if isinstance(p, dict):
+                    name = p.get("name")
+                    if name:
+                        names.append(name)
+            status["project_names"] = names
 
             status["suspend_after"] = db.get_setting(SETTING_SUSPEND, "1") == "1"
             status["screen_off"] = db.get_setting(SETTING_SCREEN_OFF, "1") == "1"
@@ -367,5 +401,5 @@ def get_last_scheduled_result() -> dict | None:
     try:
         data = json.loads(raw)
         return data if isinstance(data, dict) else None
-    except Exception:
+    except (json.JSONDecodeError, TypeError):
         return None
