@@ -52,15 +52,19 @@ def schedule_deploy(
             except ValueError:
                 return False, f"Formato de fecha inválido: {target_date}. Use YYYY-MM-DD."
         else:
-            # Calculate next occurrence
             candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
             if candidate <= now:
                 candidate += timedelta(days=1)
             run_dt = candidate
 
-        # Format for PowerShell: MM/dd/yyyy HH:mm:ss
-        ps_dt_str = run_dt.strftime("%m/%d/%Y %H:%M:%S")
         display_str = run_dt.strftime("%Y-%m-%d %I:%M %p")
+
+        # Validación estricta: nunca permitir programar fechas pasadas
+        if run_dt <= now:
+            return False, f"La fecha y hora elegida ({display_str}) ya pasó. Selecciona una fecha u hora futura."
+
+        if not project_ids:
+            return False, "No se seleccionó ningún proyecto para desplegar."
 
         # Save configuration in DB
         db.set_setting(SETTING_PROJECTS, json.dumps(project_ids))
@@ -72,10 +76,10 @@ def schedule_deploy(
         runner_dir = os.path.dirname(runner_script)
         python_exe = get_python_exe()
 
-        # Build PowerShell command to register task
-        # Action runs python headless
-        # Use explicit numeric parameters for Get-Date to avoid culture/locale date parsing errors
+        # Forzar UTF-8 en PowerShell y en Python para evitar UnicodeDecodeError con tildes
         ps_cmd = f"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::InputEncoding  = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
 $taskName = '{TASK_NAME}'
 Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
@@ -83,13 +87,17 @@ Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Silent
 $action = New-ScheduledTaskAction -Execute '{python_exe}' -Argument '"{runner_script}"' -WorkingDirectory '{runner_dir}'
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date -Year {run_dt.year} -Month {run_dt.month} -Day {run_dt.day} -Hour {run_dt.hour} -Minute {run_dt.minute} -Second 0)
 $settings = New-ScheduledTaskSettingsSet -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -Priority 4 -ExecutionTimeLimit (New-TimeSpan -Hours 2)
-Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Description 'Deploy Manager Despliegue Nocturno Automatico' -Force
+$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Deploy Manager Despliegue Nocturno Automatico' -Force
 """
 
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
@@ -108,6 +116,8 @@ def cancel_schedule() -> tuple[bool, str]:
     """Cancels and deletes the scheduled task from Windows Task Scheduler."""
     try:
         ps_cmd = f"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::InputEncoding  = [System.Text.Encoding]::UTF8
 $taskName = '{TASK_NAME}'
 Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
 """
@@ -115,13 +125,17 @@ Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Silent
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
 
-        # Clear settings in DB
+        # Clear settings in DB completely (sin dejar ajustes fantasmas)
         db.set_setting(SETTING_PROJECTS, "")
         db.set_setting(SETTING_TARGET_TIME, "")
+        db.set_setting(SETTING_SUSPEND, "1")
+        db.set_setting(SETTING_SCREEN_OFF, "1")
 
         return True, "Programación de despliegue cancelada exitosamente."
     except Exception as e:
@@ -145,6 +159,8 @@ def get_schedule_status() -> dict:
 
     try:
         ps_cmd = f"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::InputEncoding  = [System.Text.Encoding]::UTF8
 $task = Get-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue
 if ($task) {{
     $info = Get-ScheduledTaskInfo -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue
@@ -161,6 +177,8 @@ if ($task) {{
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
@@ -200,19 +218,17 @@ if ($task) {{
                 status["is_scheduled"] = True
                 status["next_run"] = next_run_str
             else:
-                # La tarea ya corrió, terminó o expiró sin próxima fecha. Limpiar tarea huérfana de Windows y DB
+                # Si la tarea expiró o terminó, limpiar
                 cancel_schedule()
                 status["is_scheduled"] = False
                 status["next_run"] = ""
 
             if status["is_scheduled"]:
-                # Read saved projects from DB
                 raw_pids = db.get_setting(SETTING_PROJECTS, "")
                 if raw_pids:
                     try:
                         pids = json.loads(raw_pids)
                         status["project_ids"] = pids
-                        # Resolve project names
                         names = []
                         for pid in pids:
                             p = db.get_project(pid)
@@ -225,8 +241,8 @@ if ($task) {{
                 status["suspend_after"] = db.get_setting(SETTING_SUSPEND, "1") == "1"
                 status["screen_off"] = db.get_setting(SETTING_SCREEN_OFF, "1") == "1"
 
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[get_schedule_status Aviso] {e}")
 
     return status
 
