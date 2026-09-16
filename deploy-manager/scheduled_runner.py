@@ -187,4 +187,33 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import traceback
+    try:
+        main()
+    except Exception as fatal_exc:
+        tb = traceback.format_exc()
+        try:
+            logs_d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+            os.makedirs(logs_d, exist_ok=True)
+            crash_p = os.path.join(logs_d, "crash_nocturno.log")
+            with open(crash_p, "w", encoding="utf-8") as f_crash:
+                f_crash.write(f"FATAL ERROR EN DESPLIEGUE NOCTURNO:\n{tb}\n")
+            
+            # Intentar registrar en base de datos para que la interfaz alerte al usuario
+            db.init_db()
+            err_data = {
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "finish_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "duration": "0:00:00",
+                "success": False,
+                "projects": [],
+                "log_file": crash_p,
+                "version": "ERROR",
+                "error": str(fatal_exc),
+            }
+            db.set_setting(scheduler_service.SETTING_LAST_RESULT, json.dumps(err_data))
+        except Exception:
+            pass
+        finally:
+            scheduler_service.cancel_schedule()
+            restore_sleep()
