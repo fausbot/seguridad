@@ -4,6 +4,7 @@ ui/app.py — Main application window for Deploy Manager.
 import customtkinter as ctk
 import tkinter as tk
 from tkinter import messagebox
+from datetime import datetime
 import threading
 
 import db
@@ -386,6 +387,16 @@ class DetailPanel(ctk.CTkFrame):
             self._on_license()
 
 
+def _format_compact_dt(dt_str: str) -> str:
+    if not dt_str or dt_str == "—":
+        return "—"
+    try:
+        dt = datetime.strptime(dt_str.strip(), "%Y-%m-%d %H:%M:%S")
+        return dt.strftime("%d/%m %H:%M")
+    except Exception:
+        return dt_str[:16]
+
+
 # ── Main Window ──────────────────────────────────────────────────────────────
 
 class DeployManagerApp(ctk.CTk):
@@ -429,81 +440,20 @@ class DeployManagerApp(ctk.CTk):
         toolbar.pack(fill="x", side="top")
         toolbar.pack_propagate(False)
 
-        # Logo / title
-        ctk.CTkLabel(toolbar, text="🚀", font=(T.FONT_FAMILY, 20)).pack(
-            side="left", padx=(10, 4), pady=10)
-        ctk.CTkLabel(toolbar, text="Deploy Manager",
-                     font=(T.FONT_FAMILY, 16, "bold"), text_color=T.TEXT_PRI).pack(
-            side="left", padx=(0, 10), pady=10)
-
-        # Status badge
-        self.lbl_status = ctk.CTkLabel(toolbar, text="🟢 Listo",
-                                       font=T.FONT_SMALL, text_color=T.SUCCESS)
-        self.lbl_status.pack(side="left", padx=4)
-
-        # Schedule indicator badge
-        self.lbl_schedule_badge = ctk.CTkLabel(toolbar, text="",
-                                               font=(T.FONT_FAMILY, 10, "bold"), text_color="#a5b4fc")
-        self.lbl_schedule_badge.pack(side="left", padx=4)
-
-        # Current project indicator (hidden until deploy starts)
-        self.lbl_current_project = ctk.CTkLabel(
-            toolbar, text="",
-            font=(T.FONT_FAMILY, 13, "bold"), text_color=T.WARNING
-        )
-        # NOTE: NOT packed here — removed from toolbar, now in banner below
-
-        # ── Version widget ──────────────────────────────────────────────────
-        ver_frame = ctk.CTkFrame(toolbar, fg_color=T.BG_INPUT, corner_radius=8)
-        ver_frame.pack(side="left", padx=(10, 0), pady=10)
-
-        ctk.CTkLabel(
-            ver_frame, text="🏷 v",
-            font=(T.FONT_FAMILY, 14, "bold"), text_color=T.TEXT_SEC
-        ).pack(side="left", padx=(8, 2), pady=3)
-
-        self.var_version = tk.StringVar(value=db.get_setting(db.APP_VERSION_KEY, "1.0.0"))
-        self.entry_version = ctk.CTkEntry(
-            ver_frame,
-            textvariable=self.var_version,
-            width=78, height=30,
-            font=(T.FONT_FAMILY, 16, "bold"),
-            text_color=T.ACCENT,
-            fg_color="transparent",
-            border_width=0,
-        )
-        self.entry_version.pack(side="left", padx=(0, 2))
-
-        ctk.CTkButton(
-            ver_frame, text="💾", width=30, height=30,
-            fg_color="transparent", hover_color=T.ACCENT,
-            text_color=T.TEXT_SEC, corner_radius=6,
-            font=(T.FONT_FAMILY, 14),
-            command=self._save_version,
-        ).pack(side="left", padx=(0, 4))
-
-        # Last global deploy timestamp
-        last_global = db.get_setting(db.LAST_GLOBAL_DEPLOY_KEY, "—")
-        self.lbl_last_global = ctk.CTkLabel(
-            toolbar, text=f"Último: {last_global}",
-            font=T.FONT_SMALL, text_color=T.MUTED
-        )
-        self.lbl_last_global.pack(side="left", padx=(8, 0), pady=10)
-
-        # Right buttons & switch
+        # 1. CONTROLES DE ACCIÓN A LA DERECHA (SE EMPACAN PRIMERO PARA PRIORIDAD ABSOLUTA EN CUALQUIER PANTALLA)
         right = ctk.CTkFrame(toolbar, fg_color="transparent")
-        right.pack(side="right", padx=8, pady=8)
+        right.pack(side="right", padx=10, pady=8)
 
         # Botón 1: Despliegue Inmediato
         self.btn_deploy_all = ctk.CTkButton(
-            right, text="▶  Deploy", width=115, height=36,
+            right, text="▶  Deploy", width=105, height=36,
             fg_color=T.ACCENT, hover_color=T.ACCENT_HOV,
             text_color="white", corner_radius=8, font=T.FONT_H2,
             command=self._deploy_selected,
         )
         self.btn_deploy_all.pack(side="right", padx=(6, 0))
 
-        # Botón 2: Programar
+        # Botón 2: Programador Nocturno
         self.btn_schedule = ctk.CTkButton(
             right, text="⏰  Programar", width=115, height=36,
             fg_color="#4f46e5", hover_color="#4338ca",
@@ -512,30 +462,86 @@ class DeployManagerApp(ctk.CTk):
         )
         self.btn_schedule.pack(side="right", padx=(6, 0))
 
-        # Switch: Parar si hay error en el deploy (en 2 líneas explicativas)
-        err_frame = ctk.CTkFrame(right, fg_color="transparent")
-        err_frame.pack(side="right", padx=(8, 6), pady=2)
+        # Switch protegido en cápsula: Parar si hay error en el deploy
+        err_card = ctk.CTkFrame(
+            right, fg_color="#1e2640", corner_radius=8,
+            border_width=1, border_color="#334155"
+        )
+        err_card.pack(side="right", padx=(6, 4), pady=2)
 
-        ctk.CTkLabel(
-            err_frame,
-            text="Parar si hay error\nen el deploy",
-            font=(T.FONT_FAMILY, 9, "bold"),
+        self.sw_stop_error = ctk.CTkSwitch(
+            err_card,
+            text="Parar si falla deploy",
+            font=(T.FONT_FAMILY, 10, "bold"),
             text_color=T.TEXT_SEC,
-            justify="right",
-            anchor="e",
-        ).pack(side="left", padx=(0, 6))
-
-        ctk.CTkSwitch(
-            err_frame,
-            text="",
             variable=self.var_stop_on_error,
-            width=38,
+            width=36,
             height=18,
             fg_color=T.MUTED,
             progress_color=T.ERROR,
             button_color=T.TEXT_PRI,
             button_hover_color=T.ERROR,
-        ).pack(side="left")
+        )
+        self.sw_stop_error.pack(padx=8, pady=5)
+
+        # 2. INFORMACIÓN A LA IZQUIERDA
+        # Logo / title
+        ctk.CTkLabel(toolbar, text="🚀", font=(T.FONT_FAMILY, 20)).pack(
+            side="left", padx=(10, 4), pady=10)
+        ctk.CTkLabel(toolbar, text="Deploy Manager",
+                     font=(T.FONT_FAMILY, 16, "bold"), text_color=T.TEXT_PRI).pack(
+            side="left", padx=(0, 8), pady=10)
+
+        # Status badge
+        self.lbl_status = ctk.CTkLabel(toolbar, text="🟢 Listo",
+                                       font=T.FONT_SMALL, text_color=T.SUCCESS)
+        self.lbl_status.pack(side="left", padx=4)
+
+        # Schedule indicator badge (objeto mantenido para compatibilidad)
+        self.lbl_schedule_badge = ctk.CTkLabel(toolbar, text="")
+
+        # Current project indicator (hidden until deploy starts)
+        self.lbl_current_project = ctk.CTkLabel(
+            toolbar, text="",
+            font=(T.FONT_FAMILY, 13, "bold"), text_color=T.WARNING
+        )
+
+        # Version widget
+        ver_frame = ctk.CTkFrame(toolbar, fg_color=T.BG_INPUT, corner_radius=8)
+        ver_frame.pack(side="left", padx=(8, 0), pady=10)
+
+        ctk.CTkLabel(
+            ver_frame, text="🏷 v",
+            font=(T.FONT_FAMILY, 13, "bold"), text_color=T.TEXT_SEC
+        ).pack(side="left", padx=(6, 2), pady=3)
+
+        self.var_version = tk.StringVar(value=db.get_setting(db.APP_VERSION_KEY, "1.0.0"))
+        self.entry_version = ctk.CTkEntry(
+            ver_frame,
+            textvariable=self.var_version,
+            width=70, height=28,
+            font=(T.FONT_FAMILY, 14, "bold"),
+            text_color=T.ACCENT,
+            fg_color="transparent",
+            border_width=0,
+        )
+        self.entry_version.pack(side="left", padx=(0, 2))
+
+        ctk.CTkButton(
+            ver_frame, text="💾", width=28, height=28,
+            fg_color="transparent", hover_color=T.ACCENT,
+            text_color=T.TEXT_SEC, corner_radius=6,
+            font=(T.FONT_FAMILY, 13),
+            command=self._save_version,
+        ).pack(side="left", padx=(0, 3))
+
+        # Last global deploy timestamp
+        last_global = db.get_setting(db.LAST_GLOBAL_DEPLOY_KEY, "—")
+        self.lbl_last_global = ctk.CTkLabel(
+            toolbar, text=f"Último: {_format_compact_dt(last_global)}",
+            font=T.FONT_SMALL, text_color=T.MUTED
+        )
+        self.lbl_last_global.pack(side="left", padx=(8, 0), pady=10)
 
         # ── Deploy banner (overlay sobre el body durante deploy) ─────────
         self.deploy_banner = ctk.CTkFrame(
@@ -655,7 +661,7 @@ class DeployManagerApp(ctk.CTk):
 
         count = len(projects)
         self.lbl_status.configure(
-            text=f"🟢 {count} proyecto{'s' if count != 1 else ''} registrado{'s' if count != 1 else ''}"
+            text=f"🟢 {count} proyecto{'s' if count != 1 else ''}"
         )
 
     def _toggle_global_flag(self, flag_name: str):
@@ -879,25 +885,25 @@ class DeployManagerApp(ctk.CTk):
         self._schedule_dlg = None
 
     def _update_schedule_badge(self):
-        """Refreshes the badge and button status according to current Task Scheduler state."""
+        """Refreshes the button status according to current Task Scheduler state."""
         try:
             status = scheduler_service.get_schedule_status()
             if status.get("is_scheduled"):
                 next_run = status.get("next_run", "")
+                hora_str = ""
                 try:
                     dt_r = datetime.strptime(next_run, "%Y-%m-%d %H:%M:%S")
-                    next_run_disp = dt_r.strftime("%d/%m %I:%M %p")
+                    hora_str = dt_r.strftime("%I:%M %p")
                 except Exception:
-                    next_run_disp = next_run
-                self.lbl_schedule_badge.configure(text=f"⏰ {next_run_disp}")
+                    hora_str = ""
+                txt_btn = f"⏰  {hora_str}" if hora_str else "⏰  Programado"
                 self.btn_schedule.configure(
-                    text="⏰  Programado",
+                    text=txt_btn,
                     fg_color="#312e81",
                     hover_color="#3730a3",
                     text_color="#c7d2fe"
                 )
             else:
-                self.lbl_schedule_badge.configure(text="")
                 self.btn_schedule.configure(
                     text="⏰  Programar",
                     fg_color="#4f46e5",
@@ -940,7 +946,7 @@ class DeployManagerApp(ctk.CTk):
                     self._update_schedule_badge()
                     last_global = db.get_setting(db.LAST_GLOBAL_DEPLOY_KEY, "")
                     if last_global:
-                        self.lbl_last_global.configure(text=f"Último deploy: {last_global}")
+                        self.lbl_last_global.configure(text=f"Último: {_format_compact_dt(last_global)}")
                     self._show_last_nightly_notice()
             else:
                 self._update_schedule_badge()
