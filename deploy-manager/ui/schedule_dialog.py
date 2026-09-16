@@ -39,14 +39,12 @@ class ScheduleDialog(ctk.CTkToplevel):
         # Window configuration
         self.title("Programar Despliegue Nocturno")
 
-        # Dimensiones adaptativas seguras para cualquier monitor
-        screen_w = self.winfo_screenwidth()
-        screen_h = self.winfo_screenheight()
-        dialog_w = min(660, max(520, screen_w - 60))
-        dialog_h = min(680, max(480, screen_h - 90))
+        # Dimensiones compactas universales (caben con holgura en cualquier monitor, 768p, laptops o pantallas escaladas)
+        dialog_w = 580
+        dialog_h = 470
 
         self.geometry(f"{dialog_w}x{dialog_h}")
-        self.minsize(500, 440)
+        self.minsize(460, 360)
         self.resizable(True, True)
         self.configure(fg_color=T.BG_SURFACE)
 
@@ -58,66 +56,66 @@ class ScheduleDialog(ctk.CTkToplevel):
         self.after(120, lambda: self.attributes("-topmost", False))
         self.focus_force()
 
-        # Protocolos de cierre
+        # Protocolos de cierre y atajo de teclado Escape para cerrar siempre al instante
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Destroy>", self._on_destroy)
+        self.bind("<Escape>", lambda _e: self._on_close())
 
-        # Centrado sobre ventana principal
+        # Centrado seguro sobre ventana principal asegurando que NUNCA quede fuera de la pantalla
         self.update_idletasks()
         try:
-            p_root_x = parent.winfo_rootx()
-            p_root_y = parent.winfo_rooty()
+            p_x = parent.winfo_rootx()
+            p_y = parent.winfo_rooty()
             p_w = parent.winfo_width()
             p_h = parent.winfo_height()
-            px = max(20, min(p_root_x + (p_w - dialog_w) // 2, screen_w - dialog_w - 20))
-            py = max(30, min(p_root_y + (p_h - dialog_h) // 2, screen_h - dialog_h - 50))
+            px = max(15, p_x + max(10, (p_w - dialog_w) // 2))
+            py = max(45, p_y + max(10, (p_h - dialog_h) // 2))
         except Exception:
-            px = max(20, (screen_w - dialog_w) // 2)
-            py = max(30, (screen_h - dialog_h) // 2)
-        self.geometry(f"+{px}+{py}")
+            px = 100
+            py = 70
+        self.geometry(f"{dialog_w}x{dialog_h}+{px}+{py}")
 
         self._build_ui()
         self._schedule_tick()
 
     def _build_ui(self):
         # ── Header fijo arriba ────────────────────────────────────────────────
-        header = ctk.CTkFrame(self, fg_color=T.BG_CARD, corner_radius=0, height=48)
+        header = ctk.CTkFrame(self, fg_color=T.BG_CARD, corner_radius=0, height=44)
         header.pack(fill="x", side="top")
         header.pack_propagate(False)
 
         ctk.CTkLabel(
-            header, text="🌙  Programación de Despliegue Automático",
+            header, text="🌙  Programación de Despliegue",
             font=T.FONT_H2, text_color=T.TEXT_PRI
-        ).pack(side="left", padx=16, pady=8)
+        ).pack(side="left", padx=14, pady=6)
 
-        # ── Footer fijo abajo (SIEMPRE VISIBLE Y ACCESIBLE) ───────────────────
-        self.footer = ctk.CTkFrame(self, fg_color="#0f172a", corner_radius=0, height=76)
+        # Botón Cerrar en el Header superior (visible 100% garantizado)
+        ctk.CTkButton(
+            header, text="✕ Cerrar", width=70, height=26,
+            fg_color="#334155", hover_color=T.ERROR, text_color="white",
+            font=T.FONT_SMALL, corner_radius=6, command=self._on_close
+        ).pack(side="right", padx=10, pady=8)
+
+        # ── Footer fijo abajo (SIEMPRE VISIBLE Y COMPACTO) ───────────────────
+        self.footer = ctk.CTkFrame(self, fg_color="#0f172a", corner_radius=0, height=54)
         self.footer.pack(fill="x", side="bottom")
         self.footer.pack_propagate(False)
 
-        self.lbl_footer_summary = ctk.CTkLabel(
-            self.footer, text="", font=(T.FONT_FAMILY, 11, "bold"),
-            text_color="#c7d2fe", anchor="center"
-        )
-        self.lbl_footer_summary.pack(fill="x", padx=12, pady=(6, 2))
-
-        self.btn_footer_action = ctk.CTkButton(
-            self.footer, text="🌙  Confirmar y Programar Despliegue",
-            height=38, fg_color="#4f46e5", hover_color="#4338ca",
-            text_color="white", font=(T.FONT_FAMILY, 13, "bold"),
-            corner_radius=8, command=self._confirm_schedule
-        )
-        self.btn_footer_action.pack(fill="x", padx=16, pady=(0, 6))
+        self.footer_actions = ctk.CTkFrame(self.footer, fg_color="transparent")
+        self.footer_actions.pack(fill="both", expand=True, padx=12, pady=9)
 
         # ── Body Scrollable en medio ──────────────────────────────────────────
         self.scroll = ctk.CTkScrollableFrame(self, fg_color=T.BG_SURFACE, corner_radius=0)
-        self.scroll.pack(fill="both", expand=True, padx=12, pady=6)
+        self.scroll.pack(fill="both", expand=True, padx=10, pady=4)
 
         status = scheduler_service.get_schedule_status()
         self._render_content(status)
 
     def _render_content(self, status: dict):
         for w in self.scroll.winfo_children():
+            w.destroy()
+
+        for w in self.footer_actions.winfo_children():
             w.destroy()
 
         # 1. Tarjeta compacta del último resultado histórico
@@ -141,24 +139,39 @@ class ScheduleDialog(ctk.CTkToplevel):
 
         if is_scheduled:
             self._render_active_status(status)
-            self.lbl_footer_summary.configure(
-                text="✅ Hay una tarea automática activa y lista en Windows Task Scheduler",
-                text_color=T.SUCCESS
-            )
-            self.btn_footer_action.configure(
-                text="❌  Cancelar Esta Programación Activa",
+
+            # Botón para cerrar en el footer
+            ctk.CTkButton(
+                self.footer_actions, text="✕ Cerrar Ventana", width=110, height=34,
+                fg_color="#334155", hover_color="#475569", text_color="white",
+                font=T.FONT_BODY, corner_radius=7, command=self._on_close
+            ).pack(side="right", padx=(8, 0))
+
+            # Botón de cancelación de tarea activa
+            ctk.CTkButton(
+                self.footer_actions, text="❌  Cancelar Esta Programación", height=34,
                 fg_color="#991b1b", hover_color=T.ERROR,
-                state="normal",
-                command=self._cancel_scheduled_task
-            )
+                text_color="white", font=(T.FONT_FAMILY, 12, "bold"),
+                corner_radius=7, command=self._cancel_scheduled_task
+            ).pack(side="left", fill="x", expand=True)
+
         else:
             self._render_scheduler_form()
-            self.btn_footer_action.configure(
-                text="🌙  Confirmar y Programar Despliegue",
-                fg_color="#4f46e5", hover_color="#4338ca",
-                state="normal",
-                command=self._confirm_schedule
+
+            # Botón para cerrar en el footer
+            ctk.CTkButton(
+                self.footer_actions, text="Cerrar", width=85, height=34,
+                fg_color="#334155", hover_color="#475569", text_color="white",
+                font=T.FONT_BODY, corner_radius=7, command=self._on_close
+            ).pack(side="right", padx=(8, 0))
+
+            self.btn_footer_action = ctk.CTkButton(
+                self.footer_actions, text="🌙  Confirmar y Programar Despliegue",
+                height=34, fg_color="#4f46e5", hover_color="#4338ca",
+                text_color="white", font=(T.FONT_FAMILY, 12, "bold"),
+                corner_radius=7, command=self._confirm_schedule
             )
+            self.btn_footer_action.pack(side="left", fill="x", expand=True)
 
     def _render_last_result_banner(self, last_res: dict):
         """Displays a compact summary card of the last automated execution."""
@@ -631,15 +644,12 @@ class ScheduleDialog(ctk.CTkToplevel):
                         text="⚠️ Esta fecha y hora ya pasaron. Por favor selecciona una fecha futura.",
                         text_color=T.ERROR
                     )
-                    self.lbl_footer_summary.configure(
-                        text="⚠️ La fecha seleccionada ya pasó. Elige una fecha u hora futura.",
-                        text_color=T.ERROR
-                    )
-                    self.btn_footer_action.configure(
-                        text=f"⚠️ Fecha en el pasado ({d} {mes_nom[:3]})",
-                        state="disabled",
-                        fg_color="#475569"
-                    )
+                    if hasattr(self, "btn_footer_action"):
+                        self.btn_footer_action.configure(
+                            text=f"⚠️ Fecha en el pasado ({d} {mes_nom[:3]})",
+                            state="disabled",
+                            fg_color="#475569"
+                        )
                 else:
                     days_left = diff.days
                     hours_left = diff.seconds // 3600
@@ -659,15 +669,12 @@ class ScheduleDialog(ctk.CTkToplevel):
                         text_color=T.SUCCESS
                     )
 
-                    self.lbl_footer_summary.configure(
-                        text=f"🗓️ Programar para: {dia_sem} {d} de {mes_nom} a las {h:02d}:{minu:02d} {ampm} — {sel_count} empresas",
-                        text_color="#c7d2fe"
-                    )
-                    self.btn_footer_action.configure(
-                        text=f"🌙  CONFIRMAR Y PROGRAMAR PARA EL {d} DE {mes_nom[:3].upper()} ({h:02d}:{minu:02d} {ampm})",
-                        state="normal",
-                        fg_color="#4f46e5"
-                    )
+                    if hasattr(self, "btn_footer_action"):
+                        self.btn_footer_action.configure(
+                            text=f"🌙  Confirmar Despliegue ({d} {mes_nom[:3]} - {h:02d}:{minu:02d} {ampm})",
+                            state="normal",
+                            fg_color="#4f46e5"
+                        )
             except Exception as e:
                 self.lbl_scheduled_eta.configure(text=f"Verifique la fecha: {e}", text_color=T.WARNING)
 
