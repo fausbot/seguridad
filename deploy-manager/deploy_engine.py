@@ -53,11 +53,38 @@ def _write_cors_temp_file() -> str:
     return path
 
 
-def _generate_bat(project: dict, new_version: str = "") -> str:
+def _inject_version_to_env(env_path: str, root_env_path: str, new_version: str):
+    """Updates or appends VITE_APP_VERSION in both .env files directly and safely in Python."""
+    if not new_version:
+        return
+    for path in set([env_path, root_env_path]):
+        if not path or not os.path.exists(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+            found = False
+            new_lines = []
+            for line in lines:
+                if line.strip().startswith("VITE_APP_VERSION="):
+                    new_lines.append(f"VITE_APP_VERSION={new_version}\n")
+                    found = True
+                else:
+                    new_lines.append(line)
+            if not found:
+                if new_lines and not new_lines[-1].endswith("\n"):
+                    new_lines[-1] += "\n"
+                new_lines.append(f"VITE_APP_VERSION={new_version}\n")
+            with open(path, "w", encoding="utf-8") as f:
+                f.writelines(new_lines)
+        except Exception as e:
+            print(f"[Aviso] No se pudo inyectar versión en {path}: {e}")
+
+
+def _generate_bat(project: dict, cors_file: str = "") -> str:
     """
     Produces a BAT script based on the project's config,
     replicating the original DEPLOY_VERTIAGUAS.bat logic.
-    If new_version is provided, injects VITE_APP_VERSION into the root .env.
     """
     name           = project["name"]
     firebase_id    = project["firebase_id"]
@@ -69,36 +96,9 @@ def _generate_bat(project: dict, new_version: str = "") -> str:
     host_line  = f'call firebase deploy --only hosting --project {firebase_id} --non-interactive' if project["deploy_hosting"] else "REM (hosting deploy skipped)"
     funcs_line = f'call firebase deploy --only functions --project {firebase_id} --non-interactive --force' if project["deploy_functions"] else "REM (functions deploy skipped)"
 
-    # PowerShell snippet that replaces or appends VITE_APP_VERSION in .env
-    if new_version:
-        env_root = project_root.replace("\\", "\\\\")
-        src_env = env_path.replace("\\", "\\\\")
-        version_step = f"""
-REM 3b. Inyectar version en .env raiz y en el .env del cliente
-echo [v] Inyectando VITE_APP_VERSION={new_version} en .env raiz y origen...
-powershell -NoProfile -Command "\
-  $files = @('{env_root}\\\\.env', '{src_env}'); \
-  foreach ($f in $files) {{ \
-    $lines = if (Test-Path $f) {{ Get-Content $f }} else {{ @() }}; \
-    $found = $false; \
-    $lines = $lines | ForEach-Object {{ \
-      if ($_ -match '^VITE_APP_VERSION=') {{ \
-        $found = $true; 'VITE_APP_VERSION={new_version}' \
-      }} else {{ $_ }} \
-    }}; \
-    if (-not $found) {{ $lines += 'VITE_APP_VERSION={new_version}' }}; \
-    $lines | Set-Content $f \
-  }}"
-"""
-    else:
-        version_step = ""
-
-    # CORS step — only if bucket is defined and apply_cors is enabled
-    if apply_cors and storage_bucket:
-        # Normalize: add gs:// prefix if missing
+    # CORS step — only if bucket is defined, apply_cors is enabled, and cors_file is provided
+    if apply_cors and storage_bucket and cors_file:
         bucket_uri = storage_bucket if storage_bucket.startswith('gs://') else f'gs://{storage_bucket}'
-        # Write JSON from Python (avoids BAT/cmd quoting issues with double quotes)
-        cors_file = _write_cors_temp_file()
         cors_step = f"""
 REM 5b. Aplicar reglas CORS al bucket de Storage
 echo [CORS] Aplicando reglas CORS a {bucket_uri}...
@@ -108,7 +108,6 @@ if errorlevel 1 (
     echo [AVISO] Ejecuta: gcloud auth login
 ) else (
     echo [CORS] OK — Reglas CORS aplicadas a {bucket_uri}
-    del /f /q "{cors_file}"
 )
 """
     else:
@@ -135,7 +134,7 @@ cd /d "{project_root}"
 REM 3. Copiar .env a la raiz
 echo [1/4] Configurando variables de entorno (.env)...
 copy /Y "{env_path}" "{project_root}\\.env"
-{version_step}
+
 REM 4. Build
 echo [2/4] Construyendo la aplicacion (npm run build)...
 call npm run build
@@ -190,14 +189,16 @@ def run_deploy(
     Runs the deploy in a background thread.
     Calls on_line for each stdout/stderr line.
     Calls on_done when the process finishes.
-    If new_version is provided, it is injected into the project's root .env.
+    If new_version is provided, it is injected into the project's root .env and source .env.
     """
     # Patterns that indicate a critical failure even when exit code is 0
     _CRITICAL_ERROR_PATTERNS = [
         "has been suspended",
         "permission denied",
         "http error: 403",
-        "403",
+        "error 403",
+        "status 403",
+        "code 403",
         "failed to list functions",
         "accessdeniedexception",
         "error: request to",
@@ -205,16 +206,33 @@ def run_deploy(
     ]
 
     def _worker():
-        bat_content = _generate_bat(project, new_version=new_version)
-
-        # Write temp BAT
+        cors_file = None
         fd, bat_path = tempfile.mkstemp(suffix=".bat", prefix="deploy_")
         try:
+            # 1. Update version in .env files directly in Python
+            if new_version:
+                on_line(f"[v] Inyectando VITE_APP_VERSION={new_version} en .env...\n", "info")
+                root_env = os.path.join(project["project_root"], ".env")
+                _inject_version_to_env(project["env_path"], root_env, new_version)
+
+            # 2. Write temp CORS config if applicable
+            apply_cors = bool(project.get("apply_cors", True))
+            storage_bucket = (project.get("storage_bucket") or "").strip()
+            if apply_cors and storage_bucket:
+                cors_file = _write_cors_temp_file()
+
+            # 3. Generate and write temp BAT
+            bat_content = _generate_bat(project, cors_file=cors_file or "")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(bat_content)
 
             on_line(f"▶  Iniciando deploy de [{project['name']}]...\n", "info")
             on_line(f"   Script temporal: {bat_path}\n", "muted")
+
+            # Execute with BELOW_NORMAL_PRIORITY_CLASS to keep Windows 100% responsive
+            creationflags = subprocess.CREATE_NO_WINDOW
+            if os.name == "nt":
+                creationflags |= getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
 
             proc = subprocess.Popen(
                 ["cmd.exe", "/C", bat_path],
@@ -223,7 +241,7 @@ def run_deploy(
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                creationflags=subprocess.CREATE_NO_WINDOW,
+                creationflags=creationflags,
             )
 
             critical_error_found = False
@@ -267,6 +285,11 @@ def run_deploy(
             db.update_deploy_status(project["id"], "ERROR")
             on_done(False)
         finally:
+            if cors_file:
+                try:
+                    os.remove(cors_file)
+                except Exception:
+                    pass
             try:
                 os.remove(bat_path)
             except Exception:
