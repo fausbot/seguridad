@@ -884,7 +884,12 @@ class DeployManagerApp(ctk.CTk):
             status = scheduler_service.get_schedule_status()
             if status.get("is_scheduled"):
                 next_run = status.get("next_run", "")
-                self.lbl_schedule_badge.configure(text=f"⏰ Prog: {next_run}")
+                try:
+                    dt_r = datetime.strptime(next_run, "%Y-%m-%d %H:%M:%S")
+                    next_run_disp = dt_r.strftime("%d/%m %I:%M %p")
+                except Exception:
+                    next_run_disp = next_run
+                self.lbl_schedule_badge.configure(text=f"⏰ {next_run_disp}")
                 self.btn_schedule.configure(
                     text="⏰  Programado",
                     fg_color="#312e81",
