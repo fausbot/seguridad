@@ -29,12 +29,82 @@ def _ps_quote(s: str) -> str:
     return str(s).replace("'", "''")
 
 
+def _is_daemon_running() -> bool:
+    """Checks if nightly_daemon process is alive."""
+    pid_file = os.path.join(BASE_DIR, "nightly_daemon.pid")
+    if not os.path.exists(pid_file):
+        return False
+    try:
+        with open(pid_file, "r") as f:
+            pid = int(f.read().strip())
+        if os.name == "nt":
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            h_proc = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if h_proc:
+                exit_code = ctypes.c_ulong()
+                ctypes.windll.kernel32.GetExitCodeProcess(h_proc, ctypes.byref(exit_code))
+                ctypes.windll.kernel32.CloseHandle(h_proc)
+                return exit_code.value == 259  # STILL_ACTIVE
+            return False
+        else:
+            os.kill(pid, 0)
+            return True
+    except Exception:
+        return False
+
+
+def _start_nightly_daemon() -> None:
+    """Launches nightly_daemon.py as a detached background process."""
+    if _is_daemon_running():
+        return
+    _stop_nightly_daemon()
+    daemon_script = os.path.join(BASE_DIR, "nightly_daemon.py")
+    if not os.path.exists(daemon_script):
+        return
+    py_exe = get_python_exe()
+    try:
+        creationflags = 0
+        if os.name == "nt":
+            creationflags = subprocess.CREATE_NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+        subprocess.Popen(
+            [py_exe, daemon_script],
+            cwd=BASE_DIR,
+            creationflags=creationflags,
+            close_fds=True,
+        )
+        logger.info("nightly_daemon iniciado en segundo plano")
+    except Exception as e:
+        logger.warning("No se pudo iniciar nightly_daemon: %s", e)
+
+
+def _stop_nightly_daemon() -> None:
+    """Stops any running nightly_daemon process using its PID file."""
+    pid_file = os.path.join(BASE_DIR, "nightly_daemon.pid")
+    if os.path.exists(pid_file):
+        try:
+            with open(pid_file, "r") as f:
+                pid = int(f.read().strip())
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=5)
+            else:
+                os.kill(pid, 15)
+        except Exception:
+            pass
+        try:
+            if os.path.exists(pid_file):
+                os.remove(pid_file)
+        except Exception:
+            pass
+
+
 def _clear_schedule_settings() -> None:
     """Clears scheduled task settings in SQLite DB without invoking PowerShell."""
     db.set_setting(SETTING_PROJECTS, "")
     db.set_setting(SETTING_TARGET_TIME, "")
     db.set_setting(SETTING_SUSPEND, "1")
     db.set_setting(SETTING_SCREEN_OFF, "1")
+    _stop_nightly_daemon()
 
 
 def get_python_runner_path() -> str:
@@ -189,6 +259,8 @@ Register-ScheduledTask `
             db.set_setting(SETTING_TARGET_TIME, run_dt.strftime("%Y-%m-%d %H:%M:%S"))
             db.set_setting(SETTING_SUSPEND, "1" if suspend_after else "0")
             db.set_setting(SETTING_SCREEN_OFF, "1" if screen_off else "0")
+            # Iniciar daemon de guardia en segundo plano para Modern Standby (S0)
+            _start_nightly_daemon()
         except Exception as e:
             logger.exception("Error guardando settings de programación en base de datos")
             # Intentamos limpiar la tarea de Windows para no dejar estado inconsistente
@@ -227,8 +299,9 @@ Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Silent
 """
         res = _run_powershell(ps_cmd, timeout=10)
 
-        # Siempre limpiamos la BD, aunque Windows falle
+        # Siempre limpiamos la BD y detenemos el daemon, aunque Windows falle
         _clear_schedule_settings()
+        _stop_nightly_daemon()
 
         if res.returncode != 0:
             err = (res.stderr or res.stdout or "").strip()
@@ -343,6 +416,9 @@ if ($task) {{
             if is_future_run or is_imminent or (next_dt is None and db_future):
                 status["is_scheduled"] = True
                 status["next_run"] = next_run_str or db_target
+                # Asegurar que el daemon esté activo si hay una tarea futura programada
+                if (is_future_run or db_future) and not _is_daemon_running():
+                    _start_nightly_daemon()
             else:
                 # Tarea Ready pero claramente vencida
                 cancel_schedule()

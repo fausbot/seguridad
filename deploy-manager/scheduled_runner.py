@@ -84,7 +84,10 @@ def main():
     log_file = open(log_path, "w", encoding="utf-8")
 
     def log(text: str):
-        print(text, end="")
+        try:
+            print(text, end="")
+        except Exception:
+            pass
         log_file.write(text)
         log_file.flush()
 
