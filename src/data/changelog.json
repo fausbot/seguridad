@@ -1,70 +1,90 @@
 {
   "versiones": [
     {
-      "version": "1.8.75",
+      "version": "1.9.1",
       "fecha": "Septiembre 2026",
       "destacado": true,
-      "resumen": "Optimizaciones críticas de rendimiento en redes móviles, salvaguarda de carga, aceleración WebGL y geolocalización ultra veloz.",
+      "resumen": "Gran hito de modernización: Suite completa de informes ejecutivos en PDF con membrete institucional y comparativa mensual adaptativa, exportador vectorial SVG/PNG HD de gráficas para presentaciones, analítica avanzada de recargos laborales, tablero gerencial WYSIWYG para Excel y geolocalización resiliente de doble proveedor.",
       "cambios": [
         {
-          "titulo": "Recuperación Activa de GPS en Segundo Plano (Online y Offline)",
-          "descripcion": "Si un registro de asistencia o visita en ruta se captura en interiores o zonas de señal satelital débil (0, 0), el sistema mantiene un rastreador en segundo plano durante 90 segundos. Al fijar los satélites, actualiza automáticamente Firestore e IndexedDB con las coordenadas y dirección resuelta en tiempo real.",
-          "categoria": "Geolocalización"
+          "titulo": "Optimización Ultrarrápida de Asistencia Móvil y Resiliencia en Redes Celulares",
+          "descripcion": "Optimización del motor de consulta de estado de turno en Dashboard y Modo Ruta: limita la descarga a los últimos 30 registros con timeout de 4.0 segundos en redes móviles 4G (reduciendo los tiempos de respuesta de varios segundos a milisegundos). Elimina falsos avisos de desconexión y bloqueos en la visualización de visitas a clientes, blindando además la sesión activa contra expulsiones involuntarias por latencia transitoria de red.",
+          "categoria": "Rendimiento y Conectividad"
         },
         {
-          "titulo": "Geocodificación Resiliente de Doble Proveedor y Caché",
-          "descripcion": "Integración de un proveedor de mapas secundario de alta velocidad (BigDataCloud Client API) ante latencia o límites de tasa de Nominatim (OpenStreetMap), junto con memoria de última ubicación conocida (hasta 2h) para sótanos y caché espacial de coordenadas.",
-          "categoria": "Geolocalización"
+          "titulo": "Compatibilidad Universal de Certificados de Habeas Data (Mac Safari y Windows)",
+          "descripcion": "Optimización del motor de impresión y generación de certificados legales en PDF: sincronización con el evento nativo afterprint para evitar cierres asíncronos prematuros en macOS, compatibilidad total con el motor WebKit de Safari (-webkit-print-color-adjust exacto) y saltos de página estándar con aislamiento de maquetación estática.",
+          "categoria": "Cumplimiento y Seguridad"
         },
         {
-          "titulo": "Fijación de Columna de Almuerzo en Informes Excel",
-          "descripcion": "Reubicación de la columna de Almuerzo a la posición fija D en los informes de Control Detallado y Consolidado, garantizando que su ubicación sea siempre predecible e independiente de la cantidad de visitas a clientes o segmentos.",
+          "titulo": "Generador de Informe Ejecutivo Gerencial en PDF con Membrete Corporativo",
+          "descripcion": "Nuevo motor de emisión de informes gerenciales tipo dossier para juntas directivas y gerencia: incorpora membrete institucional con logo corporativo, NIT, dirección, teléfono y representante legal. Cuenta con maquetación de imprenta (@media print) continua sin cortes de página indeseados y detección adaptativa inteligente (omite secciones de ruta para empresas con sedes de puesto fijo).",
+          "categoria": "Auditoría y Reportes"
+        },
+        {
+          "titulo": "Tabla Comparativa Mensual Adaptativa con Variaciones Automáticas",
+          "descripcion": "Cuadro comparativo gerencial consolidado (Mes Actual vs. Mes Anterior) con cálculo instantáneo de variaciones absolutas y porcentuales en horas laboradas, sobretiempos y recargos. Si la empresa no registra operación en ruta, adapta la estructura para mostrar métricas limpias y representativas.",
+          "categoria": "Auditoría y Reportes"
+        },
+        {
+          "titulo": "Selector Interactivo de Gráficas en PDF e Inserción de Alta Fidelidad",
+          "descripcion": "Panel de casillas que permite al administrador seleccionar qué gráficas incluir en el informe PDF antes de generarlo: Dona de Composición de Jornada, Dona de Recargos de Nómina, Barras Apiladas por Colaborador y Rendimiento en Rutas, integrándolas con nitidez de imprenta (300+ DPI).",
+          "categoria": "Auditoría y Reportes"
+        },
+        {
+          "titulo": "Exportación de Gráficas a SVG Vectorial (Word/PowerPoint) y PNG HD",
+          "descripcion": "Menú directo en cada gráfica del sistema para descargar en formato vectorial SVG puro (editable como formas nativas independientes en Word y PowerPoint sin pixelado) o en imagen de alta definición PNG (300 DPI) con membrete corporativo y fondo de imprenta.",
+          "categoria": "Auditoría y Reportes"
+        },
+        {
+          "titulo": "Analítica Avanzada de Recargos de Nómina y Barras Apiladas Dinámicas",
+          "descripcion": "Visualización gráfica discriminada por porcentajes de ley laboral: Diurno ordinario, Nocturno (35%), Dominical/Festivo (75% y 110%). Incluye gráfica de barras apiladas por colaborador con ordenamiento dinámico (Mayor Recargo Total, Mayor Nocturno, Mayor Festivo) y cuadros flotantes inteligentes sin vibración visual.",
+          "categoria": "Gestión Laboral"
+        },
+        {
+          "titulo": "Composición de Jornada Gerencial y Auditoría de Plantilla Completa",
+          "descripcion": "Dona general interactiva de distribución horaria de la empresa (Atención a Clientes, Traslados en Ruta y Almuerzos). Visualización ilimitada de toda la plantilla sin recortes, filtros rápidos de 10 Más / 10 Menos, tarjetas de líderes y buscador en tiempo real.",
+          "categoria": "Auditoría y Reportes"
+        },
+        {
+          "titulo": "Exportación Dinámica a Excel según Filtros y Columnas Visibles (WYSIWYG)",
+          "descripcion": "El botón de exportación ahora genera exactamente lo que el usuario ve en pantalla: si filtras colaboradores o escondes columnas, el Excel se ajusta a esa vista. Incluye menú para elegir entre 'Exportar Vista Actual' o 'Reporte Maestro Completo' con las 20 columnas consolidadas y fijación estricta de la columna de Almuerzo en la posición D.",
           "categoria": "Auditoría y Reportes"
         },
         {
           "titulo": "Auditoría Inteligente y Auto-Cierre de Visitas en Fin de Turno",
-          "descripcion": "Detección y cierre automático de visitas a clientes abiertas al registrar la salida de la jornada laboral (fijada 1 minuto antes). Incluye blindaje matemático en el motor de reportes para acotar intervalos al turno real, evitando desbordamientos de horas y nocturnas, con observaciones de auditoría automáticas en los informes de Excel.",
+          "descripcion": "Detección y cierre automático de visitas a clientes que hayan quedado abiertas al marcar la salida laboral (cerrándolas 1 minuto antes). Incluye salvaguarda matemática para evitar desbordamientos de horas y anotaciones de auditoría automáticas en los informes.",
           "categoria": "Auditoría y Reportes"
         },
         {
-          "titulo": "Salvaguarda contra Bloqueo en Red Móvil Lenta",
-          "descripcion": "Protección automática con temporizadores de 2.8s - 3.5s que evitan pantallas de espera colgadas si Firestore o la red móvil del operador experimentan latencia severa.",
-          "categoria": "Rendimiento"
-        },
-        {
-          "titulo": "Calentamiento Predictivo de GPS (GPS Warm-Up)",
-          "descripcion": "Inicio anticipado del sensor satelital en segundo plano para que la captura de ubicación geográfica sea instantánea (0 ms) al presionar el botón de registro, eliminando las demoras habituales en iOS y Android.",
+          "titulo": "Estandarización Estricta de Direcciones y Estampado en Fotos",
+          "descripcion": "Estructuración uniforme de direcciones para marcas de agua y reportes: prioriza la vía y número exacto suprimiendo nombres de comercios o locales privados, incorporando el prefijo completo 'Barrio', la abreviatura 'Loc.' para la localidad, y la ciudad y país ordenados limpiamente por comas.",
           "categoria": "Geolocalización"
         },
         {
-          "titulo": "Aceleración WebGL para Reconocimiento Facial",
-          "descripcion": "Pre-compilación silenciosa de sombreadores gráficos (GLSL shaders) en la GPU antes de la primera marcación, logrando un reconocimiento biométrico ultra fluido y sin demoras.",
+          "titulo": "Motor de Geolocalización Resiliente en 5 Niveles con Validación Estricta",
+          "descripcion": "Arquitectura de geolocalización en cascada de alta disponibilidad: Nivel 1 Watcher Alta Precisión (0 ms al aire libre), Nivel 2 Búsqueda Activa (3s con validación de frescura), Nivel 3 Modo Red con Gate de Radio (<= 250m para erradicar saltos por antenas celulares lejanas en interiores), Nivel 4 Memoria de Llegada (< 7 min, blindado contra bypass en permisos denegados) y Nivel 5 Protección Fallo Real (0,0). Incorpora validación estricta WGS84, descarte de timestamps futuros o ausentes, preservación exacta de lecturas cero (nivel del mar y rumbo norte) y cero fugas de temporizadores.",
+          "categoria": "Geolocalización"
+        },
+        {
+          "titulo": "Recuperación Activa de GPS en Segundo Plano (Online y Offline)",
+          "descripcion": "Si una marcación se realiza en interiores o zonas de sombra satelital (0, 0), un rastreador en segundo plano continúa buscando satélites durante 90 segundos y actualiza automáticamente Firestore e IndexedDB con las coordenadas y dirección resueltas.",
+          "categoria": "Geolocalización"
+        },
+        {
+          "titulo": "Geocodificación Resiliente de Doble Proveedor con Caché Espacial",
+          "descripcion": "Integración de proveedor cartográfico secundario de alta velocidad ante demoras de OpenStreetMap, con memoria de última ubicación conocida y enriquecimiento de direcciones con barrio, puntos de referencia y localidad.",
+          "categoria": "Geolocalización"
+        },
+        {
+          "titulo": "Verificación Facial Directa de Alta Velocidad y Protección contra Bloqueos",
+          "descripcion": "Verificación biométrica directa por defecto sin exigir movimientos de cabeza innecesarios, con salvaguardas de tiempo (2.8s - 3.5s) que evitan pantallas congeladas ante conexiones móviles lentas o intermitentes.",
           "categoria": "Biometría"
         },
         {
-          "titulo": "Sincronización Horaria NTP Multi-Servidor",
-          "descripcion": "Auditoría horaria paralela con servidores atómicos internacionales para certificar la hora real sin depender de la configuración del reloj del teléfono del operario.",
-          "categoria": "Seguridad"
-        },
-        {
-          "titulo": "Detección de Anomalías y Suplantación GPS",
-          "descripcion": "Validación heurística de precisión satelital, altitud y saltos de coordenadas que detecta y audita intentos de uso de aplicaciones de ubicación simulada (Fake GPS).",
-          "categoria": "Seguridad"
-        },
-        {
-          "titulo": "Compresión Inteligente de Imágenes en el Dispositivo",
-          "descripcion": "Procesamiento de imágenes por canvas nativo antes de la transmisión, reduciendo el consumo de datos móviles hasta un 85% manteniendo total nitidez facial.",
-          "categoria": "Rendimiento"
-        },
-        {
-          "titulo": "Normalización Estricta a Zona Horaria America/Bogota",
-          "descripcion": "Módulo centralizado que asegura que cada registro, informe y marca de agua use con exactitud matemática el huso horario colombiano (UTC-5).",
-          "categoria": "Integridad"
-        },
-        {
-          "titulo": "Persistencia Local y Resiliencia de Parámetros Faciales",
-          "descripcion": "Caché offline inmediato de directrices de seguridad corporativa que garantiza la verificación directa de identidad facial sin exigir pruebas de movimiento de cabeza ante latencias de red móvil.",
-          "categoria": "Biometría"
+          "titulo": "Portal Visual de Novedades y Control Histórico de Versiones (/novedades)",
+          "descripcion": "Nuevo módulo interactivo y ultraliviano que permite a usuarios y administradores consultar de forma transparente todas las mejoras, optimizaciones y correcciones del sistema con buscador y filtros por categoría.",
+          "categoria": "Administración"
         }
       ]
     },

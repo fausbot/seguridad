@@ -1,7 +1,7 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { db } from '../firebaseConfig';
-import { collection, addDoc, serverTimestamp, doc, getDoc, setDoc, updateDoc, query, where, getDocs } from 'firebase/firestore';
+import { collection, addDoc, serverTimestamp, doc, getDoc, setDoc, updateDoc, query, where, getDocs, orderBy, limit } from 'firebase/firestore';
 import { Camera, MapPin, ArrowLeft, Send, CheckCircle, Navigation } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { uploadPhoto } from '../services/storageService';
@@ -10,6 +10,7 @@ import { getColombiaDateTime, getMillisFromDateTime, getTimeZoneFromCoords } fro
 import { saveOfflineRecord, updateOfflineRecordGPS, getPendingRecords } from '../services/offlineStorage';
 import { acquireVariableCamera, releaseCamera, getCameraErrorInfo } from '../utils/cameraManager';
 import UpdateBadge from '../components/common/UpdateBadge';
+import { getReliableLocation, MAX_FEED_ARRIVAL_ACCURACY } from '../utils/getReliableLocation';
 
 export default function RutaDashboard() {
     const { currentUser } = useAuth();
@@ -19,6 +20,7 @@ export default function RutaDashboard() {
     const streamRef = useRef(null);
     const rutaCameraFacingRef = useRef('environment'); // ref para que startCamera siempre lea el valor actualizado
     const latestGpsRef = useRef({ latitude: 0, longitude: 0, timestamp: 0 });
+    const arrivalGpsRef = useRef(null);
     const watchPositionIdRef = useRef(null);
 
     const [allowedActions, setAllowedActions] = useState({ entry: true, exit: false });
@@ -37,22 +39,46 @@ export default function RutaDashboard() {
     const [pendingMode, setPendingMode] = useState(null); // modo a usar cuando se reintenta
 
     useEffect(() => {
-        // 📍 GPS Warm-Up en segundo plano para eliminar demoras en la primera captura en Ruta
+        // 📍 GPS Warm-Up Satelital Permanente y Alimentación de Memoria de Llegada en Ruta
         if (navigator.geolocation) {
             try {
                 const watchId = navigator.geolocation.watchPosition(
                     (pos) => {
-                        if (pos && pos.coords) {
+                        if (pos && pos.coords && pos.coords.latitude) {
+                            const { latitude, longitude, accuracy, altitude, speed, heading } = pos.coords;
+                            const numAcc = typeof accuracy === 'number' ? accuracy : 9999;
+                            const ts = pos.timestamp || Date.now();
                             latestGpsRef.current = {
-                                latitude: pos.coords.latitude,
-                                longitude: pos.coords.longitude,
-                                timestamp: Date.now()
+                                latitude,
+                                longitude,
+                                accuracy: numAcc,
+                                altitude: altitude || null,
+                                speed: speed || null,
+                                heading: heading || null,
+                                timestamp: ts
                             };
-                            console.log("📍 [GPS Warm-Up Ruta] Coordenadas precargadas:", pos.coords.latitude, pos.coords.longitude);
+
+                            // Auto-alimentar memoria de llegada para interiores solo con fijaciones de alta confianza (<= 65m)
+                            if (numAcc <= MAX_FEED_ARRIVAL_ACCURACY && latitude !== 0 && longitude !== 0) {
+                                arrivalGpsRef.current = {
+                                    coords: { latitude, longitude, accuracy: numAcc, altitude: altitude || null, speed: speed || null, heading: heading || null },
+                                    timestamp: ts
+                                };
+                                try {
+                                    localStorage.setItem('lastKnownGps', JSON.stringify({
+                                        latitude,
+                                        longitude,
+                                        accuracy: numAcc,
+                                        altitude: altitude || null,
+                                        timestamp: ts
+                                    }));
+                                } catch (e) {}
+                            }
+                            console.log(`📍 [GPS Warm-Up Ruta] Coordenadas: ${latitude.toFixed(5)}, ${longitude.toFixed(5)} (±${Math.round(numAcc)}m)`);
                         }
                     },
                     (err) => console.warn("📍 [GPS Warm-Up Ruta] Esperando fijación...", err.message),
-                    { enableHighAccuracy: false, maximumAge: 60000, timeout: 10000 }
+                    { enableHighAccuracy: true, maximumAge: 3000, timeout: 25000 }
                 );
                 watchPositionIdRef.current = watchId;
             } catch (e) {
@@ -99,8 +125,8 @@ export default function RutaDashboard() {
                 return; // Cortamos aquí porque la salida de turno manda (inicio nuevo)
             }
 
-            // Helper de timeout para no bloquear la UI si hay internet lento/offline
-            const fetchWithTimeout = (promise, ms = 2000) => {
+            // Helper de timeout para no bloquear la UI si hay internet lento/offline (4.0s para redes 4G)
+            const fetchWithTimeout = (promise, ms = 4000) => {
                 return Promise.race([
                     promise,
                     new Promise((_, reject) => setTimeout(() => reject(new Error('Firebase Timeout')), ms))
@@ -144,23 +170,35 @@ export default function RutaDashboard() {
                     }
                 } catch (e) {}
 
-                // Firestore attendance
-                const qAttLower = query(
-                    collection(db, "attendance"),
-                    where("usuario", "==", userEmail)
-                );
-                const snapAttLower = await fetchWithTimeout(getDocs(qAttLower));
-                if (!snapAttLower.empty) {
+                // Firestore attendance (últimos 30 registros con limit para resiliencia móvil)
+                const fetchUserAttendance = async (email) => {
+                    try {
+                        const qOrder = query(
+                            collection(db, "attendance"),
+                            where("usuario", "==", email),
+                            orderBy("timestamp", "desc"),
+                            limit(30)
+                        );
+                        return await fetchWithTimeout(getDocs(qOrder), 4000);
+                    } catch (orderErr) {
+                        console.warn("⚠️ Consulta con orderBy timestamp falló en Ruta, reintentando con limit(30):", orderErr?.message);
+                        const qFallback = query(
+                            collection(db, "attendance"),
+                            where("usuario", "==", email),
+                            limit(30)
+                        );
+                        return await fetchWithTimeout(getDocs(qFallback), 4000);
+                    }
+                };
+
+                const snapAttLower = await fetchUserAttendance(userEmail);
+                if (snapAttLower && !snapAttLower.empty) {
                     candidateAtt.push(...snapAttLower.docs.map(d => d.data()));
                 }
 
                 if (rawEmail && rawEmail !== userEmail) {
-                    const qAttRaw = query(
-                        collection(db, "attendance"),
-                        where("usuario", "==", rawEmail)
-                    );
-                    const snapAttRaw = await fetchWithTimeout(getDocs(qAttRaw));
-                    if (!snapAttRaw.empty) {
+                    const snapAttRaw = await fetchUserAttendance(rawEmail);
+                    if (snapAttRaw && !snapAttRaw.empty) {
                         candidateAtt.push(...snapAttRaw.docs.map(d => d.data()));
                     }
                 }
@@ -356,39 +394,8 @@ export default function RutaDashboard() {
         if (step === 'camera' && videoRef.current && streamRef.current) {
             videoRef.current.srcObject = streamRef.current;
         }
-
-        if (step === 'camera') {
-            // Iniciar GPS warmup
-            if ('geolocation' in navigator) {
-                try {
-                    console.log("📍 [GPS Ruta] Iniciando calentamiento temprano (warm-up)");
-                    watchPositionIdRef.current = navigator.geolocation.watchPosition(
-                        (position) => {
-                            const { latitude, longitude } = position.coords;
-                            latestGpsRef.current = { latitude, longitude, timestamp: position.timestamp };
-                        },
-                        (error) => {
-                            console.warn("📍 [GPS Ruta] Error en warm-up:", error);
-                        },
-                        { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
-                    );
-                } catch (gpsErr) {
-                    console.error("📍 [GPS Ruta] Error síncrono iniciando warm-up:", gpsErr);
-                }
-            }
-        } else {
-            if (watchPositionIdRef.current !== null) {
-                navigator.geolocation.clearWatch(watchPositionIdRef.current);
-                watchPositionIdRef.current = null;
-                console.log("📍 [GPS Ruta] Warm-up detenido");
-            }
-        }
-        return () => {
-            if (watchPositionIdRef.current !== null) {
-                navigator.geolocation.clearWatch(watchPositionIdRef.current);
-                watchPositionIdRef.current = null;
-            }
-        };
+        // Nota: NO detenemos watchPositionIdRef.current al cambiar de paso para que el receptor GPS
+        // mantenga la sincronización de satélites en segundo plano continuamente.
     }, [step]);
 
     const stopCamera = useCallback(() => {
@@ -469,90 +476,15 @@ export default function RutaDashboard() {
             setStatusMessage('Obteniendo ubicación...');
             setStep('processing');
 
-            const locationPromise = (async () => {
-                try {
-                    const now = Date.now();
-                    const warmGps = latestGpsRef.current;
-                    // Si el warm-up ya consiguió coordenadas válidas recientes (menos de 10 min), usarlas de inmediato
-                    if (warmGps && warmGps.latitude !== 0 && (now - warmGps.timestamp < 600000)) {
-                        console.log("📍 [GPS Ruta] Usando coordenadas del warm-up instantáneamente.");
-                        return { coords: { latitude: warmGps.latitude, longitude: warmGps.longitude, altitude: null, accuracy: null, speed: null, heading: null }, timestamp: warmGps.timestamp, fromCache: true };
-                    }
-
-                    const getPositionWithTimeout = (options, timeoutMs) => {
-                        return Promise.race([
-                            new Promise((resolve, reject) => {
-                                try {
-                                    navigator.geolocation.getCurrentPosition(resolve, reject, options);
-                                } catch (e) {
-                                    reject(e);
-                                }
-                            }),
-                            new Promise((_, reject) => setTimeout(() => reject(new Error("Manual Timeout")), timeoutMs))
-                        ]);
-                    };
-
-                    // Intento 1: Alta precisión (6s)
-                    try {
-                        const pos1 = await getPositionWithTimeout({
-                            enableHighAccuracy: true,
-                            timeout: 6000,
-                            maximumAge: 0
-                        }, 6000);
-                        if (pos1?.coords?.latitude) {
-                            localStorage.setItem('lastKnownGps', JSON.stringify({
-                                latitude: pos1.coords.latitude,
-                                longitude: pos1.coords.longitude,
-                                timestamp: Date.now()
-                            }));
-                            return pos1;
-                        }
-                    } catch (gpsError) {
-                        console.warn("Alta precisión GPS falló en Ruta, probando modo rápido...", gpsError);
-                    }
-
-                    // Intento 2: Baja precisión (antenas/WiFi), acepta cache de hasta 10 min (4s)
-                    try {
-                        const pos2 = await getPositionWithTimeout({
-                            enableHighAccuracy: false,
-                            timeout: 4000,
-                            maximumAge: 600000
-                        }, 4000);
-                        if (pos2?.coords?.latitude) {
-                            localStorage.setItem('lastKnownGps', JSON.stringify({
-                                latitude: pos2.coords.latitude,
-                                longitude: pos2.coords.longitude,
-                                timestamp: Date.now()
-                            }));
-                            return pos2;
-                        }
-                    } catch (gpsError2) {
-                        console.warn("GPS en modo rápido también falló en Ruta.", gpsError2);
-                    }
-
-                    // Intento 3: Memoria de última posición válida conocida (hasta 2 horas) para interiores/sótanos
-                    try {
-                        const cachedGpsStr = localStorage.getItem('lastKnownGps');
-                        if (cachedGpsStr) {
-                            const cachedGps = JSON.parse(cachedGpsStr);
-                            if (cachedGps && cachedGps.latitude && (now - cachedGps.timestamp < 7200000)) {
-                                console.log("📍 [GPS Ruta] Usando última posición conocida en caché del dispositivo (interior/sótano).");
-                                return {
-                                    coords: { latitude: cachedGps.latitude, longitude: cachedGps.longitude, altitude: null, accuracy: null, speed: null, heading: null },
-                                    timestamp: cachedGps.timestamp,
-                                    fromCache: true
-                                };
-                            }
-                        }
-                    } catch (cacheErr) {
-                        console.warn("Error leyendo lastKnownGps de localStorage en Ruta:", cacheErr);
-                    }
-                } catch (err) {
-                    console.error("📍 [GPS Ruta] Error global en locationPromise de geolocalización:", err);
+            const locationPromise = getReliableLocation({
+                latestGpsRef,
+                arrivalRef: arrivalGpsRef,
+                timeoutSatelite: 3000,
+                timeoutWifi: 1500,
+                onLevelResolved: (res) => {
+                    console.log(`📍 [GPS Ruta] Resuelto en Nivel ${res.level} (${res.source}) en ${res.elapsedMs}ms | Precisión: ±${Math.round(res.accuracy || 0)}m`);
                 }
-                // Fallback: Sin GPS — el registro procede sin coordenadas (se recuperará en segundo plano)
-                return { coords: { latitude: 0, longitude: 0, altitude: null, accuracy: null, speed: null, heading: null } };
-            })();
+            });
 
             const [position, serverDate] = await Promise.all([
                 locationPromise,
@@ -678,6 +610,8 @@ export default function RutaDashboard() {
                     localidad: address,
                     latitud: latitude,
                     longitud: longitude,
+                    gpsLevel: position.level || null,
+                    gpsSource: position.source || null,
                     // Campos Ocultos de Seguridad
                     isSuspiciousGPS: isSuspiciousGPS,
                     gpsAnomalies: gpsAnomalies
