@@ -84,6 +84,9 @@ def run_daemon():
                     logger.error("Error al ejecutar scheduled_runner: %s", e)
                 break
 
+            # Renovar continuamente el estado de energía en cada ciclo para evitar throttling
+            _prevent_system_sleep()
+
             # Sleep in intervals up to 5s to stay responsive to cancellations
             sleep_chunk = min(5.0, max(0.5, diff_seconds))
             time.sleep(sleep_chunk)
