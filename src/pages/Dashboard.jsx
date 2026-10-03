@@ -1,10 +1,9 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import Webcam from 'react-webcam';
 import { useAuth } from '../contexts/AuthContext';
-import { addWatermarkToImage, fetchServerTime, fetchServerDate, fetchLocationName } from '../utils/watermark';
+import { addWatermarkToImage, fetchServerDate, fetchLocationName } from '../utils/watermark';
 import { getColombiaDateTime, getMillisFromDateTime, getTimeZoneFromCoords } from '../utils/timezone';
 import { db } from '../firebaseConfig';
-import { collection, addDoc, query, where, orderBy, limit, getDocs, serverTimestamp, doc, getDoc, Timestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, addDoc, query, where, orderBy, limit, getDocs, serverTimestamp, doc, getDoc, Timestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { Camera, MapPin, CheckCircle, LogOut, LogIn, UserCheck, ShieldAlert, TriangleAlert, WifiOff } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import * as faceapi from '@vladmandic/face-api';
@@ -32,6 +31,7 @@ export default function Dashboard() {
     const latestGpsRef = useRef({ latitude: 0, longitude: 0, timestamp: 0 });
     const arrivalGpsRef = useRef(null);
     const watchPositionIdRef = useRef(null);
+    const handleStartRef = useRef(null);
 
     const [mode, setMode] = useState(null); // 'entry', 'exit', 'incident'
     const [pendingMode, setPendingMode] = useState(null); // modo a usar cuando se reintenta
@@ -125,14 +125,18 @@ export default function Dashboard() {
         return 0.63;
     });
     const vipList = import.meta.env.VITE_VIP_EMAILS || "";
-    const isVIP = currentUser && vipList.split(',').map(e => e.trim().toLowerCase()).includes(currentUser.email.toLowerCase());
+    const isVIP = Boolean(currentUser?.email && vipList.split(',').map(e => e.trim().toLowerCase()).includes(currentUser.email.toLowerCase()));
 
     // Auto-resume action after a hard reload (e.g. from "Reintentar" on camera error)
     useEffect(() => {
         const pendingAction = sessionStorage.getItem('pendingAttendanceMode');
         if (pendingAction) {
             sessionStorage.removeItem('pendingAttendanceMode');
-            setTimeout(() => handleStart(pendingAction), 500);
+            setTimeout(() => {
+                if (handleStartRef.current) {
+                    handleStartRef.current(pendingAction);
+                }
+            }, 500);
         }
     }, []);
 
@@ -148,11 +152,16 @@ export default function Dashboard() {
             setIsIOS(true);
         }
 
-        window.addEventListener('beforeinstallprompt', (e) => {
+        const handleBeforeInstallPrompt = (e) => {
             e.preventDefault();
             setDeferredPrompt(e);
             setShowInstallBtn(true);
-        });
+        };
+
+        window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+        return () => {
+            window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+        };
     }, []);
 
     const handleInstallClick = async () => {
@@ -288,7 +297,7 @@ export default function Dashboard() {
                 setModelsLoaded(true);
 
                 // 3. Cargar datos del empleado actual
-                if (currentUser) {
+                if (currentUser && currentUser.email) {
                     // Intento cargar desde Cache Local primero (Offline Ready)
                     const cachedDescriptor = localStorage.getItem(`face_descriptor_${currentUser.email}`);
                     if (cachedDescriptor) {
@@ -487,7 +496,8 @@ export default function Dashboard() {
                 // ── CASO NOVEDAD u otro tipo ─────────────────────
                 const lastTypeLS = localStorage.getItem(`lastAttendanceType_${userEmail}`) || localStorage.getItem(`lastAttendanceType_${rawEmail}`);
                 const lastTimeLS = parseInt(localStorage.getItem(`lastAttendanceTime_${userEmail}`) || localStorage.getItem(`lastAttendanceTime_${rawEmail}`) || '0', 10);
-                if (lastTypeLS) {
+                const lsNorm = (lastTypeLS || '').trim().toLowerCase();
+                if (lsNorm === 'entrada' || lsNorm === 'salida') {
                     applyLastState(lastTypeLS, lastTimeLS, false);
                 } else {
                     setAllowedActions({ entry: true, exit: false });
@@ -497,8 +507,9 @@ export default function Dashboard() {
             // ── PASO 1: Cargar localStorage de inmediato ───────────────────
             const lastTypeLS = localStorage.getItem(`lastAttendanceType_${userEmail}`) || localStorage.getItem(`lastAttendanceType_${rawEmail}`);
             const lastTimeLS = parseInt(localStorage.getItem(`lastAttendanceTime_${userEmail}`) || localStorage.getItem(`lastAttendanceTime_${rawEmail}`) || '0', 10);
+            const lsNorm = (lastTypeLS || '').trim().toLowerCase();
 
-            if (lastTypeLS) {
+            if (lsNorm === 'entrada' || lsNorm === 'salida') {
                 applyLastState(lastTypeLS, lastTimeLS, false);
                 // Solo marcar como fallback offline si el navegador reporta estar realmente sin red
                 if (!navigator.onLine) {
@@ -536,24 +547,27 @@ export default function Dashboard() {
                     console.warn("⚠️ No se pudo leer cola offline IndexedDB:", offErr);
                 }
 
-                // 2.2 Consultar Firestore con timeout seguro (últimos 30 registros)
+                // 2.2 Consultar Firestore con timeout seguro (últimos 60 registros para resiliencia con visitas de ruta)
                 const fetchUserAttendance = async (email) => {
                     try {
                         const qOrder = query(
                             collection(db, "attendance"),
                             where("usuario", "==", email),
                             orderBy("timestamp", "desc"),
-                            limit(30)
+                            limit(60)
                         );
                         return await fetchWithTimeout(getDocs(qOrder), 4000);
                     } catch (orderErr) {
-                        console.warn("⚠️ Consulta con orderBy timestamp falló, reintentando con limit(30):", orderErr?.message);
-                        const qFallback = query(
-                            collection(db, "attendance"),
-                            where("usuario", "==", email),
-                            limit(30)
-                        );
-                        return await fetchWithTimeout(getDocs(qFallback), 4000);
+                        if (orderErr?.code === 'failed-precondition') {
+                            console.warn("⚠️ Consulta con orderBy timestamp falló en Dashboard (falta índice), reintentando con fallback:", orderErr?.message);
+                            const qFallback = query(
+                                collection(db, "attendance"),
+                                where("usuario", "==", email),
+                                limit(60)
+                            );
+                            return await fetchWithTimeout(getDocs(qFallback), 4000);
+                        }
+                        throw orderErr; // Error de red o timeout -> usar estado local
                     }
                 };
 
@@ -624,7 +638,7 @@ export default function Dashboard() {
                 });
             }
         };
-    }, [logout, currentUser, navigate, isLicenseValid]);
+    }, [logout, currentUser, navigate]);
 
     // --- LIVENESS: Reto de Rotación de Cabeza ---
     // Detecta el giro de la cabeza (Yaw) usando la posición de la nariz relativa a los ojos.
@@ -875,6 +889,7 @@ export default function Dashboard() {
             setStep('idle');
         }
     };
+    handleStartRef.current = handleStart;
 
     const [capturedData, setCapturedData] = useState(null);
 
@@ -882,11 +897,13 @@ export default function Dashboard() {
      * Analiza el canvas capturado en busca de anomalías de vida pasiva (spoofing).
      * Optimizado para usar un lienzo de muestreo pequeño para evitar bloqueos en móviles.
      */
+    /**
+     * Analiza el canvas capturado en busca de anomalías de vida pasiva (spoofing).
+     * Optimizado para alto rendimiento y diseñado para evitar falsos positivos
+     * causados por ropa oscura, cabello negro o iluminación natural.
+     */
     const analyzePassiveLiveness = (canvas) => {
         try {
-            const width = canvas.width;
-            const height = canvas.height;
-            
             // Creamos un canvas de análisis pequeño (Downsampling) para rendimiento extremo
             const analysisCanvas = document.createElement('canvas');
             const size = 400;
@@ -901,11 +918,11 @@ export default function Dashboard() {
 
             let reasons = [];
 
-            // 1. Análisis de Textura y Saturación (Centro y General)
+            // 1. Análisis de Textura y Saturación (Moiré y reflejos sintéticos de pantalla)
             let highFreqGrit = 0;
             let saturatedPixels = 0;
             let totalSamples = 0;
-            const isDark = (r, g, b) => r < 35 && g < 35 && b < 35;
+            const isDark = (r, g, b) => r < 30 && g < 30 && b < 30;
 
             for (let i = 0; i < data.length; i += 16) {
                 const r = data[i];
@@ -913,61 +930,79 @@ export default function Dashboard() {
                 const b = data[i + 2];
                 const brightness = (r + g + b) / 3;
 
-                if (r > 242 && g > 242 && b > 242) saturatedPixels++;
+                if (r > 248 && g > 248 && b > 248) saturatedPixels++;
 
                 if (i + 4 < data.length) {
                     const diff = Math.abs(brightness - ((data[i + 4] + data[i + 5] + data[i + 6]) / 3));
-                    if (diff > 15 && diff < 65) highFreqGrit++;
+                    if (diff > 20 && diff < 60) highFreqGrit++;
                 }
                 totalSamples++;
             }
 
-            if ((highFreqGrit / totalSamples) > 0.65) reasons.push("Patrón Moiré");
-            if ((saturatedPixels / totalSamples) > 0.30) reasons.push("Reflejos sintéticos");
+            // Umbrales calibrados para no penalizar fotos con iluminación solar o nitidez natural de cámara
+            const moireRatio = highFreqGrit / totalSamples;
+            const saturatedRatio = saturatedPixels / totalSamples;
 
-            // 2. Análisis de Marcos (Bezels) - AMPLIADO
-            // Revisamos no solo el borde absoluto (0), sino una franja periférica (5-15%) 
-            // buscando el "marco" de un celular o monitor que podría estar dentro de la toma.
-            let frameDetectedCount = 0;
-            const checkRect = (inset) => {
-                let darkPixels = 0;
-                let samples = 0;
-                const innerSize = size - (inset * 2);
-                
-                // Top & Bottom rows at 'inset'
-                for (let x = inset; x < size - inset; x += 5) {
+            if (moireRatio > 0.82) reasons.push("Patrón Moiré severo");
+            if (saturatedRatio > 0.45) reasons.push("Reflejos sintéticos excesivos");
+
+            // 2. Análisis de Marco Cerrado (Bezels de celular/monitor o marco de papel)
+            // Un marco de dispositivo auténtico debe ser continuo en los CUATRO lados
+            // (arriba, abajo, izquierda Y derecha). Si solo hay oscuridad abajo (ropa/chaqueta)
+            // o solo arriba (cabello negro), NO es un marco de dispositivo.
+            let fullBezelDetected = false;
+            const insets = [8, 16, 26, 36]; // profundidades de borde
+
+            for (const inset of insets) {
+                let darkTop = 0, totalTop = 0;
+                let darkBottom = 0, totalBottom = 0;
+                let darkLeft = 0, totalLeft = 0;
+                let darkRight = 0, totalRight = 0;
+
+                // Lados superior e inferior
+                for (let x = inset; x < size - inset; x += 4) {
                     const idxT = (inset * size + x) * 4;
                     const idxB = ((size - 1 - inset) * size + x) * 4;
-                    if (isDark(data[idxT], data[idxT+1], data[idxT+2])) darkPixels++;
-                    if (isDark(data[idxB], data[idxB+1], data[idxB+2])) darkPixels++;
-                    samples += 2;
+                    if (isDark(data[idxT], data[idxT + 1], data[idxT + 2])) darkTop++;
+                    if (isDark(data[idxB], data[idxB + 1], data[idxB + 2])) darkBottom++;
+                    totalTop++;
+                    totalBottom++;
                 }
-                // Left & Right columns at 'inset'
-                for (let y = inset; y < size - inset; y += 5) {
+
+                // Lados izquierdo y derecho
+                for (let y = inset; y < size - inset; y += 4) {
                     const idxL = (y * size + inset) * 4;
                     const idxR = (y * size + (size - 1 - inset)) * 4;
-                    if (isDark(data[idxL], data[idxL+1], data[idxL+2])) darkPixels++;
-                    if (isDark(data[idxR], data[idxR+1], data[idxR+2])) darkPixels++;
-                    samples += 2;
+                    if (isDark(data[idxL], data[idxL + 1], data[idxL + 2])) darkLeft++;
+                    if (isDark(data[idxR], data[idxR + 1], data[idxR + 2])) darkRight++;
+                    totalLeft++;
+                    totalRight++;
                 }
-                return samples > 0 ? (darkPixels / samples) : 0;
-            };
 
-            // Probamos en varios niveles de "inset" (profundidad en la imagen)
-            // Esto detecta marcos si el atacante no pegó la pantalla a la cámara.
-            const insets = [0, 10, 20, 30, 40]; // de 0% a 10% del ancho
-            for (const inset of insets) {
-                if (checkRect(inset) > 0.80) {
-                    frameDetectedCount++;
+                const ratioT = totalTop > 0 ? darkTop / totalTop : 0;
+                const ratioB = totalBottom > 0 ? darkBottom / totalBottom : 0;
+                const ratioL = totalLeft > 0 ? darkLeft / totalLeft : 0;
+                const ratioR = totalRight > 0 ? darkRight / totalRight : 0;
+
+                // Todos los 4 lados deben presentar borde oscuro continuo
+                if (ratioT > 0.78 && ratioB > 0.78 && ratioL > 0.78 && ratioR > 0.78) {
+                    fullBezelDetected = true;
+                    break;
                 }
             }
 
-            if (frameDetectedCount >= 1) {
-                reasons.push("Marco detectado (periférico o interno)");
+            if (fullBezelDetected) {
+                reasons.push("Marco cerrado simétrico (pantalla o fotografía)");
             }
 
-            if (reasons.length > 0) {
-                console.warn("🚨 [Seguridad] Anomalías detectadas:", reasons);
+            // CRITERIO DE ALTA CERTEZA:
+            // Solo se marca fraude (ERR-07) si:
+            // A) Hay un marco de dispositivo completo cerrado en los 4 bordes, O
+            // B) Existen al menos 2 anomalías independientes simultáneas (ej. Moiré severo + reflejos sintéticos).
+            const isHighConfidenceSpoof = fullBezelDetected || (reasons.length >= 2);
+
+            if (isHighConfidenceSpoof) {
+                console.warn("🚨 [Seguridad] Anomalía de integridad de imagen confirmada (ERR-07):", reasons);
                 return true;
             }
             return false;
@@ -1118,22 +1153,23 @@ export default function Dashboard() {
             let finalServerTime = captureInstant.toLocaleString('es-CO', { timeZone: targetTz });
             let isTimeAltered = false;
 
-            // Auditoría de hora contra servidor NTP (si está disponible)
-            if (serverDate && serverDate instanceof Date && !isNaN(serverDate.getTime())) {
+            // Auditoría de hora contra servidor NTP (solo si proviene fehacientemente de la red)
+            if (serverDate && serverDate instanceof Date && !isNaN(serverDate.getTime()) && serverDate.isNetworkTime === true) {
                 const ntpDiffMinutes = Math.abs(captureInstant.getTime() - serverDate.getTime()) / 60000;
-                if (ntpDiffMinutes > 10) {
-                    console.warn(`🚨 [NTP] Desfase de ${ntpDiffMinutes.toFixed(1)} min entre teléfono y servidor NTP. Marcando ERR-08.`);
+                // Margen seguro de 15 min para tolerar latencia de red móvil y pequeñas diferencias sin falsas alarmas
+                if (ntpDiffMinutes > 15) {
+                    console.warn(`🚨 [NTP] Desfase comprobado de ${ntpDiffMinutes.toFixed(1)} min entre teléfono y red. Marcando ERR-08.`);
                     isTimeAltered = true;
                 } else {
-                    console.log(`✅ [NTP] Hora del teléfono verificada contra servidor de red (${ntpDiffMinutes.toFixed(1)} min de dif).`);
+                    console.log(`✅ [NTP] Hora del teléfono verificada contra red (${ntpDiffMinutes.toFixed(1)} min de dif).`);
                 }
             } else if (!position.fromCache && position.timestamp && position.timestamp > 1600000000000 && (latitude !== 0 || longitude !== 0)) {
                 // Verificación secundaria por GPS solo para auditoría (nunca sobreescribe el objeto de fecha)
                 const gpsDate = new Date(position.timestamp);
                 const diffMinutes = Math.abs(captureInstant.getTime() - gpsDate.getTime()) / 60000;
-                // Si la lectura de GPS es reciente (<= 10 min), confirmamos concordancia.
-                // Si la lectura es > 10 min, se asume caché antigua de ubicación del SO.
-                if (diffMinutes <= 10) {
+                // Si la lectura de GPS es reciente (<= 15 min), confirmamos concordancia.
+                // Si la lectura es > 15 min, se asume caché antigua de ubicación del SO.
+                if (diffMinutes <= 15) {
                     console.log(`✅ [GPS] Teléfono y GPS concuerdan (${diffMinutes.toFixed(1)} min de diferencia).`);
                 } else {
                     console.log(`📍 [GPS] Posición GPS en caché del dispositivo (${diffMinutes.toFixed(1)} min antigua) — hora del teléfono preservada.`);
@@ -1172,7 +1208,12 @@ export default function Dashboard() {
             // Verificación asíncrona de ERR-04 Topográfico si hay altitud numérica real superior a cero
             if (hasAltitude) {
                 try {
-                    const elevationResp = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${latitude}&longitude=${longitude}`);
+                    const controller = new AbortController();
+                    const timeoutId = setTimeout(() => controller.abort(), 2000);
+                    const elevationResp = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${latitude}&longitude=${longitude}`, {
+                        signal: controller.signal
+                    });
+                    clearTimeout(timeoutId);
                     if (elevationResp.ok) {
                         const eleData = await elevationResp.json();
                         if (eleData.elevation && eleData.elevation.length > 0) {
@@ -1184,7 +1225,7 @@ export default function Dashboard() {
                         }
                     }
                 } catch (e) {
-                    console.log("No se pudo auditar ERR-04 topográficamente por error de red.");
+                    console.log("No se pudo auditar ERR-04 topográficamente por latencia o error de red.");
                 }
             }
             
@@ -1244,8 +1285,24 @@ export default function Dashboard() {
             if (mode === 'exit') tipoLabel = 'Salida';
             else if (mode === 'incident') tipoLabel = 'Novedad';
 
+            // Determinar estado de ubicación explícito para auditoría (gpsStatus)
+            let gpsStatus = 'sin_gps';
+            let gpsAgeSec = null;
+            if (latitude !== 0 || longitude !== 0) {
+                if (position.level === 4 || position.source === 'arrival_memory' || position.source === 'watcher_arrival') {
+                    gpsStatus = 'memoria_llegada';
+                    if (position.coords?.timestamp) {
+                        gpsAgeSec = Math.max(0, Math.round((captureInstant.getTime() - position.coords.timestamp) / 1000));
+                    }
+                } else {
+                    gpsStatus = 'exacto';
+                }
+            } else {
+                gpsStatus = 'sin_gps';
+            }
+
             setCapturedData({
-                image: watermarkedImage,    // Preview para el usuario (puede tener "Sin conexión a mapas")
+                image: watermarkedImage,    // Preview para el usuario (puede tener "GPS no disponible")
                 rawImage: imageSrc,         // ← Foto original SIN marca — para subir cuando llegue internet
                 metadata: {
                     usuario: currentUser.email,
@@ -1258,6 +1315,8 @@ export default function Dashboard() {
                     longitud: longitude,
                     gpsLevel: position.level || null,
                     gpsSource: position.source || null,
+                    gpsStatus: gpsStatus,
+                    gpsAgeSec: gpsAgeSec,
                     // Campos Ocultos de Seguridad
                     isSuspiciousGPS: isSuspiciousGPS,
                     gpsAnomalies: gpsAnomalies
@@ -1278,7 +1337,7 @@ export default function Dashboard() {
             setStep('idle');
             setIsCapturing(false);
         }
-    }, [mode, currentUser, isCapturing, savedDescriptor, faceThreshold]);
+    }, [mode, currentUser, isCapturing, savedDescriptor, faceThreshold, storageSettings, isVIP]);
 
     // Auto-captura al completar la verificación de viveza
     useEffect(() => {
@@ -1401,16 +1460,37 @@ export default function Dashboard() {
                 // Verificación defensiva contra Firestore si no estaba en localStorage
                 if (!isVisitOpen && navigator.onLine) {
                     try {
-                        const qVisitas = query(
-                            collection(db, "visitas"),
-                            where("usuario", "==", currentUser.email),
-                            orderBy("timestamp", "desc"),
-                            limit(1)
-                        );
-                        const snapV = await getDocs(qVisitas);
-                        if (!snapV.empty) {
-                            const lastV = snapV.docs[0].data();
-                            if (lastV.tipo === 'Llegada Cliente') {
+                        let snapV = null;
+                        try {
+                            const qVisitas = query(
+                                collection(db, "visitas"),
+                                where("usuario", "==", currentUser.email),
+                                orderBy("timestamp", "desc"),
+                                limit(1)
+                            );
+                            snapV = await getDocs(qVisitas);
+                        } catch (idxErr) {
+                            if (idxErr?.code === 'failed-precondition') {
+                                console.warn("⚠️ Consulta con orderBy timestamp falló en Dashboard visitas (falta índice), usando fallback sin orderBy:", idxErr?.message);
+                                const qVisitasFallback = query(
+                                    collection(db, "visitas"),
+                                    where("usuario", "==", currentUser.email),
+                                    limit(20)
+                                );
+                                snapV = await getDocs(qVisitasFallback);
+                            } else {
+                                throw idxErr;
+                            }
+                        }
+                        if (snapV && !snapV.empty) {
+                            const vDocs = snapV.docs.map(d => d.data());
+                            vDocs.sort((a, b) => {
+                                const tA = a.timestamp?.toMillis ? a.timestamp.toMillis() : getMillisFromDateTime(a.fecha, a.hora);
+                                const tB = b.timestamp?.toMillis ? b.timestamp.toMillis() : getMillisFromDateTime(b.fecha, b.hora);
+                                return tB - tA;
+                            });
+                            const lastV = vDocs[0];
+                            if (lastV && lastV.tipo === 'Llegada Cliente') {
                                 isVisitOpen = true;
                                 lastLocation = lastV.localidad || 'Cliente';
                                 lastVData = lastV;
@@ -1433,6 +1513,12 @@ export default function Dashboard() {
                             console.log("📍 [Auto-Cierre] Heredando coordenadas reales de la llegada a cliente:", clientLat, clientLng);
                         }
 
+                        let clientTimestamp = new Date();
+                        const clientMs = getMillisFromDateTime(clientExitFecha, clientExitHora);
+                        if (clientMs > 0) {
+                            clientTimestamp = new Date(clientMs);
+                        }
+
                         const clientExitMetadata = {
                             usuario: currentUser.email,
                             tipo: 'Salida Cliente',
@@ -1442,7 +1528,7 @@ export default function Dashboard() {
                             observacion: 'Salida de visita auto-cerrada por fin de turno',
                             latitud: clientLat,
                             longitud: clientLng,
-                            timestamp: serverTimestamp(),
+                            timestamp: clientTimestamp,
                             isAutoExit: true
                         };
 
@@ -1452,15 +1538,16 @@ export default function Dashboard() {
                         const clientDeterministicDocId = `${clientSafeEmail}_${clientSafeFecha}_${clientSafeHora}`;
                         generatedClientDocId = clientDeterministicDocId;
 
-                        // Guardar en 'visitas'
-                        await setDoc(doc(db, "visitas", clientDeterministicDocId), clientExitMetadata);
+                        // Guardar atómicamente en 'visitas' y 'attendance' con writeBatch
+                        const batch = writeBatch(db);
+                        batch.set(doc(db, "visitas", clientDeterministicDocId), clientExitMetadata);
 
-                        // Guardar en 'attendance' con el tipo cambiado a 'En Tránsito'
                         const clientAttendanceData = {
                             ...clientExitMetadata,
                             tipo: 'En Tránsito'
                         };
-                        await setDoc(doc(db, "attendance", clientDeterministicDocId), clientAttendanceData);
+                        batch.set(doc(db, "attendance", clientDeterministicDocId), clientAttendanceData);
+                        await batch.commit();
 
                         console.log(`✅ Salida de visita auto-generada online (1 min antes) para: ${clientExitMetadata.localidad}`);
 
@@ -1538,9 +1625,10 @@ export default function Dashboard() {
                                     await updateDoc(doc(db, target.collection, target.docId), {
                                         latitud: latitude,
                                         longitud: longitude,
-                                        localidad: address
+                                        localidad: address,
+                                        gpsStatus: 'recuperado_90s'
                                     });
-                                    console.log(`✅ [GPS Latencia Online] Doc ${target.docId} en ${target.collection} actualizado en Firestore con: ${address}`);
+                                    console.log(`✅ [GPS Latencia Online] Doc ${target.docId} en ${target.collection} actualizado en Firestore con: ${address} (recuperado_90s)`);
                                 }
                             }
                         } catch (fireErr) {
@@ -1551,8 +1639,8 @@ export default function Dashboard() {
                     // 3. Si hay registro Offline en IndexedDB, actualizarlo
                     if (recordId) {
                         try {
-                            await updateOfflineRecordGPS(recordId, latitude, longitude);
-                            console.log(`✅ [GPS Latencia Offline] Registro ${recordId} actualizado en IndexedDB.`);
+                            await updateOfflineRecordGPS(recordId, latitude, longitude, 'recuperado_90s');
+                            console.log(`✅ [GPS Latencia Offline] Registro ${recordId} actualizado en IndexedDB (recuperado_90s).`);
                         } catch (offErr) {
                             console.warn("⚠️ [GPS Latencia Offline] Error actualizando offline record:", offErr);
                         }
@@ -1708,15 +1796,17 @@ export default function Dashboard() {
                 if (isVisitOpen) {
                     try {
                         const { fecha: clientExitFecha, hora: clientExitHora } = getOneMinuteBefore(capturedData.metadata.fecha, capturedData.metadata.hora);
+                        const clientExitMs = getMillisFromDateTime(clientExitFecha, clientExitHora) || (Date.now() - 60000);
                         const clientExitMetadata = {
                             usuario: currentUser.email,
                             tipo: 'Salida Cliente',
                             fecha: clientExitFecha,
                             hora: clientExitHora,
-                            localidad: localStorage.getItem(`lastRutaLocation_${currentUser.email}`) || 'Cliente',
+                            localidad: localStorage.getItem(`lastRutaLocation_${_normEm2}`) || localStorage.getItem(`lastRutaLocation_${currentUser.email}`) || 'Cliente',
                             observacion: 'Salida de visita auto-cerrada por fin de turno',
                             latitud: capturedData.metadata.latitud,
                             longitud: capturedData.metadata.longitud,
+                            timestamp: clientExitMs,
                             isAutoExit: true
                         };
 
@@ -1726,7 +1816,8 @@ export default function Dashboard() {
                             mode: 'visita',
                             savePhoto: false,
                             latitude: capturedData.metadata.latitud,
-                            longitude: capturedData.metadata.longitud
+                            longitude: capturedData.metadata.longitud,
+                            capturedAt: new Date(clientExitMs).toISOString()
                         });
 
                         console.log(`✅ Salida de visita auto-generada offline (1 min antes) para: ${clientExitMetadata.localidad}`);
@@ -1765,6 +1856,8 @@ export default function Dashboard() {
             if (tipoActual === 'Salida') {
                 localStorage.removeItem(`lastRutaType_${normEm}`);
                 if (rawEm && rawEm !== normEm) localStorage.removeItem(`lastRutaType_${rawEm}`);
+                localStorage.removeItem(`lastRutaLocation_${normEm}`);
+                if (rawEm && rawEm !== normEm) localStorage.removeItem(`lastRutaLocation_${rawEm}`);
                 try {
                     localStorage.removeItem('lastKnownGps');
                     if (arrivalGpsRef) arrivalGpsRef.current = null;

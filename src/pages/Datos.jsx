@@ -1,7 +1,7 @@
 // src/pages/Datos.jsx
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Trash2, ChevronLeft, ChevronRight, Loader2, FileText, CheckCircle, Search, X, ArrowLeft, Camera, Check } from 'lucide-react';
+import { Trash2, ChevronLeft, ChevronRight, Loader2, FileText, CheckCircle, Search, X, ArrowLeft, Camera, Check, TriangleAlert } from 'lucide-react';
 import { db } from '../firebaseConfig';
 import { collection, query, where, getDocs, doc, setDoc, getDoc, deleteDoc, deleteField } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
@@ -26,6 +26,7 @@ export default function Datos() {
     const [hasMore, setHasMore] = useState(true);
     const [employeesMap, setEmployeesMap] = useState({});
     const [searchTerm, setSearchTerm] = useState('');
+    const [filterNoGps, setFilterNoGps] = useState(false);
     const [rutaActive, setRutaActive] = useState(false); // Flag para mostrar modo visita
     const [systemConfig, setSystemConfig] = useState(null); // Configuración de almuerzo y sistema
 
@@ -115,9 +116,17 @@ export default function Datos() {
         }
 
         let filteredLogs = allLogs;
+        if (filterNoGps) {
+            filteredLogs = filteredLogs.filter(log => 
+                log.gpsStatus === 'sin_gps' || 
+                (!log.latitud && !log.longitud) || 
+                log.localidad === 'GPS no disponible'
+            );
+        }
+
         if (searchTerm.trim() !== '') {
             const lowerSearch = searchTerm.toLowerCase();
-            filteredLogs = allLogs.filter(log => {
+            filteredLogs = filteredLogs.filter(log => {
                 const emp = employeesMap[log.usuario] || { firstName: '', lastName: '' };
                 const fullName = `${emp.firstName} ${emp.lastName}`.toLowerCase();
                 const email = (log.usuario || '').toLowerCase();
@@ -128,7 +137,7 @@ export default function Datos() {
         const { data, hasMore: more } = paginateLogs(filteredLogs, pageNumber, PAGE_SIZE);
         setLogs(data);
         setHasMore(more);
-    }, [pageNumber, allLogs, searchTerm, employeesMap]);
+    }, [pageNumber, allLogs, searchTerm, filterNoGps, employeesMap]);
 
     const handleManualEntry = async (e) => {
         e.preventDefault();
@@ -335,24 +344,16 @@ export default function Datos() {
             const docRef = doc(db, "attendance", id);
             const newVal = !currentVal;
 
-            // En modo individual: siempre escribir el valor explícito (el empleado eligió)
-            // En modo general: si el nuevo valor es 'false' (desactivar), escribir override false;
-            //   si es 'true' (activar), limpiar el campo para que la lógica automática tome control.
-            //   Excepción: si la regla auto también daría 'true', no hace falta el override.
-            const lunchMode = systemConfig?.calc_lunchMode || 'general';
-            if (lunchMode === 'individual' || lunchMode === 'empresa') {
-                // Individual: el empleado eligió. Empresa: el admin marcó desde En Vivo.
-                // En ambos casos siempre se escribe el valor explícito en Firestore.
-                await setDoc(docRef, { applyLunch: newVal }, { merge: true });
-            } else {
-                // Modo general: al forzar a true limpiamos el campo (auto tomará control);
-                // al forzar a false escribimos el override explícito para bloquear el automático.
-                if (newVal === true) {
-                    await setDoc(docRef, { applyLunch: deleteField() }, { merge: true });
-                } else {
-                    await setDoc(docRef, { applyLunch: false }, { merge: true });
-                }
-            }
+            // Guardar el valor booleano explícito (true o false).
+            // Cuando el administrador interactúa con el botón en En Vivo, su decisión manual
+            // prevalece de forma definitiva sobre cualquier cálculo automático o modo de sistema:
+            //   - true  → Descuenta almuerzo sí o sí en Informes y Motores de Tiempo.
+            //   - false → NO descuenta almuerzo sí o sí en Informes y Motores de Tiempo.
+            await setDoc(docRef, { applyLunch: newVal }, { merge: true });
+
+            // Actualizar estado local inmediatamente para que la UI refleje el cambio al instante
+            setAllLogs(prev => prev.map(log => log.id === id ? { ...log, applyLunch: newVal } : log));
+            console.log(`🍽️ [Almuerzo] Registro ${id} actualizado a applyLunch = ${newVal}`);
         } catch (error) {
             console.error("Error al actualizar el descuento de almuerzo:", error);
             alert("No se pudo actualizar el descuento de almuerzo.");
@@ -376,6 +377,21 @@ export default function Datos() {
             } else {
                 await setDoc(docRef, { comentarioAdmin: deleteField() }, { merge: true });
             }
+            // Actualizar estado local inmediatamente — no esperar al ciclo del onSnapshot
+            setAllLogs(prev => prev.map(log => {
+                if (log.id !== id) return log;
+                const updated = { ...log };
+                if (trimmedText) {
+                    updated.comentarioAdmin = trimmedText;
+                } else {
+                    delete updated.comentarioAdmin;
+                }
+                return updated;
+            }));
+            // Cerrar modal automáticamente
+            setOpenCommentModal(false);
+            setCommentModalLog(null);
+            setCommentModalText('');
             alert('✅ Observación guardada correctamente.');
         } catch (error) {
             console.error("Error al guardar comentario:", error);
@@ -427,6 +443,19 @@ export default function Datos() {
                                 </button>
                             )}
                         </div>
+                        <button
+                            type="button"
+                            onClick={() => { setFilterNoGps(!filterNoGps); setPageNumber(1); }}
+                            className={`px-3.5 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap shadow-sm border ${
+                                filterNoGps 
+                                    ? 'bg-amber-500 text-white border-amber-600 ring-2 ring-amber-300' 
+                                    : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'
+                            }`}
+                            title="Filtrar registros sin ubicación GPS satelital"
+                        >
+                            <TriangleAlert size={15} className={filterNoGps ? 'text-white' : 'text-amber-500'} />
+                            Solo sin GPS
+                        </button>
                         <button onClick={() => navigate('/login')} className="px-6 py-2.5 bg-white text-gray-800 font-bold flex items-center gap-2 rounded-xl border border-gray-100 shadow-lg hover:bg-gray-50 transition whitespace-nowrap">
                             <ArrowLeft size={20} /> Volver
                         </button>
@@ -568,7 +597,42 @@ export default function Datos() {
                                             </td>
                                             <td className="p-4">{log.fecha}</td>
                                             <td className="p-4">{log.hora}</td>
-                                            <td className="p-4 text-xs text-gray-400 max-w-[200px] truncate" title={log.localidad || log.ubicacion}>{log.localidad || log.ubicacion}</td>
+                                            <td className="p-4 text-xs text-gray-400 max-w-[200px]" title={log.localidad || log.ubicacion}>
+                                                <div className="flex flex-col gap-1">
+                                                    <span className="truncate">{log.localidad || log.ubicacion || 'Sin dirección'}</span>
+                                                    {(() => {
+                                                        const isNoGps = log.gpsStatus === 'sin_gps' || (!log.latitud && !log.longitud) || log.localidad === 'GPS no disponible';
+                                                        const isMemoria = log.gpsStatus === 'memoria_llegada';
+                                                        const isRecuperado = log.gpsStatus === 'recuperado_90s';
+                                                        const isTampered = log.isSuspiciousGPS || !!log.timeTamperingDetails;
+
+                                                        return (
+                                                            <div className="flex flex-wrap gap-1">
+                                                                {isNoGps && (
+                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                                                                        <TriangleAlert size={10} /> Sin GPS – revisar
+                                                                    </span>
+                                                                )}
+                                                                {isMemoria && (
+                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-50 text-blue-700 border border-blue-200">
+                                                                        Memoria llegada
+                                                                    </span>
+                                                                )}
+                                                                {isRecuperado && (
+                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                                                        GPS 90s
+                                                                    </span>
+                                                                )}
+                                                                {isTampered && (
+                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300" title={log.timeTamperingDetails || 'Desfase de reloj detectado'}>
+                                                                        Reloj alterado
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        );
+                                                    })()}
+                                                </div>
+                                            </td>
                                             {/* Columna Foto */}
                                             <td className="py-4 px-1 text-center w-14">
                                                 {log.fotoURL ? (

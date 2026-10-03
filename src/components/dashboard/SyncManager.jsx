@@ -1,11 +1,12 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { getPendingRecords, deleteOfflineRecord, getPendingCount } from '../../services/offlineStorage';
 import { db } from '../../firebaseConfig';
-import { collection, addDoc, query, where, getDocs, updateDoc, doc, deleteDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { collection, addDoc, query, where, getDocs, updateDoc, doc, deleteDoc, serverTimestamp, setDoc, Timestamp } from 'firebase/firestore';
 import { getStorage, ref, uploadString, getDownloadURL } from 'firebase/storage';
 import { CloudUpload, Wifi, WifiOff } from 'lucide-react';
-import { fetchLocationName, addWatermarkToImage } from '../../utils/watermark';
+import { fetchLocationName, addWatermarkToImage, fetchServerDate } from '../../utils/watermark';
 import { buildPath } from '../../services/storageService';
+import { getMillisFromDateTime } from '../../utils/timezone';
 
 export default function SyncManager() {
     const [pendingCount, setPendingCount] = useState(0);
@@ -43,48 +44,40 @@ export default function SyncManager() {
                     let localidad = record.metadata?.localidad || "";
                     let latitud = record.latitude;
                     let longitud = record.longitude;
+                    let address = null;
                     
-                    // Si hay coordenadas, siempre intentar obtener la dirección (aunque ya tenga una anterior)
-                    if (latitud && longitud) {
+                    // Si hay coordenadas válidas, intentar obtener la dirección
+                    if (latitud && longitud && (latitud !== 0 || longitud !== 0)) {
                         try {
                             console.log(`📍 Obteniendo dirección para ${latitud}, ${longitud}...`);
-                            let address = null;
-                            
-                            // Reintentos para Nominatim (en caso de red inestable o rate limit)
-                            for (let retry = 0; retry < 3; retry++) {
-                                address = await fetchLocationName(latitud, longitud);
-                                if (address && address !== "Sin conexión a mapas" && address !== "Obteniendo dirección...") {
-                                    break; // Éxito
-                                }
-                                console.log(`⚠️ Intento ${retry + 1} de obtener dirección falló. Reintentando en 2s...`);
-                                await new Promise(r => setTimeout(r, 2000));
-                            }
-                            
-                            console.log(`📍 Dirección final resuelta: "${address}"`);
-                            // Solo actualizar si la dirección es válida
-                            if (address && address !== "Sin conexión a mapas" && address !== "Obteniendo dirección...") {
+                            // Intento rápido de geocodificación inversa (sin bloquear la cola de subida)
+                            address = await fetchLocationName(latitud, longitud);
+                            if (address && address !== "Sin conexión a mapas" && address !== "Obteniendo dirección..." && address !== "GPS no disponible") {
                                 localidad = address;
                             }
                         } catch (err) {
-                            console.warn("No se pudo obtener dirección en la sincronización:", err);
-                            // Mantener la anterior si falla
-                            if (!localidad || localidad === "Sin conexión a mapas" || localidad === "Obteniendo dirección...") {
-                                localidad = "Sin conexión a mapas";
-                            }
+                            console.warn("Geocodificación omitida en sincronización:", err);
                         }
                     } else {
                         console.log("⚠️ No hay coordenadas para resolver dirección");
-                        if (!localidad || localidad === "Obteniendo dirección...") {
-                            localidad = "Sin conexión a mapas";
+                        if (!localidad || localidad === "Obteniendo dirección..." || localidad === "Sin conexión a mapas") {
+                            localidad = "GPS no disponible";
                         }
+                    }
+
+                    // Determinar gpsStatus explícito
+                    let finalGpsStatus = record.metadata?.gpsStatus;
+                    if (!finalGpsStatus) {
+                        finalGpsStatus = (latitud && longitud && (latitud !== 0 || longitud !== 0)) ? 'exacto' : 'sin_gps';
                     }
 
                     // 2. Preparar metadatos actualizados
                     const finalMetadata = {
                         ...record.metadata,
                         localidad: localidad,
-                        latitud: latitud || record.metadata?.latitud,
-                        longitud: longitud || record.metadata?.longitud
+                        latitud: latitud || record.metadata?.latitud || 0,
+                        longitud: longitud || record.metadata?.longitud || 0,
+                        gpsStatus: finalGpsStatus
                     };
 
                     // 3. Aplicar watermark completo a la imagen
@@ -220,43 +213,97 @@ export default function SyncManager() {
 
                     console.log(`💾 Guardando en ${collectionName} con ID: ${deterministicDocId}`, finalMetadata);
                     
-                    // Convertir fecha/hora capturada a un objeto Date (Firestore lo convertirá a Timestamp automáticamente)
-                    let localTimestamp = serverTimestamp();
-                    try {
-                        const fStr = finalMetadata.fecha || '';
-                        const separator = fStr.includes('/') ? '/' : '-';
-                        const parts = fStr.split(separator);
-                        const [hours, minutes, seconds] = (finalMetadata.hora || '').split(':');
-                        if (parts.length === 3 && hours && minutes) {
-                            let d, m, y;
-                            if (parts[0].length === 4) {
-                                [y, m, d] = parts;
-                            } else {
-                                [d, m, y] = parts;
-                            }
-                            localTimestamp = new Date(parseInt(y), parseInt(m) - 1, parseInt(d), parseInt(hours), parseInt(minutes), parseInt(seconds || 0));
+                    // Convertir fecha/hora capturada a un objeto Timestamp nativo de Firestore
+                    let localDate = null;
+
+                    // 1. Fuente prioritaria: capturedAt (string ISO generado al capturar)
+                    if (record.capturedAt) {
+                        const parsed = new Date(record.capturedAt);
+                        if (!isNaN(parsed.getTime())) {
+                            localDate = parsed;
                         }
-                    } catch (e) {
-                        console.error("Error creando fecha local:", e);
+                    }
+
+                    // 2. Si no hay capturedAt o falló, resolver desde fecha + hora con getMillisFromDateTime
+                    if (!localDate && finalMetadata.fecha) {
+                        const ms = getMillisFromDateTime(finalMetadata.fecha, finalMetadata.hora);
+                        if (ms > 0) {
+                            localDate = new Date(ms);
+                        }
+                    }
+
+                    // 3. Si finalMetadata.timestamp era numérico legítimo (milisegundos)
+                    if (!localDate && typeof finalMetadata.timestamp === 'number' && !isNaN(finalMetadata.timestamp)) {
+                        localDate = new Date(finalMetadata.timestamp);
+                    }
+
+                    // 4. Fallback de seguridad: hora actual
+                    if (!localDate || isNaN(localDate.getTime())) {
+                        localDate = new Date();
+                    }
+
+                    // 5. Garantizar Timestamp nativo de Firestore (cero riesgo de lanzar error)
+                    let finalTimestamp;
+                    try {
+                        finalTimestamp = Timestamp.fromDate(localDate);
+                    } catch (tsErr) {
+                        console.warn("⚠️ Falló Timestamp.fromDate, usando Timestamp.now():", tsErr);
+                        finalTimestamp = Timestamp.now();
+                    }
+
+                    // --- AUDITORÍA DE RELOJ OFFLINE (Anti-manipulación de hora) ---
+                    let gpsAnomalies = Array.isArray(finalMetadata.gpsAnomalies) ? [...finalMetadata.gpsAnomalies] : [];
+                    let isSuspiciousGPS = finalMetadata.isSuspiciousGPS || false;
+                    let timeTamperingDetails = null;
+
+                    try {
+                        const networkDate = await fetchServerDate();
+                        if (networkDate && networkDate instanceof Date && !isNaN(networkDate.getTime()) && localDate) {
+                            const diffMs = localDate.getTime() - networkDate.getTime();
+                            // Si la fecha capturada en el teléfono está en el FUTURO respecto al servidor (> 2 min)
+                            if (diffMs > 2 * 60 * 1000) {
+                                if (!gpsAnomalies.includes("ERR-08")) {
+                                    gpsAnomalies.push("ERR-08");
+                                }
+                                isSuspiciousGPS = true;
+                                timeTamperingDetails = `Desfase horario offline: registro ${(diffMs / 60000).toFixed(1)} min por delante del servidor`;
+                                console.warn(`🚨 [Sync Clock Audit] Manipulación de hora detectada: ${timeTamperingDetails}`);
+                            }
+                        }
+                    } catch (timeAuditErr) {
+                        console.log("No se pudo auditar reloj offline por latencia de red:", timeAuditErr);
                     }
 
                     const docData = {
                         ...finalMetadata,
-                        sincronizadoAt: new Date().toISOString(),
+                        sincronizadoAt: serverTimestamp(),
+                        sincronizadoAtLocal: new Date().toISOString(),
                         metodo: 'offline-sync',
-                        latitud: latitud || finalMetadata.latitud,
-                        longitud: longitud || finalMetadata.longitud,
-                        timestamp: localTimestamp
+                        latitud: latitud || finalMetadata.latitud || 0,
+                        longitud: longitud || finalMetadata.longitud || 0,
+                        timestamp: finalTimestamp,
+                        gpsAnomalies: gpsAnomalies,
+                        isSuspiciousGPS: isSuspiciousGPS
                     };
+                    
+                    if (timeTamperingDetails) {
+                        docData.timeTamperingDetails = timeTamperingDetails;
+                    }
                     
                     if (photoURL) {
                         docData.fotoURL = photoURL;
                     }
 
-                    // ── RESOLUCIÓN DE CONFLICTO: Registro del empleado tiene preferencia ─────
-                    // Si el modo es asistencia (Entrada/Salida), verificar si ya existe un registro
-                    // del mismo tipo + usuario + fecha. Si alguno es manual, se elimina y el
-                    // registro real del empleado (con foto y GPS) toma precedencia.
+                    // ── RESOLUCIÓN DE CONFLICTO: Fusión inteligente de registro manual y real ─────
+                    // Si el modo es asistencia (Entrada/Salida), verificar si la empresa ya había creado
+                    // un registro manual provisional (ej. porque el empleado estaba offline).
+                    // REGLA CLAVE: El registro real con foto y GPS prevalece en hora, ubicación y evidencia,
+                    // pero ABSORBE Y PRESERVA intactos los datos cargados por el admin:
+                    //   - comentarioAdmin (observación del admin)
+                    //   - applyLunch (descuento de almuerzo asignado)
+                    //   - observacion manual
+                    // Si el registro manual tenía una hora estimada diferente (ej. admin puso 06:00 y la foto fue 06:05),
+                    // se eliminan los datos provisionales viejos para evitar duplicar la Entrada/Salida en el informe.
                     if (collectionName === 'attendance' && (finalMetadata.tipo === 'Entrada' || finalMetadata.tipo === 'Salida')) {
                         try {
                             const conflictQuery = query(
@@ -273,18 +320,37 @@ export default function SyncManager() {
                                     const esManual = (existingData.localidad || '') === 'ENTRADA MANUAL DE DATOS';
 
                                     if (esManual) {
-                                        // Eliminar el registro manual: el del empleado tiene evidencia real
-                                        await deleteDoc(doc(db, 'attendance', existingDoc.id));
-                                        console.log(`🗑️ [Sync] Registro manual eliminado (${existingDoc.id}) — reemplazado por el real del empleado con foto y GPS.`);
+                                        // 1. Rescatar comentario administrativo
+                                        if (existingData.comentarioAdmin) {
+                                            docData.comentarioAdmin = existingData.comentarioAdmin;
+                                            console.log(`💬 [Sync] Comentario admin preservado del registro manual: "${existingData.comentarioAdmin}".`);
+                                        }
+                                        // 2. Rescatar estado de almuerzo
+                                        if (existingData.applyLunch !== undefined) {
+                                            docData.applyLunch = existingData.applyLunch;
+                                            console.log(`🍽️ [Sync] Estado de almuerzo preservado del registro manual: ${existingData.applyLunch}.`);
+                                        }
+                                        // 3. Rescatar observación si existía
+                                        if (existingData.observacion && existingData.observacion !== "Añadido manualmente") {
+                                            docData.observacionManual = existingData.observacion;
+                                        }
+
+                                        // 4. Si la hora estimada por el admin difiere de la real (ID distinto):
+                                        // Como ya rescatamos los datos admin en docData, eliminamos el doc manual
+                                        // provisional para que el informe no tenga dos Entradas o dos Salidas el mismo día.
+                                        if (existingDoc.id !== deterministicDocId) {
+                                            await deleteDoc(doc(db, 'attendance', existingDoc.id));
+                                            console.log(`🔄 [Sync] Registro manual provisional (${existingDoc.id}) fusionado exitosamente en el registro real con foto (${deterministicDocId}).`);
+                                        }
                                     } else {
-                                        // Es un registro legítimo (doble turno real) — no tocarlo
+                                        // Es un registro legítimo (turno doble real con foto/GPS) — no tocarlo
                                         console.log(`ℹ️ [Sync] Registro existente ${existingDoc.id} no es manual. Se conserva (turno doble o válido).`);
                                     }
                                 }
                             }
                         } catch (conflictErr) {
-                            // Si la consulta falla, proceder con la sincronización normal sin borrar nada
-                            console.warn('[Sync] No se pudo verificar conflictos manuales, sincronizando sin borrar:', conflictErr.message);
+                            // Si la consulta falla, proceder con la sincronización normal sin bloquear
+                            console.warn('[Sync] No se pudo verificar conflictos manuales, sincronizando normal:', conflictErr.message);
                         }
                     }
                     // ── FIN RESOLUCIÓN DE CONFLICTO ──────────────────────────────────────────
@@ -312,18 +378,36 @@ export default function SyncManager() {
                     await deleteOfflineRecord(record.id);
                     console.log(`✅ Registro ${record.id} sincronizado con éxito.`);
 
-                    // 7. Actualizar localStorage con el tipo sincronizado (específico por usuario)
-                    if (finalMetadata.tipo && finalMetadata.usuario) {
-                        const userSuffix = `_${finalMetadata.usuario}`;
-                        const storageKey = record.mode === 'visita' ? `lastRutaType${userSuffix}` : `lastAttendanceType${userSuffix}`;
-                        const timeKey = record.mode === 'visita' ? null : `lastAttendanceTime${userSuffix}`;
+                    // 7. Actualizar localStorage con la hora REAL del registro
+                    const recordMs = localDate ? localDate.getTime() : Date.now();
+                    const isVisita = record.mode === 'visita';
+                    const isGeneral = !isVisita && (finalMetadata.tipo === 'Entrada' || finalMetadata.tipo === 'Salida');
 
-                        localStorage.setItem(storageKey, finalMetadata.tipo);
-                        if (timeKey) {
-                            localStorage.setItem(timeKey, Date.now().toString());
+                    if (finalMetadata.usuario && (isVisita || isGeneral)) {
+                        const rawUser = finalMetadata.usuario;
+                        const normUser = rawUser.trim().toLowerCase();
+                        const keys = rawUser !== normUser ? [normUser, rawUser] : [normUser];
+                        const typeKey = isVisita ? 'lastRutaType_' : 'lastAttendanceType_';
+                        const timeKey = isVisita ? 'lastRutaTime_' : 'lastAttendanceTime_';
+
+                        for (const k of keys) {
+                            const prev = parseInt(localStorage.getItem(`${timeKey}${k}`) || '0', 10);
+                            if (recordMs >= prev) {
+                                localStorage.setItem(`${typeKey}${k}`, finalMetadata.tipo);
+                                localStorage.setItem(`${timeKey}${k}`, recordMs.toString());
+                                if (isVisita) {
+                                    if (finalMetadata.tipo === 'Llegada Cliente') {
+                                        localStorage.setItem(`lastRutaLocation_${k}`, finalMetadata.localidad || 'Cliente');
+                                    } else if (finalMetadata.tipo === 'Salida Cliente') {
+                                        localStorage.removeItem(`lastRutaLocation_${k}`);
+                                    }
+                                }
+                            }
                         }
-                        console.log(`📱 localStorage actualizado para ${finalMetadata.usuario}: ${finalMetadata.tipo}`);
+
+                        console.log(`📱 localStorage actualizado para ${normUser}: ${finalMetadata.tipo} (${recordMs})`);
                     }
+
                 } catch (error) {
                     console.error(`❌ Error sincronizando registro ${record.id}:`, error);
                 }
@@ -352,31 +436,42 @@ export default function SyncManager() {
 
         // Sync inicial si hay conexión
         if (navigator.onLine) {
-            setTimeout(() => startSync(), 2000);
+            setTimeout(() => startSync(), 1500);
         }
 
         const handleOnline = () => {
             setIsOnline(true);
             startSync();
+            // Reintentos escalonados para móviles (la antena 4G/WiFi puede demorar unos segundos en cursar tráfico)
+            setTimeout(() => startSync(), 3000);
+            setTimeout(() => startSync(), 8000);
         };
 
         const handleOffline = () => {
             setIsOnline(false);
         };
 
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === 'visible' && navigator.onLine) {
+                startSync();
+            }
+        };
+
         window.addEventListener('online', handleOnline);
         window.addEventListener('offline', handleOffline);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
 
         syncIntervalRef.current = setInterval(() => {
             if (navigator.onLine) {
                 startSync();
             }
             updateStatus();
-        }, 30000);
+        }, 15000); // 15s para mayor agilidad en campo
 
         return () => {
             window.removeEventListener('online', handleOnline);
             window.removeEventListener('offline', handleOffline);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
             if (syncIntervalRef.current) {
                 clearInterval(syncIntervalRef.current);
             }

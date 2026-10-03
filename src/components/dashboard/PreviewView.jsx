@@ -39,6 +39,13 @@ export default function PreviewView({
                 </div>
             )}
 
+            {(capturedData.metadata?.gpsStatus === 'sin_gps' || (!capturedData.metadata?.latitud && !capturedData.metadata?.longitud)) && (
+                <div className="bg-amber-500/20 border border-amber-400 text-amber-200 px-4 py-2 rounded-xl flex items-center justify-center gap-2 mb-3 w-full max-w-sm backdrop-blur-sm shadow-sm">
+                    <TriangleAlert size={16} className="text-amber-400 shrink-0" />
+                    <span className="text-xs font-bold tracking-wide">⚠️ Sin señal GPS</span>
+                </div>
+            )}
+
             <div className="relative rounded-2xl overflow-hidden shadow-2xl border-4 bg-gray-900 w-full max-w-sm mb-4"
                 style={{ borderColor: mode === 'incident' ? '#ea580c' : faceVerified ? '#22c55e' : '#ef4444' }}>
                 <img src={capturedData.image} alt="Capture" className="w-full h-auto" />

@@ -25,7 +25,7 @@ export const saveOfflineRecord = async (data) => {
     const db = await initDB();
     const id = await db.add(STORE_NAME, {
         ...data,
-        capturedAt: new Date().toISOString(),
+        capturedAt: data.capturedAt || new Date().toISOString(),
         status: 'pending'
     });
     console.log(`📦 Registro guardado offline con ID: ${id}`);
@@ -65,7 +65,7 @@ export const getPendingCount = async () => {
  * @param {number} latitude Nueva latitud
  * @param {number} longitude Nueva longitud
  */
-export const updateOfflineRecordGPS = async (id, latitude, longitude) => {
+export const updateOfflineRecordGPS = async (id, latitude, longitude, gpsStatus = 'recuperado_90s') => {
     try {
         const db = await initDB();
         const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -78,9 +78,12 @@ export const updateOfflineRecordGPS = async (id, latitude, longitude) => {
             if (record.metadata) {
                 record.metadata.latitud = latitude;
                 record.metadata.longitud = longitude;
+                record.metadata.gpsStatus = gpsStatus;
             }
             await store.put(record);
-            console.log(`📍 Registro offline ${id} actualizado con nuevas coordenadas: ${latitude}, ${longitude}`);
+            console.log(`📍 Registro offline ${id} actualizado con nuevas coordenadas: ${latitude}, ${longitude} (${gpsStatus})`);
+        } else {
+            console.warn(`⚠️ [IndexedDB] Registro offline con ID ${id} no encontrado para actualizar GPS.`);
         }
         await tx.done;
     } catch (error) {

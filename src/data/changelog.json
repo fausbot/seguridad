@@ -7,6 +7,36 @@
       "resumen": "Gran hito de modernización: Suite completa de informes ejecutivos en PDF con membrete institucional y comparativa mensual adaptativa, exportador vectorial SVG/PNG HD de gráficas para presentaciones, analítica avanzada de recargos laborales, tablero gerencial WYSIWYG para Excel y geolocalización resiliente de doble proveedor.",
       "cambios": [
         {
+          "titulo": "Auditoría de Estados de Ubicación (gpsStatus), Resiliencia Offline y Detección de Reloj Alterado",
+          "descripcion": "1) Categorización explícita de la procedencia de ubicación en cada marcación (exacto, memoria_llegada, recuperado_90s, sin_gps), protegiendo la veracidad del punto de trabajo al operar en sótanos o modo avión y garantizando que la sincronización posterior en casa nunca altere la posición original. 2) Aviso preventivo y transparente en la vista previa del operario (⚠️ Sin señal GPS). 3) Auditoría de integridad de reloj offline en SyncManager mediante contraste con el servidor de red (serverTimestamp y fetchServerDate), detectando manipulaciones horarias (ERR-08). 4) Corrección de ámbito en geocodificación inversa y normalización de localidad a 'GPS no disponible'. 5) Filtro 'Solo sin GPS' y distintivos visuales de auditoría en la consulta de registros para administradores.",
+          "categoria": "Auditoría y Geolocalización"
+        },
+        {
+          "titulo": "Sincronización Acelerada Post-Modo Avión y Blindaje de Reglas de Fotos en Firestore",
+          "descripcion": "Optimización del gestor de sincronización offline (SyncManager) para transmitir de forma casi instantánea registros y fotografías al recuperar conectividad tras operar en modo avión o zonas sin cobertura, integrando geocodificación no bloqueante, reintentos escalonados (1.5s, 3s, 8s) y reconexión inmediata al enfocar la pantalla (visibilitychange). Adicionalmente, se blindaron las reglas de seguridad de Firestore en la colección fotos para soportar mapeo dual de campos (email y usuario) y se aseguró la evaluación de custom claims de administrador en tokens JWT.",
+          "categoria": "Rendimiento y Seguridad"
+        },
+        {
+          "titulo": "Blindaje de Reglas de Seguridad en Cloud Firestore y Privacidad Biométrica (Ley 1581)",
+          "descripcion": "Endurecimiento integral de seguridad en bases de datos: 1) Protección biométrica estricta de la colección employees bajo Ley 1581 de 2012: lectura pública revocada, permitiendo al Administrador (con custom claim de sesión autenticada) auditar la nómina completa y al operario consultar únicamente su propio descriptor facial y datos personales. 2) Restricción de escritura en settings/employeeFields y settings/license exclusiva para administradores. 3) Eliminación del permiso de borrado masivo en colecciones operativas y aislamiento absoluto de contraseñas (settings/config). 4) Optimización del flujo de captura de selfies con timeouts estrictos (AbortController de 2s) en Open-Meteo para previsualización instantánea incluso con redes móviles 4G inestables.",
+          "categoria": "Cumplimiento y Seguridad"
+        },
+        {
+          "titulo": "Arquitectura Resiliente en Visitas a Clientes: Sincronización Offline, Turno Activo y Atomicidad",
+          "descripcion": "Refactorización estructural en Modo Ruta y Dashboard: 1) Integración de la cola offline de IndexedDB en la resolución de estado de visitas para evitar reversiones involuntarias en zonas sin cobertura. 2) Comparador temporal lastRutaTime y sincronización con marca temporal real de captura (recordMs) evitando desfases de turno. 3) Inferencia de turno activo por actividad reciente en ruta (<20h) para evitar falsos avisos de 'Sin turno activo'. 4) Preservación de visitas en curso mientras el turno general permanezca abierto. 5) Escrituras atómicas unificadas con writeBatch en visitas y asistencia tanto en ruta como en el auto-cierre de fin de jornada. 6) Clarificación semántica en flujo de previsualización ('Guardar Evidencia') y blindaje contra recursión de novedades en estados locales.",
+          "categoria": "Ruta y Operaciones"
+        },
+        {
+          "titulo": "Activación de Auditoría Biométrica Laya en Modo Sombra (Fase Piloto 2 Semanas)",
+          "descripcion": "Puesta en marcha del Modo Sombra (100% silencioso y sin alertas) con los clientes piloto Multi Servicios Integrales y TKC Group. Incluye Sandbox Decoder en RAM, Liveness espectral FFT, verificación biométrica 1:1, telemetría de calibración automatizada y particionamiento estricto bajo Ley 1581 de 2012.",
+          "categoria": "Cumplimiento y Seguridad"
+        },
+        {
+          "titulo": "Calibración de Integridad y Eliminación de Falsos Positivos en Reportes de Seguridad (ERR-01, ERR-07 y ERR-08)",
+          "descripcion": "Refactorización y blindaje de los algoritmos de detección de anomalías: en ERR-07 (liveness pasivo) se exige detección de marco cerrado simétrico en los 4 bordes perimetrales o múltiples anomalías concurrentes severas, evitando falsas alarmas por ropa oscura, cabello o iluminación natural. En ERR-01 se desactiva el castigo por altitud en interiores/móviles en visitas en ruta. En ERR-08 se estandariza la sincronización de hora con cabeceras de red directas y offset UTC-5 estricto, ampliando la tolerancia a 15 minutos para erradicar registros erróneos en el Reporte de Inconsistencias.",
+          "categoria": "Cumplimiento y Seguridad"
+        },
+        {
           "titulo": "Optimización Ultrarrápida de Asistencia Móvil y Resiliencia en Redes Celulares",
           "descripcion": "Optimización del motor de consulta de estado de turno en Dashboard y Modo Ruta: limita la descarga a los últimos 30 registros con timeout de 4.0 segundos en redes móviles 4G (reduciendo los tiempos de respuesta de varios segundos a milisegundos). Elimina falsos avisos de desconexión y bloqueos en la visualización de visitas a clientes, blindando además la sesión activa contra expulsiones involuntarias por latencia transitoria de red.",
           "categoria": "Rendimiento y Conectividad"
