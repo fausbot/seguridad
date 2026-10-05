@@ -260,8 +260,8 @@ export default function SyncManager() {
                         const networkDate = await fetchServerDate();
                         if (networkDate && networkDate instanceof Date && !isNaN(networkDate.getTime()) && localDate) {
                             const diffMs = localDate.getTime() - networkDate.getTime();
-                            // Si la fecha capturada en el teléfono está en el FUTURO respecto al servidor (> 2 min)
-                            if (diffMs > 2 * 60 * 1000) {
+                            // Si la fecha capturada en el teléfono está en el FUTURO respecto al servidor (> 15 min)
+                            if (diffMs > 15 * 60 * 1000) {
                                 if (!gpsAnomalies.includes("ERR-08")) {
                                     gpsAnomalies.push("ERR-08");
                                 }

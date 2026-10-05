@@ -1218,8 +1218,8 @@ export default function Dashboard() {
                         const eleData = await elevationResp.json();
                         if (eleData.elevation && eleData.elevation.length > 0) {
                             const mapElevation = eleData.elevation[0];
-                            // Tolerancia de 100 metros
-                            if (Math.abs(mapElevation - altitude) > 100) {
+                            // Tolerancia calibrada de 220 metros (absorbe ondulación geoidal WGS-84 y ruido vertical civil)
+                            if (Math.abs(mapElevation - altitude) > 220) {
                                 gpsAnomalies.push("ERR-04");
                             }
                         }

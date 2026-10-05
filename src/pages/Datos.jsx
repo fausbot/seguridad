@@ -604,7 +604,13 @@ export default function Datos() {
                                                         const isNoGps = log.gpsStatus === 'sin_gps' || (!log.latitud && !log.longitud) || log.localidad === 'GPS no disponible';
                                                         const isMemoria = log.gpsStatus === 'memoria_llegada';
                                                         const isRecuperado = log.gpsStatus === 'recuperado_90s';
-                                                        const isTampered = log.isSuspiciousGPS || !!log.timeTamperingDetails;
+
+                                                        // Auditoría diferenciada de anomalías de seguridad
+                                                        const anomalies = Array.isArray(log.gpsAnomalies) ? log.gpsAnomalies : [];
+                                                        const isClockTampered = anomalies.includes('ERR-08') || !!log.timeTamperingDetails;
+                                                        const hasAltitudeAnomaly = anomalies.includes('ERR-04');
+                                                        const hasLivenessAnomaly = anomalies.includes('ERR-07');
+                                                        const hasOtherGpsAnomaly = !isClockTampered && !hasAltitudeAnomaly && !hasLivenessAnomaly && (log.isSuspiciousGPS || anomalies.length > 0);
 
                                                         return (
                                                             <div className="flex flex-wrap gap-1">
@@ -623,9 +629,24 @@ export default function Datos() {
                                                                         GPS 90s
                                                                     </span>
                                                                 )}
-                                                                {isTampered && (
-                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300" title={log.timeTamperingDetails || 'Desfase de reloj detectado'}>
+                                                                {isClockTampered && (
+                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300" title={log.timeTamperingDetails || 'Desfase de reloj comprobado (ERR-08)'}>
                                                                         Reloj alterado
+                                                                    </span>
+                                                                )}
+                                                                {hasAltitudeAnomaly && (
+                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-800 border border-amber-200" title="Variación topográfica entre sensor de altitud y terreno (ERR-04)">
+                                                                        Altitud por verificar
+                                                                    </span>
+                                                                )}
+                                                                {hasLivenessAnomaly && (
+                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-50 text-purple-700 border border-purple-200" title="Liveness pasivo: reflejo o marco detectado (ERR-07)">
+                                                                        Foto por auditar
+                                                                    </span>
+                                                                )}
+                                                                {hasOtherGpsAnomaly && (
+                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-gray-100 text-gray-700 border border-gray-300" title={anomalies.join(', ') || 'Anomalía de telemetría'}>
+                                                                        GPS por auditar
                                                                     </span>
                                                                 )}
                                                             </div>

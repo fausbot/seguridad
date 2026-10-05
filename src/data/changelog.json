@@ -7,6 +7,11 @@
       "resumen": "Gran hito de modernización: Suite completa de informes ejecutivos en PDF con membrete institucional y comparativa mensual adaptativa, exportador vectorial SVG/PNG HD de gráficas para presentaciones, analítica avanzada de recargos laborales, tablero gerencial WYSIWYG para Excel y geolocalización resiliente de doble proveedor.",
       "cambios": [
         {
+          "titulo": "Auditoría Precisa de Anomalías de Seguridad y Calibración Topográfica Internacional",
+          "descripcion": "1) Diferenciación visual exacta en el visor de datos entre desvíos de reloj (ERR-08), variaciones de altitud topográfica (ERR-04) y revisiones de liveness (ERR-07), eliminando falsas alarmas que etiquetaban erróneamente discrepancias de GPS o altitud como manipulación de reloj. 2) Calibración de tolerancia de elevación con Open-Meteo a 220 metros para absorber ondulaciones geoidales WGS-84 y ruido vertical en interiores en ciudades de meseta y montaña (como Burgos, España o Bogotá). 3) Estandarización de tolerancia de reloj en sincronización offline a 15 minutos alineada con el protocolo de auditoría general.",
+          "categoria": "Auditoría y Seguridad"
+        },
+        {
           "titulo": "Auditoría de Estados de Ubicación (gpsStatus), Resiliencia Offline y Detección de Reloj Alterado",
           "descripcion": "1) Categorización explícita de la procedencia de ubicación en cada marcación (exacto, memoria_llegada, recuperado_90s, sin_gps), protegiendo la veracidad del punto de trabajo al operar en sótanos o modo avión y garantizando que la sincronización posterior en casa nunca altere la posición original. 2) Aviso preventivo y transparente en la vista previa del operario (⚠️ Sin señal GPS). 3) Auditoría de integridad de reloj offline en SyncManager mediante contraste con el servidor de red (serverTimestamp y fetchServerDate), detectando manipulaciones horarias (ERR-08). 4) Corrección de ámbito en geocodificación inversa y normalización de localidad a 'GPS no disponible'. 5) Filtro 'Solo sin GPS' y distintivos visuales de auditoría en la consulta de registros para administradores.",
           "categoria": "Auditoría y Geolocalización"
