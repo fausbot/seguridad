@@ -94,20 +94,38 @@ def _generate_bat(project: dict, cors_file: str = "") -> str:
     apply_cors     = bool(project.get("apply_cors", True))
 
     host_line  = f'call firebase deploy --only hosting --project {firebase_id} --non-interactive' if project["deploy_hosting"] else "REM (hosting deploy skipped)"
-    funcs_line = f'call firebase deploy --only functions --project {firebase_id} --non-interactive --force' if project["deploy_functions"] else "REM (functions deploy skipped)"
+    
+    # Asignar rol IAM Token Creator siempre que se desplieguen Functions (para firma de customToken)
+    iam_binding_cmd = f'call gcloud projects add-iam-policy-binding {firebase_id} --member="serviceAccount:{firebase_id}@appspot.gserviceaccount.com" --role="roles/iam.serviceAccountTokenCreator" --condition=None >nul 2>&1'
+    
+    if project["deploy_functions"]:
+        funcs_line = f"""echo [IAM] Verificando rol Token Creator para firma en {firebase_id}...
+{iam_binding_cmd}
+call firebase deploy --only functions --project {firebase_id} --non-interactive --force"""
+    else:
+        funcs_line = "REM (functions deploy skipped)"
 
-    # CORS step — only if bucket is defined, apply_cors is enabled, and cors_file is provided
+    # CORS & IAM step — only if bucket is defined, apply_cors is enabled, and cors_file is provided
     if apply_cors and storage_bucket and cors_file:
         bucket_uri = storage_bucket if storage_bucket.startswith('gs://') else f'gs://{storage_bucket}'
         cors_step = f"""
 REM 5b. Aplicar reglas CORS al bucket de Storage
 echo [CORS] Aplicando reglas CORS a {bucket_uri}...
-gsutil cors set "{cors_file}" {bucket_uri}
+call gsutil cors set "{cors_file}" {bucket_uri}
 if errorlevel 1 (
     echo [AVISO] No se pudo aplicar CORS. Verifica que Google Cloud SDK este instalado y autenticado.
     echo [AVISO] Ejecuta: gcloud auth login
 ) else (
     echo [CORS] OK — Reglas CORS aplicadas a {bucket_uri}
+)
+
+REM 5c. Asignar rol Token Creator a la cuenta de servicio de App Engine (para firma de tokens admin)
+echo [IAM] Verificando rol Service Account Token Creator en {firebase_id}...
+{iam_binding_cmd}
+if errorlevel 1 (
+    echo [AVISO] No se pudo asignar rol Token Creator en IAM. Revisa permisos de gcloud.
+) else (
+    echo [IAM] OK — Rol Token Creator asignado a {firebase_id}@appspot.gserviceaccount.com
 )
 """
     else:

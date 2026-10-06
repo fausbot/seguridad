@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Camera, MapPin, TriangleAlert } from 'lucide-react';
+import { Camera, MapPin, TriangleAlert, ScanFace } from 'lucide-react';
 
 export default function CameraView({
     mode,
@@ -44,15 +44,15 @@ export default function CameraView({
                 />
                 <canvas ref={canvasRef} className="hidden" />
 
-                {/* Flash de captura — capa blanca que aparece al tomar foto */}
+                {/* Flash de captura — capa blanca que aparece al verificar rostro */}
                 {showFlash && (
                     <div
                         className="absolute inset-0 bg-white z-20 flex items-center justify-center transition-opacity duration-300"
                         style={{ opacity: showFlash ? 0.85 : 0 }}
                     >
                         <div className="text-center">
-                            <div className="text-5xl mb-2">📸</div>
-                            <p className="text-gray-700 font-bold text-sm">¡Foto capturada!</p>
+                            <div className="text-5xl mb-2">👤</div>
+                            <p className="text-gray-700 font-bold text-sm">¡Identidad verificada!</p>
                         </div>
                     </div>
                 )}
@@ -67,22 +67,22 @@ export default function CameraView({
                     </div>
                     {mode === 'incident'
                         ? <div className="flex items-center gap-1"><TriangleAlert size={12} /> Fotografía el área afectada</div>
-                        : storageSettings.security_liveness === false
-                            ? <div className="flex items-center gap-1"><Camera size={12} /> Posicione su rostro</div>
-                            : <div className="flex items-center gap-1"><Camera size={12} /> Mueva la cabeza para registrar</div>
+                        : storageSettings?.security_liveness === true
+                            ? <div className="flex items-center gap-1"><ScanFace size={12} /> Mueva la cabeza para registrar</div>
+                            : <div className="flex items-center gap-1"><ScanFace size={12} /> Posicione su rostro</div>
                     }
                 </div>
 
-                {/* Progreso movimiento — top right badge */}
-                {mode !== 'incident' && storageSettings.security_liveness !== false && (
+                {/* Progreso movimiento — top right badge (solo si liveness está explícitamente activo) */}
+                {mode !== 'incident' && storageSettings?.security_liveness === true && (
                     <div className={`absolute top-3 right-3 text-white text-xs font-bold px-2 py-1 rounded-full shadow-lg ${blinkCount >= 100 ? 'bg-green-500' : 'bg-blue-500'}`}>
                         {blinkCount}%
                     </div>
                 )}
             </div>
 
-            {/* Barra de movimiento — solo si liveness está activo */}
-            {mode !== 'incident' && storageSettings.security_liveness !== false && (
+            {/* Barra de movimiento — solo si liveness está explícitamente activo */}
+            {mode !== 'incident' && storageSettings?.security_liveness === true && (
                 <div className="mt-3 w-full max-w-[280px]">
                     <div className="bg-blue-50 border border-blue-200 rounded-xl p-3">
                         <p className="text-xs font-bold text-blue-700 text-center mb-2">
@@ -113,8 +113,8 @@ export default function CameraView({
                 >
                     Cancelar
                 </button>
-                {/* Mostrar "Capturar" para incidentes o si la seguridad de movimiento está desactivada */}
-                {(mode === 'incident' || (mode !== 'incident' && storageSettings.security_liveness === false)) && (
+                {/* Mostrar botón directo de captura / verificación por defecto (siempre que liveness no esté activo) */}
+                {(mode === 'incident' || (mode !== 'incident' && storageSettings?.security_liveness !== true)) && (
                     <button
                         onClick={capture}
                         disabled={step === 'processing'}
@@ -125,15 +125,15 @@ export default function CameraView({
                                 : 'bg-[#2863eb] hover:bg-[#1d4ed8]'
                             } ${mode !== 'incident' ? 'flex items-center gap-2 w-full max-w-[280px] justify-center' : ''}`}
                     >
-                        {mode !== 'incident' && <Camera size={20} />}
-                        {step === 'processing' ? 'Procesando...' : mode === 'incident' ? '📸 Tomar Foto' : '📸 Tomar Foto Ahora'}
+                        {mode === 'incident' ? <Camera size={20} /> : <ScanFace size={20} />}
+                        {step === 'processing' ? 'Procesando...' : mode === 'incident' ? '📸 Tomar Foto' : 'Verificar Identidad Ahora'}
                     </button>
                 )}
             </div>
-            {/* Mensaje inferior si liveness está desactivado */}
-            {mode !== 'incident' && storageSettings.security_liveness === false && (
+            {/* Mensaje inferior cuando liveness no está activo (captura directa) */}
+            {mode !== 'incident' && storageSettings?.security_liveness !== true && (
                 <p className="text-xs text-gray-500 mt-3 max-w-[280px] text-center opacity-80">
-                    Asegúrese de que su rostro sea visible antes de capturar.
+                    Mire fijamente a la cámara para la verificación facial.
                 </p>
             )}
         </div>

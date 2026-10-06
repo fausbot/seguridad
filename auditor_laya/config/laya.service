@@ -1,0 +1,15 @@
+[Unit]
+Description=Laya Biometric Auditor Daemon - ControlFace
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/auditor_laya
+ExecStart=/usr/bin/python3 /home/ubuntu/auditor_laya/dispatcher_daemon.py
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

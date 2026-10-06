@@ -1156,8 +1156,10 @@ export default function Dashboard() {
             // Auditoría de hora contra servidor NTP (solo si proviene fehacientemente de la red)
             if (serverDate && serverDate instanceof Date && !isNaN(serverDate.getTime()) && serverDate.isNetworkTime === true) {
                 const ntpDiffMinutes = Math.abs(captureInstant.getTime() - serverDate.getTime()) / 60000;
-                // Margen seguro de 15 min para tolerar latencia de red móvil y pequeñas diferencias sin falsas alarmas
-                if (ntpDiffMinutes > 15) {
+                // Margen seguro de 15 min para tolerar latencia de red móvil y pequeñas diferencias sin falsas alarmas.
+                // En ubicaciones internacionales (ej: España), exonerar si el desfase corresponde al cambio de huso horario.
+                const isTzOffsetDiff = targetTz !== 'America/Bogota' && (Math.abs(ntpDiffMinutes - Math.round(ntpDiffMinutes / 60) * 60) <= 5);
+                if (ntpDiffMinutes > 15 && !isTzOffsetDiff) {
                     console.warn(`🚨 [NTP] Desfase comprobado de ${ntpDiffMinutes.toFixed(1)} min entre teléfono y red. Marcando ERR-08.`);
                     isTimeAltered = true;
                 } else {

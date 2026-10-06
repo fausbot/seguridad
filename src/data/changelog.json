@@ -7,6 +7,11 @@
       "resumen": "Gran hito de modernización: Suite completa de informes ejecutivos en PDF con membrete institucional y comparativa mensual adaptativa, exportador vectorial SVG/PNG HD de gráficas para presentaciones, analítica avanzada de recargos laborales, tablero gerencial WYSIWYG para Excel y geolocalización resiliente de doble proveedor.",
       "cambios": [
         {
+          "titulo": "Soporte Internacional y Eliminación de Falsos Positivos de Reloj Alterado (ERR-08)",
+          "descripcion": "1) Detección y exoneración automática de anomalías de reloj (ERR-08) en marcaciones realizadas desde el extranjero (como España o Europa), distinguiendo legítimamente la diferencia de huso horario del país frente al servidor y sustituyendo falsas alarmas por distintivos geográficos (🌍 España / Internacional). 2) Saneamiento proactivo en Firestore de registros históricos internacionales afectados por desfases horarios y agregado de control interactivo (botón ×) en el Visor de Asistencia para que el administrador pueda validar y limpiar anomalías de telemetría con un solo toque. 3) Protección de fetchServerDate contra respuestas obsoletas servidas por el Service Worker de la PWA y adopción de fuentes NTP en UTC universal.",
+          "categoria": "Auditoría y Seguridad"
+        },
+        {
           "titulo": "Auditoría Precisa de Anomalías de Seguridad y Calibración Topográfica Internacional",
           "descripcion": "1) Diferenciación visual exacta en el visor de datos entre desvíos de reloj (ERR-08), variaciones de altitud topográfica (ERR-04) y revisiones de liveness (ERR-07), eliminando falsas alarmas que etiquetaban erróneamente discrepancias de GPS o altitud como manipulación de reloj. 2) Calibración de tolerancia de elevación con Open-Meteo a 220 metros para absorber ondulaciones geoidales WGS-84 y ruido vertical en interiores en ciudades de meseta y montaña (como Burgos, España o Bogotá). 3) Estandarización de tolerancia de reloj en sincronización offline a 15 minutos alineada con el protocolo de auditoría general.",
           "categoria": "Auditoría y Seguridad"

@@ -16,7 +16,6 @@ export const abbreviateAddress = (text) => {
         .replace(/\bdiagonal\b/gi, 'Diag.')
         .replace(/\btransversal\b/gi, 'Tv.')
         .replace(/\blocalidad\b/gi, 'Loc.')
-        .replace(/\bbarrio\b/gi, 'B.')
         .replace(/\bcentro comercial\b/gi, 'C.C.')
         .replace(/\bcondominio\b/gi, 'Cond.')
         .replace(/\bedificio\b/gi, 'Edif.');
@@ -214,35 +213,82 @@ export const addWatermarkToImage = async (imageSrc, data) => {
 export const fetchServerDate = async () => {
     const fetchSingleSource = async (source) => {
         const controller = new AbortController();
-        const id = setTimeout(() => controller.abort(), 1500); // Timeout ultrarrápido de 1.5s por fuente
+        const id = setTimeout(() => controller.abort(), 1800); // 1.8s timeout
         try {
-            const response = await fetch(source.url, {
+            const url = typeof source.url === 'function' ? source.url() : source.url;
+            const response = await fetch(url, {
+                method: source.method || 'GET',
                 signal: controller.signal,
-                headers: { 'Accept': 'application/json' }
+                cache: 'no-store',
+                headers: source.headers || { 'Accept': 'application/json' }
             });
             clearTimeout(id);
             if (!response.ok) return null;
+
+            if (source.fromHeader) {
+                const headerDate = response.headers.get('date');
+                if (headerDate) {
+                    const parsed = new Date(headerDate);
+                    // ⚠️ PROTECCIÓN ANTI-CACHÉ DE SERVICE WORKER:
+                    // Si la cabecera 'date' difiere más de 15 minutos de Date.now(), proviene
+                    // de una respuesta de Service Worker/CacheStorage precacheada y no de red en vivo.
+                    if (!isNaN(parsed.getTime())) {
+                        const diffWithLocal = Math.abs(Date.now() - parsed.getTime()) / 60000;
+                        if (diffWithLocal > 15) {
+                            console.warn(`⚠️ Cabecera HTTP Date obsoleta de Service Worker/Caché (${diffWithLocal.toFixed(0)} min antigua) descartada.`);
+                            return null;
+                        }
+                        return parsed;
+                    }
+                }
+                return null;
+            }
+
             const data = await response.json();
             const dateStr = source.parse(data);
-            return dateStr ? new Date(dateStr) : null;
+            if (!dateStr) return null;
+
+            // Si la fuente ya es UTC o incluye offset, parsear directamente
+            let safeDateStr = String(dateStr).trim();
+            if (source.isUtc) {
+                if (!safeDateStr.includes('Z') && !safeDateStr.includes('+') && !/-\d\d:\d\d$/.test(safeDateStr)) {
+                    safeDateStr += 'Z';
+                }
+            } else if (!safeDateStr.includes('Z') && !safeDateStr.includes('+') && !/-\d\d:\d\d$/.test(safeDateStr)) {
+                // Sufijo de zona horaria -05:00 de Colombia
+                safeDateStr += '-05:00';
+            }
+            const parsed = new Date(safeDateStr);
+            return !isNaN(parsed.getTime()) ? parsed : null;
         } catch {
             return null;
         }
     };
 
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const sources = [
-        { url: 'https://worldtimeapi.org/api/timezone/America/Bogota', parse: (d) => d.datetime },
-        { url: 'https://www.timeapi.io/api/Time/current/zone?timeZone=America%2FBogota', parse: (d) => d.dateTime }
+        // 1. Cabecera HTTP Date del propio servidor con cache-buster para forzar bypass del Service Worker
+        { url: () => `${origin}/favicon.ico?_nocache=${Date.now()}`, method: 'HEAD', fromHeader: true },
+        // 2. APIs NTP externas UTC globales y de respaldo
+        { url: 'https://www.timeapi.io/api/Time/current/zone?timeZone=UTC', parse: (d) => d?.dateTime, isUtc: true },
+        { url: 'https://worldtimeapi.org/api/timezone/Etc/UTC', parse: (d) => d?.datetime, isUtc: true },
+        { url: 'https://www.timeapi.io/api/Time/current/zone?timeZone=America%2FBogota', parse: (d) => d?.dateTime },
+        { url: 'https://worldtimeapi.org/api/timezone/America/Bogota', parse: (d) => d?.datetime }
     ];
 
     try {
         const results = await Promise.all(sources.map(s => fetchSingleSource(s)));
         const validDate = results.find(d => d && !isNaN(d.getTime()));
-        if (validDate) return validDate;
+        if (validDate) {
+            validDate.isNetworkTime = true; // Confirma que viene de la red
+            return validDate;
+        }
     } catch (e) {
         console.warn("[Timezone] Error en consulta paralela de servidores de tiempo:", e);
     }
-    return new Date();
+    const fallback = new Date();
+    fallback.isNetworkTime = false;
+    return fallback;
 };
 
 /**
@@ -268,6 +314,24 @@ export const fetchServerTime = async (coords = null) => {
 };
 
 // Caché en memoria para evitar llamadas redundantes de red a coordenadas cercanas (~11 metros)
+/**
+ * Calibración cartográfica de sectores oficiales en Bogotá cuando OpenStreetMap
+ * carece de polígonos cerrados de barrio o sus límites desbordan hacia calles vecinas.
+ */
+const calibrateBogotaNeighbourhood = (lat, lng, rawNeighbourhood) => {
+    const numLat = Number(lat);
+    const numLng = Number(lng);
+    if (isNaN(numLat) || isNaN(numLng)) return rawNeighbourhood;
+
+    // Barrio 11 de Noviembre (Localidad Barrios Unidos, entre Cll 72 y Cll 76, Cra 24 y Cra 30 / Av. NQS)
+    // En OpenStreetMap este cuadrante a veces desborda erróneamente como 'Jorge Eliécer Gaitán' o 'UPZs de Bogotá'
+    if (numLat >= 4.6640 && numLat <= 4.6725 && numLng >= -74.0760 && numLng <= -74.0670) {
+        return '11 de Noviembre';
+    }
+
+    return rawNeighbourhood;
+};
+
 const locationCache = new Map();
 
 /**
@@ -316,63 +380,60 @@ export const fetchLocationName = async (lat, lng) => {
                     .trim();
                 if (/^bogota$/i.test(city)) city = 'Bogotá';
 
-                const poiCandidates = [
-                    addr.amenity, addr.shop, addr.tourism, addr.leisure, addr.building, addr.office, addr.commercial
-                ];
-                let poi = poiCandidates.find(Boolean) || '';
-                if (!poi && data.name && data.name !== addr.road && data.name !== rawCity) {
-                    poi = data.name;
-                }
-                poi = (poi || '').trim();
-
+                // 1. Vía y Número (Se excluyen completamente nombres de restaurantes, oficinas, hoteles o edificios)
                 let road = addr.road || addr.pedestrian || addr.footway || addr.street || '';
                 const houseNumber = (addr.house_number || '').trim();
                 if (road && houseNumber) {
                     road = `${road} #${houseNumber}`;
                 }
 
-                let neighbourhood = (addr.neighbourhood || addr.residential || addr.subdivision || '').trim();
-                if (/^UPZ/i.test(neighbourhood) || /UPZs\s+de\s+Bogot/i.test(neighbourhood)) {
-                    neighbourhood = '';
+                // 2. Barrio (Prefijo explícito 'Barrio')
+                let rawNeighbourhood = (addr.neighbourhood || addr.residential || addr.subdivision || '').trim();
+                if (/^UPZ/i.test(rawNeighbourhood) || /UPZs\s+de\s+Bogot/i.test(rawNeighbourhood)) {
+                    rawNeighbourhood = '';
+                }
+                // Calibración cartográfica de sectores oficiales
+                rawNeighbourhood = calibrateBogotaNeighbourhood(lat, lng, rawNeighbourhood);
+
+                let neighbourhood = '';
+                if (rawNeighbourhood) {
+                    const cleanB = rawNeighbourhood.replace(/^barrio\s+/gi, '').replace(/^b\.\s*/gi, '').trim();
+                    if (cleanB) {
+                        neighbourhood = `Barrio ${cleanB}`;
+                    }
                 }
 
-                let suburb = (addr.suburb || addr.city_district || addr.borough || '')
-                    .replace(/\blocalidad\s+/gi, '')
+                // 3. Localidad (Prefijo explícito 'Loc.')
+                let rawSuburb = (addr.suburb || addr.city_district || addr.borough || '')
+                    .replace(/^localidad\s+/gi, '')
+                    .replace(/^loc\.\s*/gi, '')
                     .replace(/\bcomuna\s+/gi, 'Comuna ')
                     .trim();
-
-                let zone = '';
-                if (neighbourhood && suburb) {
-                    if (neighbourhood.toLowerCase() === suburb.toLowerCase()) {
-                        zone = `B. ${neighbourhood}`;
-                    } else {
-                        zone = `B. ${neighbourhood} (${suburb})`;
-                    }
-                } else if (neighbourhood) {
-                    zone = `B. ${neighbourhood}`;
-                } else if (suburb) {
-                    zone = suburb;
+                let suburb = '';
+                if (rawSuburb) {
+                    suburb = `Loc. ${rawSuburb}`;
                 }
 
+                // Armar partes en orden estricto: Vía + Barrio + Loc. + Ciudad + País
                 const parts = [];
-                if (poi && poi.toLowerCase() !== road.toLowerCase()) parts.push(poi);
-                if (road) parts.push(road);
-                if (zone && !parts.some(p => p.toLowerCase().includes(zone.toLowerCase()))) parts.push(zone);
+                if (road) parts.push(abbreviateAddress(road));
+                if (neighbourhood && (!road || !road.toLowerCase().includes(rawNeighbourhood.toLowerCase()))) {
+                    parts.push(neighbourhood);
+                }
+                if (suburb && (!neighbourhood || !neighbourhood.toLowerCase().includes(rawSuburb.toLowerCase()))) {
+                    parts.push(suburb);
+                }
+                if (city) parts.push(city);
+                if (country3) parts.push(country3);
 
                 if (parts.length === 0 && data.display_name) {
                     const firstPart = data.display_name.split(',')[0]?.trim();
                     if (firstPart && firstPart.toLowerCase() !== city.toLowerCase()) parts.push(firstPart);
+                    if (city) parts.push(city);
+                    if (country3) parts.push(country3);
                 }
 
-                const streetText = abbreviateAddress(parts.join(', '));
-                let formattedResult = '';
-                if (streetText && city) {
-                    formattedResult = `${streetText} - ${city}, ${country3}`;
-                } else if (city) {
-                    formattedResult = `${city}, ${country3}`;
-                } else if (streetText) {
-                    formattedResult = `${streetText}, ${country3}`;
-                }
+                const formattedResult = parts.join(', ');
 
                 if (formattedResult) {
                     locationCache.set(cacheKey, formattedResult);
@@ -412,13 +473,11 @@ export const fetchLocationName = async (lat, lng) => {
             const country3 = COUNTRY_CODES[countryCode] || countryCode.toUpperCase();
 
             let bdcResult = '';
-            if (locality && city && locality.toLowerCase() !== city.toLowerCase()) {
-                bdcResult = `${locality} - ${city}, ${country3}`;
-            } else if (city) {
-                bdcResult = `${city}, ${country3}`;
-            } else if (locality) {
-                bdcResult = `${locality}, ${country3}`;
-            }
+            const bdcParts = [];
+            if (locality) bdcParts.push(locality);
+            if (city && city.toLowerCase() !== locality.toLowerCase()) bdcParts.push(city);
+            if (country3) bdcParts.push(country3);
+            bdcResult = bdcParts.join(', ');
 
             if (bdcResult) {
                 console.log("📍 [Ubicación] Dirección resuelta exitosamente por BigDataCloud:", bdcResult);

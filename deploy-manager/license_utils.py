@@ -107,12 +107,11 @@ def get_google_access_token(project_id):
 
     if refresh_token and not access_token:
         url = "https://oauth2.googleapis.com/token"
-        client_id = "GOOGLE_CLIENT_ID_REMOVED"
-        secrets_to_try = [
-            None, 
-            "GOOGLE_CLIENT_SECRET_REMOVED",
-            "GOOGLE_CLIENT_SECRET2_REMOVED"
-        ]
+        client_id = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+        env_secret = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+        secrets_to_try = [env_secret] if env_secret else [None]
+        if not client_id:
+            secrets_to_try = []
         
         for secret in secrets_to_try:
             try:

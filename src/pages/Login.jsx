@@ -94,7 +94,24 @@ export default function Login() {
             for (let name of names) {
                 await caches.delete(name);
             }
+            // Preservar claves cr�ticas de asistencia y sesi�n local
+            const preserveKeys = {};
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k && (
+                    k.startsWith('lastAttendance') ||
+                    k.startsWith('lastRuta') ||
+                    k.startsWith('offline_') ||
+                    k.startsWith('face_') ||
+                    k.startsWith('employee_')
+                )) {
+                    preserveKeys[k] = localStorage.getItem(k);
+                }
+            }
             localStorage.clear();
+            Object.entries(preserveKeys).forEach(([k, v]) => {
+                if (v !== null && v !== undefined) localStorage.setItem(k, v);
+            });
             window.location.reload(true);
         }
     };
@@ -374,11 +391,14 @@ export default function Login() {
                     ControlFace - Tel: 3158059309 | 3138902908
                 </span>
                 <button onClick={clearAppCache} className="text-[10px] text-white font-bold bg-red-600 hover:bg-red-700 px-3 py-1 rounded-lg shadow-lg active:scale-95 transition-all duration-200 uppercase tracking-wider font-sans mb-1">Limpiar App si no se actualiza</button>
-                <span
-                    className="text-[9px] text-white/70 font-mono"
+                <button
+                    type="button"
+                    onClick={() => navigate('/novedades')}
+                    className="text-[9px] text-white/70 hover:text-white font-mono hover:underline transition-colors cursor-pointer"
+                    title="Ver novedades del sistema"
                 >
-                    Versión: {import.meta.env.VITE_APP_VERSION || '1.3.1'}
-                </span>
+                    Versión: {import.meta.env.VITE_APP_VERSION || '1.9.1'}
+                </button>
                 <button
                     onClick={() => navigate('/privacidad', { state: { from: 'login' } })}
                     className="mt-3 mb-2 px-3 py-1.5 flex items-center gap-1.5 text-xs text-white/90 font-medium bg-black/20 rounded-full hover:bg-black/40 hover:text-white border border-white/10 hover:border-white/30 backdrop-blur-sm transition-all duration-300 shadow-sm"

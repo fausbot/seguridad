@@ -1,0 +1,26 @@
+{
+  "tenants_pilot": {
+    "multi_servicios": {
+      "tenant_id": "multi-servicios-6e45b",
+      "name": "Multi Servicios Integrales JH S.A.S.",
+      "nit": "900.621.036-4",
+      "storage_bucket": "multi-servicios-6e45b.firebasestorage.app",
+      "partition_path": "tenants/multi_servicios",
+      "active_shadow_mode": true
+    },
+    "tkc_group": {
+      "tenant_id": "tkc-fumigaciones-group",
+      "name": "TKC Fumigaciones Group S.A.S.",
+      "nit": "830.143.011-6",
+      "storage_bucket": "tkc-fumigaciones-group.firebasestorage.app",
+      "partition_path": "tenants/tkc_group",
+      "active_shadow_mode": true
+    }
+  },
+  "security": {
+    "data_isolation_level": "STRICT_PARTITION",
+    "retention_clean_days": 15,
+    "retention_flagged_days": 365,
+    "law_1581_compliance": true
+  }
+}

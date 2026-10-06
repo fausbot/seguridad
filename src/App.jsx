@@ -14,6 +14,8 @@ const Configuracion = React.lazy(() => import('./pages/Configuracion'));
 const Informes = React.lazy(() => import('./pages/Informes'));
 const RutaDashboard = React.lazy(() => import('./pages/RutaDashboard'));
 const Privacidad = React.lazy(() => import('./pages/Privacidad'));
+const Turnos = React.lazy(() => import('./pages/Turnos'));
+const Novedades = React.lazy(() => import('./pages/Novedades'));
 import SyncManager from './components/dashboard/SyncManager';
 
 function PrivateRoute({ children }) {
@@ -33,11 +35,14 @@ const LoadingFallback = () => (
 
 function App() {
   const { currentUser } = useAuth();
+  // Evitar que el usuario técnico de sesión admin (admin@controlface.internal) sea redirigido a /dashboard
+  const isEmployee = currentUser && !currentUser.email?.includes('admin_session_user') && !currentUser.email?.includes('@controlface.internal');
+
   return (
     <Suspense fallback={<LoadingFallback />}>
       <SubscriptionGuard>
         <Routes>
-          <Route path="/login" element={currentUser ? <Navigate to="/dashboard" /> : <Login />} />
+          <Route path="/login" element={isEmployee ? <Navigate to="/dashboard" /> : <Login />} />
           <Route path="/registro" element={<Register />} />
           <Route path="/dashboard" element={
             <PrivateRoute>
@@ -53,8 +58,10 @@ function App() {
           <Route path="/informes" element={<Informes />} />
           <Route path="/cambiar-clave-admin" element={<ChangeAdminPassword />} />
           <Route path="/configuracion" element={<Configuracion />} />
+          <Route path="/turnos" element={<Turnos />} />
           <Route path="/privacidad" element={<Privacidad />} />
-          <Route path="/" element={<Navigate to={currentUser ? "/dashboard" : "/login"} />} />
+          <Route path="/novedades" element={<Novedades />} />
+          <Route path="/" element={<Navigate to={isEmployee ? "/dashboard" : "/login"} />} />
         </Routes>
         <SyncManager />
       </SubscriptionGuard>

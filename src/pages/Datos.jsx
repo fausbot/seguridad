@@ -15,6 +15,7 @@ import {
 } from '../services/attendanceService';
 
 import { getEmployeesMap } from '../services/employeeService';
+import { getTimeZoneFromCoords } from '../utils/timezone';
 
 const PAGE_SIZE = 100;
 
@@ -92,6 +93,27 @@ export default function Datos() {
         // Suscripción en tiempo real
         setLoading(true);
         const unsubscribe = subscribeToAttendanceLogs((updatedLogs) => {
+            // Saneamiento proactivo en Firestore de falsos positivos históricos en registros internacionales
+            updatedLogs.forEach((l) => {
+                const lat = typeof l.latitud === 'number' ? l.latitud : 0;
+                const lng = typeof l.longitud === 'number' ? l.longitud : 0;
+                const tz = (lat !== 0 || lng !== 0)
+                    ? getTimeZoneFromCoords(lat, lng)
+                    : (/España|Burgos|Madrid|Barcelona|Pentasa|San Cristóbal/i.test(l.localidad || '') ? 'Europe/Madrid' : 'America/Bogota');
+                const isIntl = tz !== 'America/Bogota';
+                if (isIntl && (l.gpsAnomalies?.includes('ERR-08') || l.timeTamperingDetails)) {
+                    try {
+                        const docRef = doc(db, 'attendance', l.id);
+                        const cleanAnomalies = (l.gpsAnomalies || []).filter(a => a !== 'ERR-08');
+                        setDoc(docRef, {
+                            gpsAnomalies: cleanAnomalies,
+                            isSuspiciousGPS: cleanAnomalies.length > 0,
+                            timeTamperingDetails: deleteField()
+                        }, { merge: true }).catch(() => {});
+                    } catch { /* ignore */ }
+                }
+            });
+
             setAllLogs(updatedLogs);
             setLoading(false);
         });
@@ -107,6 +129,30 @@ export default function Datos() {
             clearTimeout(timer);
         };
     }, [adminAccess, navigate]);
+
+    // Descarte manual de anomalías por el administrador
+    const handleDismissAnomaly = async (e, logId, code) => {
+        if (e && e.stopPropagation) e.stopPropagation();
+        try {
+            const docRef = doc(db, 'attendance', logId);
+            const docSnap = await getDoc(docRef);
+            if (docSnap.exists()) {
+                const data = docSnap.data();
+                const currAnomalies = Array.isArray(data.gpsAnomalies) ? data.gpsAnomalies : [];
+                const newAnomalies = code === 'all' ? [] : currAnomalies.filter(a => a !== code);
+                const updates = {
+                    gpsAnomalies: newAnomalies,
+                    isSuspiciousGPS: newAnomalies.length > 0
+                };
+                if (code === 'ERR-08' || code === 'all') {
+                    updates.timeTamperingDetails = deleteField();
+                }
+                await setDoc(docRef, updates, { merge: true });
+            }
+        } catch (err) {
+            console.error("Error descartando anomalía:", err);
+        }
+    };
 
     // Recalcular página cuando cambia pageNumber o el término de búsqueda
     useEffect(() => {
@@ -605,15 +651,29 @@ export default function Datos() {
                                                         const isMemoria = log.gpsStatus === 'memoria_llegada';
                                                         const isRecuperado = log.gpsStatus === 'recuperado_90s';
 
+                                                        // Detección de marcación internacional (ej: Burgos, España)
+                                                        const lat = typeof log.latitud === 'number' ? log.latitud : 0;
+                                                        const lng = typeof log.longitud === 'number' ? log.longitud : 0;
+                                                        const tz = (lat !== 0 || lng !== 0)
+                                                            ? getTimeZoneFromCoords(lat, lng)
+                                                            : (/España|Burgos|Madrid|Barcelona|Pentasa|San Cristóbal/i.test(log.localidad || '') ? 'Europe/Madrid' : 'America/Bogota');
+                                                        const isInternational = tz !== 'America/Bogota';
+
                                                         // Auditoría diferenciada de anomalías de seguridad
                                                         const anomalies = Array.isArray(log.gpsAnomalies) ? log.gpsAnomalies : [];
-                                                        const isClockTampered = anomalies.includes('ERR-08') || !!log.timeTamperingDetails;
+                                                        // Si la ubicación es internacional, el desfase es por diferencia horaria entre países y NO alteración de reloj
+                                                        const isClockTampered = !isInternational && (anomalies.includes('ERR-08') || !!log.timeTamperingDetails);
                                                         const hasAltitudeAnomaly = anomalies.includes('ERR-04');
                                                         const hasLivenessAnomaly = anomalies.includes('ERR-07');
                                                         const hasOtherGpsAnomaly = !isClockTampered && !hasAltitudeAnomaly && !hasLivenessAnomaly && (log.isSuspiciousGPS || anomalies.length > 0);
 
                                                         return (
                                                             <div className="flex flex-wrap gap-1">
+                                                                {isInternational && (
+                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-100 text-sky-800 border border-sky-300" title={`Marcación legítima internacional en huso horario ${tz}`}>
+                                                                        🌍 {tz === 'Europe/Madrid' ? 'España' : 'Internacional'}
+                                                                    </span>
+                                                                )}
                                                                 {isNoGps && (
                                                                     <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
                                                                         <TriangleAlert size={10} /> Sin GPS – revisar
@@ -630,23 +690,55 @@ export default function Datos() {
                                                                     </span>
                                                                 )}
                                                                 {isClockTampered && (
-                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300" title={log.timeTamperingDetails || 'Desfase de reloj comprobado (ERR-08)'}>
+                                                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300" title={log.timeTamperingDetails || 'Desfase de reloj comprobado (ERR-08)'}>
                                                                         Reloj alterado
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={(e) => handleDismissAnomaly(e, log.id, 'ERR-08')}
+                                                                            className="hover:bg-rose-200 rounded p-0.5 text-rose-700 transition"
+                                                                            title="Descartar falsa alarma de reloj"
+                                                                        >
+                                                                            <X size={10} />
+                                                                        </button>
                                                                     </span>
                                                                 )}
                                                                 {hasAltitudeAnomaly && (
-                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-800 border border-amber-200" title="Variación topográfica entre sensor de altitud y terreno (ERR-04)">
+                                                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-800 border border-amber-200" title="Variación topográfica entre sensor de altitud y terreno (ERR-04)">
                                                                         Altitud por verificar
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={(e) => handleDismissAnomaly(e, log.id, 'ERR-04')}
+                                                                            className="hover:bg-amber-200 rounded p-0.5 text-amber-800 transition"
+                                                                            title="Descartar advertencia de altitud"
+                                                                        >
+                                                                            <X size={10} />
+                                                                        </button>
                                                                     </span>
                                                                 )}
                                                                 {hasLivenessAnomaly && (
-                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-50 text-purple-700 border border-purple-200" title="Liveness pasivo: reflejo o marco detectado (ERR-07)">
+                                                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-50 text-purple-700 border border-purple-200" title="Liveness pasivo: reflejo o marco detectado (ERR-07)">
                                                                         Foto por auditar
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={(e) => handleDismissAnomaly(e, log.id, 'ERR-07')}
+                                                                            className="hover:bg-purple-200 rounded p-0.5 text-purple-700 transition"
+                                                                            title="Validar foto / descartar anomalía"
+                                                                        >
+                                                                            <X size={10} />
+                                                                        </button>
                                                                     </span>
                                                                 )}
                                                                 {hasOtherGpsAnomaly && (
-                                                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-gray-100 text-gray-700 border border-gray-300" title={anomalies.join(', ') || 'Anomalía de telemetría'}>
+                                                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-gray-100 text-gray-700 border border-gray-300" title={anomalies.join(', ') || 'Anomalía de telemetría'}>
                                                                         GPS por auditar
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={(e) => handleDismissAnomaly(e, log.id, 'all')}
+                                                                            className="hover:bg-gray-200 rounded p-0.5 text-gray-700 transition"
+                                                                            title="Descartar anomalías de telemetría"
+                                                                        >
+                                                                            <X size={10} />
+                                                                        </button>
                                                                     </span>
                                                                 )}
                                                             </div>

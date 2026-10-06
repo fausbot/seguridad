@@ -1,67 +1,131 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Configuración: Bloqueado totalmente al cliente público.
-    // Solo accesible vía Admin SDK (Cloud Functions) o consola de Firebase.
-    // Licencia: Lectura pública (crítico para verificar antes de login), escritura prohibida.
+    
+    // ─── FUNCIONES DE SEGURIDAD Y CONTROL DE ACCESO ───────────────────────────
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn() && (
+        ('admin' in request.auth.token && request.auth.token.admin == true) ||
+        (request.auth.token.email != null && request.auth.token.email == 'admin@controlface.internal')
+      );
+    }
+
+    function isOwner(usuario) {
+      return signedIn() && request.auth.token.email != null && request.auth.token.email == usuario;
+    }
+
+    // ─── 1. LICENCIAS ──────────────────────────────────────────────────────────
+    // Lectura pública necesaria para validar la app antes del login.
+    // Escritura blindada: Exclusiva del Administrador con token válido.
     match /settings/license {
       allow read: if true;
-      allow write: if true;
+      allow write: if isAdmin() && request.resource.data.token is string && request.resource.data.token.size() > 20;
     }
 
-    // Config general (contraseña admin, etc.): lectura pública (la verifica Cloud Function en backend)
-    // La escritura la hacen las Cloud Functions vía Admin SDK (ignoran estas reglas)
+    // ─── 2. CONFIGURACIÓN GENERAL (CREDENCIALES Y CONTRASEÑAS ADMIN) ───────────
+    // BLINDAJE TOTAL: Contiene hashes bcrypt de contraseñas administrativas.
+    // Prohibida totalmente la lectura y escritura directa desde el navegador web.
+    // Únicamente accesible desde Cloud Functions mediante Firebase Admin SDK.
     match /settings/config {
-      allow read: if true;
-      allow write: if request.auth != null;
+      allow read, write: if false;
     }
 
-    // Configuración de campos de empleados: lectura pública, escritura solo autenticados
+    // ─── 3. CAMPOS DE EMPLEADOS ────────────────────────────────────────────────
+    // Parámetros operativos y visuales de la empresa.
+    // Lectura pública/operativa para configuración de interfaz y registro.
+    // Escritura blindada: Solo el Administrador puede modificar los parámetros.
     match /settings/employeeFields {
       allow read: if true;
-      allow write: if true;
+      allow write: if isAdmin();
     }
 
-    // Cola de borrado: Cloud Functions la gestiona con Admin SDK, pero dejamos write permitido
+    // ─── 4. COLA DE BORRADO ───────────────────────────────────────────────────
+    // Administrada exclusivamente por Cloud Functions de forma segura.
     match /deletionQueue/{id} {
-      allow read, write: if true;
-    }
-
-    // Malla de Turnos: Lectura y escritura pública para sincronización en tiempo real
-    match /malla_turnos/{id} {
-      allow read, write: if true;
+      allow read, write: if false;
     }
     
-    // Asistencia: Lectura pública (para Admin sin login), escritura solo autenticados
+    // ─── 5. ASISTENCIA Y NOVEDADES (OWNERSHIP ESTRICTO) ────────────────────────
+    // Lectura: Administrador (nómina completa) o el propio empleado autenticado.
+    // Creación: Solo el usuario autenticado puede registrar bajo su propio email.
+    // Actualización: Solo datos propios y sin alterar el dueño del registro.
+    // Borrado: Solo el Admin o fusiones provisionales de registros manuales.
     match /attendance/{id} {
-      allow read, write: if true;
+      allow read: if isAdmin() || (signedIn() && resource.data.usuario == request.auth.token.email);
+      allow create: if isAdmin() || (signedIn() && request.resource.data.usuario == request.auth.token.email);
+      allow update: if isAdmin() || (signedIn() && resource.data.usuario == request.auth.token.email 
+                                    && request.resource.data.usuario == resource.data.usuario);
+      allow delete: if isAdmin() || (signedIn() && resource.data.localidad == 'ENTRADA MANUAL DE DATOS' 
+                                    && resource.data.usuario == request.auth.token.email);
     }
 
-    // Fotos de Asistencia/Incidentes: Lectura pública, escritura solo autenticados (ahora pública para auto-borrado Admin PC)
+    // ─── 6. FOTOS DE ASISTENCIA / VISOR ───────────────────────────────────────
+    // Lectura: Administrador o el propio empleado autenticado (soporta campo email o usuario).
+    // Creación: Solo bajo el email del usuario autenticado.
+    // Actualización: Solo datos propios sin alterar el dueño.
+    // Borrado: Restringido exclusivamente al Administrador.
     match /fotos/{id} {
-      allow read: if true;
-      allow write: if true;
+      allow read: if isAdmin() || (signedIn() && (
+        ('email' in resource.data && resource.data.email == request.auth.token.email) ||
+        ('usuario' in resource.data && resource.data.usuario == request.auth.token.email)
+      ));
+      allow create: if isAdmin() || (signedIn() && (
+        ('email' in request.resource.data && request.resource.data.email == request.auth.token.email) ||
+        ('usuario' in request.resource.data && request.resource.data.usuario == request.auth.token.email)
+      ));
+      allow update: if isAdmin() || (signedIn() && (
+        ('email' in resource.data && resource.data.email == request.auth.token.email) ||
+        ('usuario' in resource.data && resource.data.usuario == request.auth.token.email)
+      ));
+      allow delete: if isAdmin();
     }
 
-    // Incidentes: Lectura pública, escritura solo autenticados
+    // ─── 7. INCIDENTES / NOVEDADES ESPECIALES ─────────────────────────────────
+    // Lectura: Administrador o el propio empleado autor de la novedad.
+    // Creación: Solo bajo el email del usuario autenticado.
+    // Actualización: El autor puede adjuntar fotoURL y actualizar GPS sin cambiar de dueño.
+    // Borrado: Restringido al Administrador.
     match /incidents/{id} {
-      allow read, write: if true;
+      allow read: if isAdmin() || (signedIn() && resource.data.usuario == request.auth.token.email);
+      allow create: if isAdmin() || (signedIn() && request.resource.data.usuario == request.auth.token.email);
+      allow update: if isAdmin() || (signedIn() && resource.data.usuario == request.auth.token.email 
+                                    && request.resource.data.usuario == resource.data.usuario);
+      allow delete: if isAdmin();
     }
     
-    // Visitas: Lectura pública, escritura solo autenticados
+    // ─── 8. VISITAS A CLIENTES EN RUTA ────────────────────────────────────────
+    // Lectura: Administrador o el propio colaborador en ruta.
+    // Creación/Edición: Solo el colaborador autenticado sobre sus propias visitas.
+    // BORRADO TOTALMENTE PROHIBIDO desde el cliente para preservar trazabilidad legal.
     match /visitas/{id} {
-      allow read, write: if true;
+      allow read: if isAdmin() || (signedIn() && resource.data.usuario == request.auth.token.email);
+      allow create: if isAdmin() || (signedIn() && request.resource.data.usuario == request.auth.token.email);
+      allow update: if isAdmin() || (signedIn() && resource.data.usuario == request.auth.token.email 
+                                    && request.resource.data.usuario == resource.data.usuario);
+      allow delete: if false;
     }
     
-    // Empleados: Lectura pública (para Admin sin login), ESCRITURA PROHIBIDA (Solo Backend)
+    // ─── 9. EMPLEADOS (BLINDAJE TOTAL DE DATOS PERSONALES Y BIOMETRÍA) ─────────
+    // CUMPLIMIENTO LEY 1581 DE 2012 (HABEAS DATA) Y PROTECCIÓN BIOMÉTRICA:
+    // - El Administrador (con custom claim admin: true) puede listar y auditar toda la nómina.
+    // - El empleado u operario autenticado SOLO puede consultar su propio registro.
+    // - Anónimos o usuarios no autorizados tienen acceso denegado.
+    // - ESCRITURA PROHIBIDA DESDE EL CLIENTE: Altas, bajas y ediciones SOLO las realiza
+    //   el backend seguro de Cloud Functions vía Admin SDK.
     match /employees/{id} {
-      allow read: if true;
+      allow read: if isAdmin() || (signedIn() && resource.data.email == request.auth.token.email);
       allow write: if false;
     }
     
-    // Resto de documentos requieren autenticación
+    // ─── 10. BLOQUEO TOTAL POR DEFECTO (CERROJO ESTRICTO) ──────────────────────
+    // Cualquier colección, subcolección o ruta no autorizada arriba queda
+    // terminantemente bloqueada. Elimina el riesgo de anulación por comodín.
     match /{document=**} {
-      allow read, write: if request.auth != null;
+      allow read, write: if false;
     }
   }
 }

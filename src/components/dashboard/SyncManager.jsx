@@ -5,8 +5,7 @@ import { collection, addDoc, query, where, getDocs, updateDoc, doc, deleteDoc, s
 import { getStorage, ref, uploadString, getDownloadURL } from 'firebase/storage';
 import { CloudUpload, Wifi, WifiOff } from 'lucide-react';
 import { fetchLocationName, addWatermarkToImage, fetchServerDate } from '../../utils/watermark';
-import { buildPath } from '../../services/storageService';
-import { getMillisFromDateTime } from '../../utils/timezone';
+import { getMillisFromDateTime, getTimeZoneFromCoords } from '../../utils/timezone';
 
 export default function SyncManager() {
     const [pendingCount, setPendingCount] = useState(0);
@@ -256,9 +255,16 @@ export default function SyncManager() {
                     let isSuspiciousGPS = finalMetadata.isSuspiciousGPS || false;
                     let timeTamperingDetails = null;
 
+                    // Detectar si la marcación proviene del extranjero (ej: España)
+                    const recordLat = latitud || finalMetadata.latitud || 0;
+                    const recordLng = longitud || finalMetadata.longitud || 0;
+                    const recordTz = getTimeZoneFromCoords(recordLat, recordLng);
+                    const isInternational = recordTz !== 'America/Bogota' || /España|Burgos|Madrid|Barcelona/i.test(finalMetadata.localidad || '');
+
                     try {
                         const networkDate = await fetchServerDate();
-                        if (networkDate && networkDate instanceof Date && !isNaN(networkDate.getTime()) && localDate) {
+                        // Solo auditar si NO es marcación en otro huso horario internacional
+                        if (!isInternational && networkDate && networkDate instanceof Date && !isNaN(networkDate.getTime()) && localDate) {
                             const diffMs = localDate.getTime() - networkDate.getTime();
                             // Si la fecha capturada en el teléfono está en el FUTURO respecto al servidor (> 15 min)
                             if (diffMs > 15 * 60 * 1000) {

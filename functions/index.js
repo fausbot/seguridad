@@ -95,6 +95,7 @@ exports.verifyAdminPassword = functionsV1.https.onCall(async (data, context) => 
     }
 
     try {
+        const bcrypt = require("bcrypt");
         const db = admin.firestore();
         const configRef = db.collection('settings').doc('config');
         const docSnap = await configRef.get();
@@ -127,7 +128,23 @@ exports.verifyAdminPassword = functionsV1.https.onCall(async (data, context) => 
         // --- LÓGICA DE BOOTSTRAP (PRIMER INICIO) ---
         if (!storedPassword) {
             if (password.trim() === BOOTSTRAP_PASSWORD) {
-                return { success: true };
+                try {
+                    if (context.auth && context.auth.uid) {
+                        await admin.auth().setCustomUserClaims(context.auth.uid, {
+                            ...(context.auth.token || {}),
+                            admin: true
+                        });
+                        console.log(`🛡️ [verifyAdminPassword-Bootstrap] Claim admin:true asignado a UID: ${context.auth.uid}`);
+                        return { success: true, hasClaims: true };
+                    } else {
+                        const customToken = await admin.auth().createCustomToken("admin_session_user", { admin: true });
+                        console.log("🛡️ [verifyAdminPassword-Bootstrap] Custom token firmado generado.");
+                        return { success: true, customToken };
+                    }
+                } catch (bErr) {
+                    console.error("⚠️ [verifyAdminPassword-Bootstrap] Advertencia en token:", bErr);
+                    return { success: true, fallback: true };
+                }
             }
             return { success: false, error: "No hay clave configurada. Use la clave maestra de primer inicio." };
         }
@@ -137,13 +154,46 @@ exports.verifyAdminPassword = functionsV1.https.onCall(async (data, context) => 
         let isValid = false;
 
         if (isBcryptHash) {
-            const bcrypt = require("bcrypt");
             isValid = await bcrypt.compare(password.trim(), storedPassword);
         } else {
             isValid = password.trim() === storedPassword.trim();
         }
 
-        return { success: isValid };
+        if (!isValid) {
+            return { success: false, error: "Contraseña incorrecta." };
+        }
+
+        // Si la contraseña es válida, generar credenciales oficiales de Admin para Firebase Auth
+        try {
+            if (context.auth && context.auth.uid) {
+                await admin.auth().setCustomUserClaims(context.auth.uid, {
+                    ...(context.auth.token || {}),
+                    admin: true
+                });
+                console.log(`🛡️ [verifyAdminPassword] Claim admin:true asignado a UID: ${context.auth.uid}`);
+                return { success: true, hasClaims: true };
+            } else {
+                try {
+                    await admin.auth().getUser("admin_session_user");
+                } catch (uErr) {
+                    if (uErr.code === 'auth/user-not-found') {
+                        await admin.auth().createUser({
+                            uid: "admin_session_user",
+                            email: "admin@controlface.internal",
+                            displayName: "Administrador ControlFace"
+                        });
+                    }
+                }
+                const customToken = await admin.auth().createCustomToken("admin_session_user", { admin: true });
+                console.log("🛡️ [verifyAdminPassword] Custom token firmado generado exitosamente.");
+                return { success: true, customToken };
+            }
+        } catch (tokenErr) {
+            console.error("⚠️ [verifyAdminPassword] Advertencia al generar credenciales admin:", tokenErr);
+            // Salvaguarda: Si hay retardo de IAM o no se puede firmar el token,
+            // garantizar que el administrador no quede bloqueado de sus pantallas.
+            return { success: true, fallback: true };
+        }
 
     } catch (error) {
         console.error("Error verificando contraseña:", error);
@@ -176,6 +226,7 @@ exports.changeAdminPassword = functionsV1.https.onCall(async (data, context) => 
     }
 
     try {
+        const bcrypt = require("bcrypt");
         const db = admin.firestore();
         const configRef = db.collection('settings').doc('config');
         const docSnap = await configRef.get();
@@ -209,7 +260,6 @@ exports.changeAdminPassword = functionsV1.https.onCall(async (data, context) => 
         } else {
             const isBcryptHash = storedPasswordToVerify.startsWith('$2b$') || storedPasswordToVerify.startsWith('$2a$');
             if (isBcryptHash) {
-                const bcrypt = require("bcrypt");
                 isCurrentValid = await bcrypt.compare(currentPassword.trim(), storedPasswordToVerify);
             } else {
                 isCurrentValid = currentPassword.trim() === storedPasswordToVerify.trim();
@@ -224,7 +274,6 @@ exports.changeAdminPassword = functionsV1.https.onCall(async (data, context) => 
         }
 
         // Generar hash de la nueva contraseña
-        const bcrypt = require("bcrypt");
         const saltRounds = 10;
         const newHash = await bcrypt.hash(newPassword.trim(), saltRounds);
 
@@ -275,6 +324,7 @@ exports.createEmployeeSecure = functionsV1.https.onCall(async (data, context) =>
     }
 
     try {
+        const CryptoJS = require("crypto-js");
         const db = admin.firestore();
 
         // Leer la licencia actual
@@ -290,7 +340,6 @@ exports.createEmployeeSecure = functionsV1.https.onCall(async (data, context) =>
         // Desencriptar Token
         let decoded = null;
         try {
-            const CryptoJS = require("crypto-js");
             const bytes = CryptoJS.AES.decrypt(rawToken, SECRET_KEY);
             const decryptedString = bytes.toString(CryptoJS.enc.Utf8);
             decoded = JSON.parse(decryptedString);
@@ -481,13 +530,18 @@ exports.checkEmployeeExists = functionsV1.https.onCall(async (data, context) => 
  * Función protegida para actualizar un empleado existente verificando la clave de configuración.
  */
 exports.updateEmployeeSecure = functionsV1.https.onCall(async (data, context) => {
-    const { docId, email, firstName, lastName, faceDescriptor, extraFields, configPassword } = data;
+    const { docId, email, firstName, lastName, faceDescriptor, extraFields, configPassword, newPassword } = data;
 
     if (!docId || !email || !configPassword) {
         throw new functionsV1.https.HttpsError("invalid-argument", "Faltan datos obligatorios para actualizar.");
     }
 
+    if (newPassword && (typeof newPassword !== 'string' || newPassword.trim().length < 6)) {
+        throw new functionsV1.https.HttpsError("invalid-argument", "La nueva contraseña debe tener al menos 6 caracteres.");
+    }
+
     try {
+        const bcrypt = require("bcrypt");
         const db = admin.firestore();
 
         // 1. Verificar Master Password de Configuración
@@ -502,7 +556,6 @@ exports.updateEmployeeSecure = functionsV1.https.onCall(async (data, context) =>
         } else {
             const isBcrypt = storedPassword.startsWith('$2b$') || storedPassword.startsWith('$2a$');
             if (isBcrypt) {
-                const bcrypt = require("bcrypt");
                 isCurrentValid = await bcrypt.compare(configPassword.trim(), storedPassword);
             } else {
                 isCurrentValid = configPassword.trim() === storedPassword.trim();
@@ -515,12 +568,21 @@ exports.updateEmployeeSecure = functionsV1.https.onCall(async (data, context) =>
 
         // 2. Actualizar Auth (Google)
         try {
-            const userRecord = await admin.auth().getUserByEmail(email.toLowerCase().trim());
-            await admin.auth().updateUser(userRecord.uid, {
+            const normalizedEmail = email.toLowerCase().trim();
+            const userRecord = await admin.auth().getUserByEmail(normalizedEmail);
+            const authUpdates = {
                 displayName: `${firstName} ${lastName}`.trim()
-            });
+            };
+            if (newPassword && typeof newPassword === 'string' && newPassword.trim().length >= 6) {
+                authUpdates.password = newPassword.trim();
+            }
+            await admin.auth().updateUser(userRecord.uid, authUpdates);
+            console.log(`✅ [updateEmployeeSecure] Usuario ${normalizedEmail} actualizado en Auth (clave actualizada: ${!!(newPassword && newPassword.trim().length >= 6)})`);
         } catch (authErr) {
-            console.error("Error actualizando Auth (puede que no exista en Auth, ignorando):", authErr);
+            console.error("Error actualizando Auth:", authErr);
+            if (newPassword && newPassword.trim().length >= 6) {
+                throw new functionsV1.https.HttpsError("internal", "No se pudo cambiar la contraseña en Authentication: " + (authErr.message || "Usuario no encontrado en Auth."));
+            }
         }
 
         // 3. Actualizar Firestore

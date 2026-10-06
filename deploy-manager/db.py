@@ -176,3 +176,43 @@ def update_deploy_status(project_id: int, status: str):
             (now, status, project_id)
         )
         conn.commit()
+
+
+def set_all_projects_flag(flag_name: str, value: bool):
+    """Establece deploy_hosting, deploy_functions o apply_cors para todos los proyectos."""
+    valid_flags = {"deploy_hosting", "deploy_functions", "apply_cors"}
+    if flag_name not in valid_flags:
+        raise ValueError(f"Flag inválido: {flag_name}")
+
+    with get_connection() as conn:
+        conn.execute(f"UPDATE projects SET {flag_name} = ?", (1 if value else 0,))
+        conn.commit()
+
+
+def get_global_flags_state() -> dict:
+    """Retorna el estado booleano general de hosting, functions y cors en los proyectos."""
+    with get_connection() as conn:
+        row = conn.execute("""
+            SELECT 
+                COUNT(*) as total,
+                SUM(deploy_hosting) as hosting_count,
+                SUM(deploy_functions) as functions_count,
+                SUM(apply_cors) as cors_count
+            FROM projects
+        """).fetchone()
+
+        if not row or row["total"] == 0:
+            return {"hosting": True, "functions": False, "cors": False}
+
+        total = row["total"]
+        hosting_count = row["hosting_count"] or 0
+        functions_count = row["functions_count"] or 0
+        cors_count = row["cors_count"] or 0
+
+        # Si al menos la mitad están activos, se considera ON
+        return {
+            "hosting": hosting_count >= (total / 2) if total > 0 else True,
+            "functions": functions_count >= (total / 2) if total > 0 else False,
+            "cors": cors_count >= (total / 2) if total > 0 else False,
+        }
+

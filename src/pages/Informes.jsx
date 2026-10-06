@@ -1,8 +1,9 @@
 // src/pages/Informes.jsx
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Download, Calendar, Trash2, AlertTriangle, TriangleAlert, Image, Loader2, UserMinus, FileText, Printer, Image as ImageIcon, Navigation, ArrowLeft } from 'lucide-react';
+import { Download, Calendar, Trash2, AlertTriangle, TriangleAlert, Image, Loader2, UserMinus, FileText, Printer, Image as ImageIcon, Navigation, ArrowLeft, TrendingUp } from 'lucide-react';
 import DeleteEmployeeModal from '../components/DeleteEmployeeModal';
+import TableroGerencial from '../components/informes/TableroGerencial';
 import { listPhotosByFilter, downloadPhotosAsZip, cleanOldPhotos } from '../services/storageService';
 import { httpsCallable } from 'firebase/functions';
 import { functions, db } from '../firebaseConfig';
@@ -60,6 +61,41 @@ const FIELD_DEFS = [
 ];
 
 export default function Informes() {
+    // 🔐 BLOQUEADOR DE ACCESO TEMPORAL (Solo para pruebas en Firebase)
+    const [modoGerencialActivo, setModoGerencialActivo] = useState(() => {
+        try {
+            const params = new URLSearchParams(window.location.search);
+            if (params.get('beta') === 'activar') {
+                localStorage.setItem('CF_MODO_GERENCIAL', 'true');
+                window.history.replaceState({}, document.title, window.location.pathname);
+                return true;
+            }
+            if (params.get('beta') === 'apagar') {
+                localStorage.removeItem('CF_MODO_GERENCIAL');
+                window.history.replaceState({}, document.title, window.location.pathname);
+                return false;
+            }
+            return localStorage.getItem('CF_MODO_GERENCIAL') === 'true';
+        } catch {
+            return false;
+        }
+    });
+
+    const [pestanaActiva, setPestanaActiva] = useState(() => {
+        try {
+            return localStorage.getItem('CF_PESTANA_INFORMES') || 'descargas';
+        } catch {
+            return 'descargas';
+        }
+    });
+
+    const cambiarPestana = (p) => {
+        setPestanaActiva(p);
+        try {
+            localStorage.setItem('CF_PESTANA_INFORMES', p);
+        } catch (_) {}
+    };
+
     const [allLogs, setAllLogs] = useState([]);
     const [loading, setLoading] = useState(true);
     const [exporting, setExporting] = useState(false);
@@ -1449,232 +1485,265 @@ export default function Informes() {
 
     return (
         <div className="min-h-screen bg-gradient-to-b from-[#3C7DA6] to-[#6FAF6B] p-6">
-            <div className="max-w-6xl mx-auto">
-                <div className="flex justify-between items-center mb-8">
+            <div className={modoGerencialActivo && pestanaActiva === 'gerencial' ? "max-w-7xl mx-auto transition-all" : "max-w-6xl mx-auto transition-all"}>
+                <div className="flex flex-wrap justify-between items-center mb-8 gap-4">
                     <h1 className="text-3xl font-bold text-gray-800 flex items-center gap-2">
                         <FileText size={30} className="text-blue-600" />
                         Centro de Informes y Reportes
                         <span className="text-[10px] bg-gray-100 text-gray-500 px-2 py-0.5 rounded-full font-mono ml-2 border border-gray-200">v{import.meta.env.VITE_APP_VERSION}</span>
                     </h1>
+
+                    {/* 🔐 PESTAÑAS CONDICIONALES: Solo visibles si modoGerencialActivo está encendido */}
+                    {modoGerencialActivo && (
+                        <div className="flex items-center bg-white/90 backdrop-blur p-1 rounded-2xl shadow-lg border border-white/60 gap-1 animate-in fade-in duration-300">
+                            <button
+                                onClick={() => cambiarPestana('descargas')}
+                                className={`px-4 py-2 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 transition ${
+                                    pestanaActiva === 'descargas'
+                                        ? 'bg-blue-600 text-white shadow-md'
+                                        : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
+                                }`}
+                            >
+                                <FileText size={16} /> Descargas y Archivos
+                            </button>
+                            <button
+                                onClick={() => cambiarPestana('gerencial')}
+                                className={`px-4 py-2 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 transition ${
+                                    pestanaActiva === 'gerencial'
+                                        ? 'bg-blue-600 text-white shadow-md'
+                                        : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
+                                }`}
+                            >
+                                <TrendingUp size={16} /> Tablero Gerencial
+                            </button>
+                        </div>
+                    )}
+
                     <button onClick={() => navigate('/login')} className="px-6 py-2.5 bg-white text-gray-800 font-bold flex items-center gap-2 rounded-xl border border-gray-100 shadow-lg hover:bg-gray-50 transition whitespace-nowrap">
                         <ArrowLeft size={20} /> Volver
                     </button>
                 </div>
 
-                {/* 1. EXPORTAR FOTOS / EVIDENCIAS */}
-                <div className="bg-white rounded-xl shadow-2xl p-6 mb-6 border-l-4 border-blue-500">
-                    <div className="flex justify-between items-start mb-4">
-                        <h2 className="text-xl font-bold text-gray-800 flex items-center gap-2">
-                            <Image size={24} className="text-blue-600" /> Evidencias Fotográficas
-                        </h2>
-                        {storageConfig && (storageConfig.saveAsistencia || storageConfig.saveIncidentes) && (
-                            <button onClick={handleManualCleanup} disabled={cleaningStorage} className="text-xs bg-red-50 text-red-600 px-3 py-1.5 rounded-lg border border-red-200 hover:bg-red-100 font-bold flex items-center gap-1">
-                                {cleaningStorage ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />} Limpiar Fotos Antiguas
-                            </button>
+                {/* CONTENIDO: Alterna entre el nuevo Tablero Gerencial o el centro actual de descargas */}
+                {modoGerencialActivo && pestanaActiva === 'gerencial' ? (
+                    <TableroGerencial />
+                ) : (
+                    <>
+                        {/* 1. EXPORTAR FOTOS / EVIDENCIAS */}
+                        <div className="bg-white rounded-xl shadow-2xl p-6 mb-6 border-l-4 border-blue-500">
+                            <div className="flex justify-between items-start mb-4">
+                                <h2 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+                                    <Image size={24} className="text-blue-600" /> Evidencias Fotográficas
+                                </h2>
+                                {storageConfig && (storageConfig.saveAsistencia || storageConfig.saveIncidentes) && (
+                                    <button onClick={handleManualCleanup} disabled={cleaningStorage} className="text-xs bg-red-50 text-red-600 px-3 py-1.5 rounded-lg border border-red-200 hover:bg-red-100 font-bold flex items-center gap-1">
+                                        {cleaningStorage ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />} Limpiar Fotos Antiguas
+                                    </button>
+                                )}
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4 items-end">
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">Fecha Inicio</label>
+                                    <input type="date" value={photoDesde} onChange={e => setPhotoDesde(e.target.value)} className="w-full px-4 py-2 border rounded-lg" />
+                                </div>
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">Fecha Fin</label>
+                                    <input type="date" value={photoHasta} onChange={e => setPhotoHasta(e.target.value)} className="w-full px-4 py-2 border rounded-lg" />
+                                </div>
+                                <button
+                                    disabled={photoSearching || !photoDesde || !photoHasta}
+                                    onClick={async () => {
+                                        setPhotoSearching(true); setPhotoMsg('Buscando...'); setPhotoProgress({ current: 0, total: 0 });
+                                        try {
+                                            const lista = await listPhotosByFilter({ tipo: photoTipo, desde: new Date(photoDesde + 'T00:00:00'), hasta: new Date(photoHasta + 'T23:59:59'), filtroUsuario: photoFiltroUser });
+                                            if (lista.length === 0) { setPhotoMsg('No se encontraron fotos.'); return; }
+                                            setPhotoMsg(`Descargando ${lista.length} fotos...`);
+                                            const { zipBlob, addedCount } = await downloadPhotosAsZip(lista, (c, t) => setPhotoProgress({ current: c, total: t }));
+                                            const link = document.createElement('a'); link.href = URL.createObjectURL(zipBlob); link.download = `fotos_${photoDesde}_${photoHasta}.zip`; link.click();
+                                            setPhotoMsg(`✅ Descargadas ${addedCount} fotos.`);
+                                        } catch (e) { setPhotoMsg('❌ Error: ' + e.message); console.error('Error en descarga de fotos:', e); } finally { setPhotoSearching(false); }
+                                    }}
+                                    className="w-full py-2 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-700 flex items-center justify-center gap-2"
+                                >
+                                    {photoSearching ? <Loader2 size={20} className="animate-spin" /> : <Download size={20} />} Descargar Fotos
+                                </button>
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <select value={photoTipo} onChange={e => setPhotoTipo(e.target.value)} className="w-full px-4 py-2 border rounded-lg">
+                                    <option value="ambos">Todo (Asistencia + Novedades)</option>
+                                    <option value="asistencia">Solo Asistencia</option>
+                                    <option value="incidentes">Solo Novedades</option>
+                                    {storageConfig?.ruta_active && (
+                                        <option value="visitas">Solo Visitas en Clientes (Ruta)</option>
+                                    )}
+                                </select>
+                                <input type="text" placeholder="Correo o dominio (opcional)" value={photoFiltroUser} onChange={e => setPhotoFiltroUser(e.target.value)} className="w-full px-4 py-2 border rounded-lg" />
+                            </div>
+                            {photoSearching && photoProgress.total > 0 && (
+                                <div className="mt-4"><div className="w-full bg-gray-100 h-2 rounded-full overflow-hidden"><div className="bg-blue-600 h-full transition-all" style={{ width: `${(photoProgress.current / photoProgress.total) * 100}%` }}></div></div><p className="text-xs text-gray-500 mt-1">Progreso: {photoProgress.current} / {photoProgress.total}</p></div>
+                            )}
+                            <p className="text-sm text-gray-500 mt-2">{photoMsg}</p>
+                        </div>
+
+                        {/* 2. EXPORTAR ASISTENCIA */}
+                        <div className="bg-white rounded-xl shadow-2xl p-6 mb-6 border-l-4 border-green-500">
+                            <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2"><Download size={24} className="text-green-600" /> Reportes de Asistencia</h2>
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+                                <div><label className="text-sm">Desde</label><input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
+                                <div><label className="text-sm">Hasta</label><input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
+                                <div><label className="text-sm">Filtro Usuario</label><input type="text" value={csvUserFilter} onChange={e => setCsvUserFilter(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
+                            </div>
+                            <div className="flex gap-4 flex-wrap">
+                                <select value={attendanceReportType} onChange={e => setAttendanceReportType(e.target.value)} className="flex-1 px-4 py-2 border rounded-lg min-w-[200px]">
+                                    <option value="estandar">Detallado Estándar</option>
+                                    <option value="detallado_horas">Discriminado por tipos de horas (Colombia)</option>
+                                    <option value="resumen">Resumen General por Empleado</option>
+                                    {storageConfig?.ruta_active && (
+                                        <>
+                                            <option value="tiempo_efectivo_cliente">Tiempo Efectivo en Cliente (Modo Ruta) - Detallado</option>
+                                            <option value="tiempo_efectivo_cliente_resumen">Tiempo Efectivo en Cliente (Modo Ruta) - Resumido</option>
+                                            <option value="tiempo_efectivo_cliente_dias">Tiempo Efectivo en Cliente (Modo Ruta) - Por Días</option>
+                                            <option value="control_detallado_jornada">Control Detallado de Jornada y Ruta (Por Días)</option>
+                                            <option value="control_consolidado_jornada">Control Consolidado por Jornada y Ruta (Por Empleado)</option>
+                                        </>
+                                    )}
+                                </select>
+                                <select value={exportFormatAttendance} onChange={e => setExportFormatAttendance(e.target.value)} className="px-4 py-2 border rounded-lg">
+                                    <option value="csv">CSV</option>
+                                    <option value="xlsx">Excel</option>
+                                </select>
+                                <button onClick={exportToCSV} disabled={exporting} className="px-8 py-2 bg-green-600 text-white font-bold rounded-lg hover:bg-green-700 flex items-center gap-2 shadow-md">
+                                    {exporting ? <Loader2 size={20} className="animate-spin" /> : <FileText size={20} />} Generar Reporte
+                                </button>
+                            </div>
+
+                            <div className="mt-8 pt-6 border-t border-red-50 flex items-center justify-between">
+                                <div><h3 className="text-red-700 font-bold text-sm">Limpieza de Historial</h3><p className="text-xs text-gray-500">Borra definitivamente los registros en el rango de fechas seleccionado.</p></div>
+                                <button onClick={handleBulkDelete} disabled={deleting || !startDate || !endDate} className="px-4 py-2 bg-red-100 text-red-700 rounded-lg font-bold hover:bg-red-200 transition">
+                                    {deleting ? 'Borrando...' : 'Borrar Rango'}
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* 3. EXPORTAR NOVEDADES */}
+                        <div className="bg-white rounded-xl shadow-2xl p-6 mb-6 border-l-4 border-orange-400">
+                            <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2"><TriangleAlert size={24} className="text-orange-500" /> Reporte de Novedades</h2>
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+                                <div><label className="text-sm">Desde</label><input type="date" value={incidentStartDate} onChange={e => setIncidentStartDate(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
+                                <div><label className="text-sm">Hasta</label><input type="date" value={incidentEndDate} onChange={e => setIncidentEndDate(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
+                                <div><label className="text-sm">Usuario</label><input type="text" value={incidentCsvUserFilter} onChange={e => setIncidentCsvUserFilter(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
+                            </div>
+                            <div className="flex gap-4 flex-wrap justify-end">
+                                <select value={exportFormatIncidents} onChange={e => setExportFormatIncidents(e.target.value)} className="px-4 py-2 border rounded-lg">
+                                    <option value="csv">CSV</option>
+                                    <option value="xlsx">XLSX</option>
+                                </select>
+                                <button onClick={exportIncidentsToCSV} disabled={exportingIncidents} className="px-8 py-2 bg-orange-600 text-white font-bold rounded-lg hover:bg-orange-700 flex items-center gap-2 shadow-md">
+                                    {exportingIncidents ? <Loader2 size={20} className="animate-spin" /> : <Download size={20} />} Exportar
+                                </button>
+                            </div>
+                            <div className="mt-4 pt-4 border-t border-red-50 flex items-center justify-between">
+                                <p className="text-xs text-gray-500">Borrar novedades permanentemente en el rango de fechas.</p>
+                                <button onClick={handleBulkDeleteIncidents} disabled={deletingIncidents || !incidentStartDate || !incidentEndDate} className="px-4 py-2 bg-red-100 text-red-700 rounded-lg font-bold hover:bg-red-200 transition">Borrar Rango</button>
+                            </div>
+                        </div>
+                        
+                        {/* 3.1. EXPORTAR VISITAS (MODO RUTA) */}
+                        {storageConfig?.ruta_active && (
+                            <div className="bg-white rounded-xl shadow-2xl p-6 mb-6 border-l-4 border-blue-400">
+                                <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2"><Navigation size={24} className="text-blue-500" /> Reporte de Visitas a Clientes</h2>
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+                                    <div><label className="text-sm">Desde</label><input type="date" value={visitStartDate} onChange={e => setVisitStartDate(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
+                                    <div><label className="text-sm">Hasta</label><input type="date" value={visitEndDate} onChange={e => setVisitEndDate(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
+                                    <div><label className="text-sm">Usuario</label><input type="text" value={visitCsvUserFilter} onChange={e => setVisitCsvUserFilter(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
+                                </div>
+                                <div className="flex gap-4 flex-wrap justify-end">
+                                    <select value={exportFormatVisits} onChange={e => setExportFormatVisits(e.target.value)} className="px-4 py-2 border rounded-lg">
+                                        <option value="csv">CSV</option>
+                                        <option value="xlsx">XLSX</option>
+                                    </select>
+                                    <button onClick={handleExportVisitas} disabled={exportingVisits} className="px-8 py-2 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-700 flex items-center gap-2 shadow-md">
+                                        {exportingVisits ? <Loader2 size={20} className="animate-spin" /> : <Download size={20} />} Exportar
+                                    </button>
+                                </div>
+                                <div className="mt-4 pt-4 border-t border-red-50 flex items-center justify-between">
+                                    <p className="text-xs text-gray-500">Borrar visitas permanentemente en el rango de fechas.</p>
+                                    <button onClick={handleBulkDeleteVisitas} disabled={deletingVisits || !visitStartDate || !visitEndDate} className="px-4 py-2 bg-red-100 text-red-700 rounded-lg font-bold hover:bg-red-200 transition">
+                                        {deletingVisits ? 'Borrando...' : 'Borrar Rango'}
+                                    </button>
+                                </div>
+                            </div>
                         )}
-                    </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4 items-end">
-                        <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">Fecha Inicio</label>
-                            <input type="date" value={photoDesde} onChange={e => setPhotoDesde(e.target.value)} className="w-full px-4 py-2 border rounded-lg" />
+                        {/* 3.2 REPORTE DE INCONSISTENCIAS (SEGURIDAD GPS) */}
+                        <div className="bg-white rounded-xl shadow-2xl p-6 mb-6 border-l-4 border-red-600">
+                            <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2"><AlertTriangle size={24} className="text-red-600" /> Reporte de Inconsistencias (Seguridad)</h2>
+                            <p className="text-xs text-gray-500 mb-4">Muestra únicamente los registros donde el sistema detectó alertas de seguridad como probabilidad de interceptación satelital o engaños en la fotografía.</p>
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+                                <div><label className="text-sm">Desde</label><input type="date" value={incStartDate} onChange={e => setIncStartDate(e.target.value)} className="w-full px-4 py-2 border border-red-300 rounded-lg focus:ring-red-500" /></div>
+                                <div><label className="text-sm">Hasta</label><input type="date" value={incEndDate} onChange={e => setIncEndDate(e.target.value)} className="w-full px-4 py-2 border border-red-300 rounded-lg focus:ring-red-500" /></div>
+                                <div><label className="text-sm">Usuario</label><input type="text" value={incCsvUserFilter} onChange={e => setIncCsvUserFilter(e.target.value)} className="w-full px-4 py-2 border border-red-300 rounded-lg focus:ring-red-500" placeholder="Opcional..." /></div>
+                            </div>
+                            <div className="flex gap-4 flex-wrap justify-end">
+                                <select value={exportFormatInc} onChange={e => setExportFormatInc(e.target.value)} className="px-4 py-2 border border-red-300 rounded-lg">
+                                    <option value="csv">CSV</option>
+                                    <option value="xlsx">Excel</option>
+                                </select>
+                                <button onClick={handleExportInconsistencias} disabled={exportingInc} className="px-8 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 flex items-center gap-2 shadow-md">
+                                    {exportingInc ? <Loader2 size={20} className="animate-spin" /> : <Download size={20} />} Exportar
+                                </button>
+                            </div>
+                            {/* Botón Descargar Diccionario */}
+                            <div className="mt-4 pt-4 border-t border-red-100 flex flex-col md:flex-row items-center justify-between gap-4">
+                                <p className="text-sm text-gray-600 font-medium whitespace-pre-wrap">Diccionario de errores de seguridad.</p>
+                                <button onClick={() => {
+                                    let content = "GLOSARIO DE ALERTAS DE INTEGRIDAD GPS\n========================================\n\n";
+                                    Object.keys(GPS_ERROR_DICTIONARY).forEach(errCode => {
+                                        const dict = GPS_ERROR_DICTIONARY[errCode];
+                                        content += `[${errCode}] - ${dict.title}\n`;
+                                        content += `${dict.description}\n\n`;
+                                        content += "----------------------------------------\n\n";
+                                    });
+                                    const blob = new Blob([content], { type: 'text/plain;charset=utf-8;' });
+                                    const url = URL.createObjectURL(blob);
+                                    const link = document.createElement('a');
+                                    link.href = url;
+                                    link.download = `Diccionario_Inconsistencias.txt`;
+                                    link.click();
+                                }} className="px-6 py-2 bg-red-50 text-red-700 border border-red-200 rounded-lg font-bold hover:bg-red-100 transition whitespace-nowrap flex items-center gap-2">
+                                    <FileText size={18} /> Descargar Diccionario
+                                </button>
+                            </div>
                         </div>
-                        <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-1">Fecha Fin</label>
-                            <input type="date" value={photoHasta} onChange={e => setPhotoHasta(e.target.value)} className="w-full px-4 py-2 border rounded-lg" />
-                        </div>
-                        <button
-                            disabled={photoSearching || !photoDesde || !photoHasta}
-                            onClick={async () => {
-                                setPhotoSearching(true); setPhotoMsg('Buscando...'); setPhotoProgress({ current: 0, total: 0 });
-                                try {
-                                    const lista = await listPhotosByFilter({ tipo: photoTipo, desde: new Date(photoDesde + 'T00:00:00'), hasta: new Date(photoHasta + 'T23:59:59'), filtroUsuario: photoFiltroUser });
-                                    if (lista.length === 0) { setPhotoMsg('No se encontraron fotos.'); return; }
-                                    setPhotoMsg(`Descargando ${lista.length} fotos...`);
-                                    const { zipBlob, addedCount } = await downloadPhotosAsZip(lista, (c, t) => setPhotoProgress({ current: c, total: t }));
-                                    const link = document.createElement('a'); link.href = URL.createObjectURL(zipBlob); link.download = `fotos_${photoDesde}_${photoHasta}.zip`; link.click();
-                                    setPhotoMsg(`✅ Descargadas ${addedCount} fotos.`);
-                                } catch (e) { setPhotoMsg('❌ Error: ' + e.message); console.error('Error en descarga de fotos:', e); } finally { setPhotoSearching(false); }
-                            }}
-                            className="w-full py-2 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-700 flex items-center justify-center gap-2"
-                        >
-                            {photoSearching ? <Loader2 size={20} className="animate-spin" /> : <Download size={20} />} Descargar Fotos
-                        </button>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <select value={photoTipo} onChange={e => setPhotoTipo(e.target.value)} className="w-full px-4 py-2 border rounded-lg">
-                            <option value="ambos">Todo (Asistencia + Novedades)</option>
-                            <option value="asistencia">Solo Asistencia</option>
-                            <option value="incidentes">Solo Novedades</option>
-                            {storageConfig?.ruta_active && (
-                                <option value="visitas">Solo Visitas en Clientes (Ruta)</option>
-                            )}
-                        </select>
-                        <input type="text" placeholder="Correo o dominio (opcional)" value={photoFiltroUser} onChange={e => setPhotoFiltroUser(e.target.value)} className="w-full px-4 py-2 border rounded-lg" />
-                    </div>
-                    {photoSearching && photoProgress.total > 0 && (
-                        <div className="mt-4"><div className="w-full bg-gray-100 h-2 rounded-full overflow-hidden"><div className="bg-blue-600 h-full transition-all" style={{ width: `${(photoProgress.current / photoProgress.total) * 100}%` }}></div></div><p className="text-xs text-gray-500 mt-1">Progreso: {photoProgress.current} / {photoProgress.total}</p></div>
-                    )}
-                    <p className="text-sm text-gray-500 mt-2">{photoMsg}</p>
-                </div>
 
-                {/* 2. EXPORTAR ASISTENCIA */}
-                <div className="bg-white rounded-xl shadow-2xl p-6 mb-6 border-l-4 border-green-500">
-                    <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2"><Download size={24} className="text-green-600" /> Reportes de Asistencia</h2>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-                        <div><label className="text-sm">Desde</label><input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
-                        <div><label className="text-sm">Hasta</label><input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
-                        <div><label className="text-sm">Filtro Usuario</label><input type="text" value={csvUserFilter} onChange={e => setCsvUserFilter(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
-                    </div>
-                    <div className="flex gap-4 flex-wrap">
-                        <select value={attendanceReportType} onChange={e => setAttendanceReportType(e.target.value)} className="flex-1 px-4 py-2 border rounded-lg min-w-[200px]">
-                            <option value="estandar">Detallado Estándar</option>
-                            <option value="detallado_horas">Discriminado por tipos de horas (Colombia)</option>
-                            <option value="resumen">Resumen General por Empleado</option>
-                            {storageConfig?.ruta_active && (
-                                <>
-                                    <option value="tiempo_efectivo_cliente">Tiempo Efectivo en Cliente (Modo Ruta) - Detallado</option>
-                                    <option value="tiempo_efectivo_cliente_resumen">Tiempo Efectivo en Cliente (Modo Ruta) - Resumido</option>
-                                                                        <option value="tiempo_efectivo_cliente_dias">Tiempo Efectivo en Cliente (Modo Ruta) - Por Días</option>
-                                    <option value="control_detallado_jornada">Control Detallado de Jornada y Ruta (Por Días)</option>
-                                    <option value="control_consolidado_jornada">Control Consolidado por Jornada y Ruta (Por Empleado)</option>
-
-                                </>
-                            )}
-                        </select>
-                        <select value={exportFormatAttendance} onChange={e => setExportFormatAttendance(e.target.value)} className="px-4 py-2 border rounded-lg">
-                            <option value="csv">CSV</option>
-                            <option value="xlsx">Excel</option>
-                        </select>
-                        <button onClick={exportToCSV} disabled={exporting} className="px-8 py-2 bg-green-600 text-white font-bold rounded-lg hover:bg-green-700 flex items-center gap-2 shadow-md">
-                            {exporting ? <Loader2 size={20} className="animate-spin" /> : <FileText size={20} />} Generar Reporte
-                        </button>
-                    </div>
-
-                    <div className="mt-8 pt-6 border-t border-red-50 flex items-center justify-between">
-                        <div><h3 className="text-red-700 font-bold text-sm">Limpieza de Historial</h3><p className="text-xs text-gray-500">Borra definitivamente los registros en el rango de fechas seleccionado.</p></div>
-                        <button onClick={handleBulkDelete} disabled={deleting || !startDate || !endDate} className="px-4 py-2 bg-red-100 text-red-700 rounded-lg font-bold hover:bg-red-200 transition">
-                            {deleting ? 'Borrando...' : 'Borrar Rango'}
-                        </button>
-                    </div>
-                </div>
-
-                {/* 3. EXPORTAR NOVEDADES */}
-                <div className="bg-white rounded-xl shadow-2xl p-6 mb-6 border-l-4 border-orange-400">
-                    <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2"><TriangleAlert size={24} className="text-orange-500" /> Reporte de Novedades</h2>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-                        <div><label className="text-sm">Desde</label><input type="date" value={incidentStartDate} onChange={e => setIncidentStartDate(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
-                        <div><label className="text-sm">Hasta</label><input type="date" value={incidentEndDate} onChange={e => setIncidentEndDate(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
-                        <div><label className="text-sm">Usuario</label><input type="text" value={incidentCsvUserFilter} onChange={e => setIncidentCsvUserFilter(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
-                    </div>
-                    <div className="flex gap-4 flex-wrap justify-end">
-                        <select value={exportFormatIncidents} onChange={e => setExportFormatIncidents(e.target.value)} className="px-4 py-2 border rounded-lg">
-                            <option value="csv">CSV</option>
-                            <option value="xlsx">XLSX</option>
-                        </select>
-                        <button onClick={exportIncidentsToCSV} disabled={exportingIncidents} className="px-8 py-2 bg-orange-600 text-white font-bold rounded-lg hover:bg-orange-700 flex items-center gap-2 shadow-md">
-                            {exportingIncidents ? <Loader2 size={20} className="animate-spin" /> : <Download size={20} />} Exportar
-                        </button>
-                    </div>
-                    <div className="mt-4 pt-4 border-t border-red-50 flex items-center justify-between">
-                        <p className="text-xs text-gray-500">Borrar novedades permanentemente en el rango de fechas.</p>
-                        <button onClick={handleBulkDeleteIncidents} disabled={deletingIncidents || !incidentStartDate || !incidentEndDate} className="px-4 py-2 bg-red-100 text-red-700 rounded-lg font-bold hover:bg-red-200 transition">Borrar Rango</button>
-                    </div>
-                </div>
-                
-                {/* 3.1. EXPORTAR VISITAS (MODO RUTA) */}
-                {storageConfig?.ruta_active && (
-                    <div className="bg-white rounded-xl shadow-2xl p-6 mb-6 border-l-4 border-blue-400">
-                        <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2"><Navigation size={24} className="text-blue-500" /> Reporte de Visitas a Clientes</h2>
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-                            <div><label className="text-sm">Desde</label><input type="date" value={visitStartDate} onChange={e => setVisitStartDate(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
-                            <div><label className="text-sm">Hasta</label><input type="date" value={visitEndDate} onChange={e => setVisitEndDate(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
-                            <div><label className="text-sm">Usuario</label><input type="text" value={visitCsvUserFilter} onChange={e => setVisitCsvUserFilter(e.target.value)} className="w-full px-4 py-2 border rounded-lg" /></div>
+                        {/* 4. GESTIÓN DE EMPLEADOS */}
+                        <div className="bg-white rounded-xl shadow-2xl p-6 mb-12 border-l-4 border-emerald-500">
+                            <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2"><UserMinus size={24} className="text-emerald-600" /> Personal y Empleados</h2>
+                            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end mb-4">
+                                <div className="md:col-span-2">
+                                    <label className="text-sm">Usuario</label>
+                                    <input type="text" placeholder="Filtrar por email..." value={filterEmail} onChange={e => setFilterEmail(e.target.value)} className="w-full px-4 py-2 border rounded-lg" />
+                                </div>
+                                <div className="md:col-span-2 flex gap-2">
+                                    <select value={exportFormatEmployees} onChange={e => setExportFormatEmployees(e.target.value)} className="border rounded-lg px-2">
+                                        <option value="csv">CSV</option>
+                                        <option value="xlsx">XLSX</option>
+                                    </select>
+                                    <button onClick={exportEmployeesToCSV} disabled={exportingEmployees} className="flex-1 bg-blue-600 text-white py-2 rounded-lg font-bold hover:bg-blue-700 flex justify-center gap-2">
+                                        {exportingEmployees ? <Loader2 size={18} className="animate-spin" /> : <Download size={18} />} Exportar
+                                    </button>
+                                </div>
+                            </div>
+                            <div className="mt-4 pt-4 border-t border-red-50 flex items-center justify-between">
+                                <p className="text-xs text-gray-500">Eliminar permanentemente a un empleado del sistema.</p>
+                                <button onClick={() => setShowDeleteModal(true)} className="px-4 py-2 bg-red-100 text-red-700 rounded-lg font-bold hover:bg-red-200 transition flex items-center gap-2">
+                                    <Trash2 size={16} /> Borrar Empleado
+                                </button>
+                            </div>
                         </div>
-                        <div className="flex gap-4 flex-wrap justify-end">
-                            <select value={exportFormatVisits} onChange={e => setExportFormatVisits(e.target.value)} className="px-4 py-2 border rounded-lg">
-                                <option value="csv">CSV</option>
-                                <option value="xlsx">XLSX</option>
-                            </select>
-                            <button onClick={handleExportVisitas} disabled={exportingVisits} className="px-8 py-2 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-700 flex items-center gap-2 shadow-md">
-                                {exportingVisits ? <Loader2 size={20} className="animate-spin" /> : <Download size={20} />} Exportar
-                            </button>
-                        </div>
-                        <div className="mt-4 pt-4 border-t border-red-50 flex items-center justify-between">
-                            <p className="text-xs text-gray-500">Borrar visitas permanentemente en el rango de fechas.</p>
-                            <button onClick={handleBulkDeleteVisitas} disabled={deletingVisits || !visitStartDate || !visitEndDate} className="px-4 py-2 bg-red-100 text-red-700 rounded-lg font-bold hover:bg-red-200 transition">
-                                {deletingVisits ? 'Borrando...' : 'Borrar Rango'}
-                            </button>
-                        </div>
-                    </div>
+                    </>
                 )}
-
-                {/* 3.2 REPORTE DE INCONSISTENCIAS (SEGURIDAD GPS) */}
-                <div className="bg-white rounded-xl shadow-2xl p-6 mb-6 border-l-4 border-red-600">
-                    <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2"><AlertTriangle size={24} className="text-red-600" /> Reporte de Inconsistencias (Seguridad)</h2>
-                    <p className="text-xs text-gray-500 mb-4">Muestra únicamente los registros donde el sistema detectó alertas de seguridad como probabilidad de interceptación satelital o engaños en la fotografía.</p>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-                        <div><label className="text-sm">Desde</label><input type="date" value={incStartDate} onChange={e => setIncStartDate(e.target.value)} className="w-full px-4 py-2 border border-red-300 rounded-lg focus:ring-red-500" /></div>
-                        <div><label className="text-sm">Hasta</label><input type="date" value={incEndDate} onChange={e => setIncEndDate(e.target.value)} className="w-full px-4 py-2 border border-red-300 rounded-lg focus:ring-red-500" /></div>
-                        <div><label className="text-sm">Usuario</label><input type="text" value={incCsvUserFilter} onChange={e => setIncCsvUserFilter(e.target.value)} className="w-full px-4 py-2 border border-red-300 rounded-lg focus:ring-red-500" placeholder="Opcional..." /></div>
-                    </div>
-                    <div className="flex gap-4 flex-wrap justify-end">
-                        <select value={exportFormatInc} onChange={e => setExportFormatInc(e.target.value)} className="px-4 py-2 border border-red-300 rounded-lg">
-                            <option value="csv">CSV</option>
-                            <option value="xlsx">Excel</option>
-                        </select>
-                        <button onClick={handleExportInconsistencias} disabled={exportingInc} className="px-8 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 flex items-center gap-2 shadow-md">
-                            {exportingInc ? <Loader2 size={20} className="animate-spin" /> : <Download size={20} />} Exportar
-                        </button>
-                    </div>
-                    {/* Botón Descargar Diccionario */}
-                    <div className="mt-4 pt-4 border-t border-red-100 flex flex-col md:flex-row items-center justify-between gap-4">
-                        <p className="text-sm text-gray-600 font-medium whitespace-pre-wrap">Diccionario de errores de seguridad.</p>
-                        <button onClick={() => {
-                            let content = "GLOSARIO DE ALERTAS DE INTEGRIDAD GPS\n========================================\n\n";
-                            Object.keys(GPS_ERROR_DICTIONARY).forEach(errCode => {
-                                const dict = GPS_ERROR_DICTIONARY[errCode];
-                                content += `[${errCode}] - ${dict.title}\n`;
-                                content += `${dict.description}\n\n`;
-                                content += "----------------------------------------\n\n";
-                            });
-                            const blob = new Blob([content], { type: 'text/plain;charset=utf-8;' });
-                            const url = URL.createObjectURL(blob);
-                            const link = document.createElement('a');
-                            link.href = url;
-                            link.download = `Diccionario_Inconsistencias.txt`;
-                            link.click();
-                        }} className="px-6 py-2 bg-red-50 text-red-700 border border-red-200 rounded-lg font-bold hover:bg-red-100 transition whitespace-nowrap flex items-center gap-2">
-                            <FileText size={18} /> Descargar Diccionario
-                        </button>
-                    </div>
-                </div>
-
-                {/* 4. GESTIÓN DE EMPLEADOS */}
-                <div className="bg-white rounded-xl shadow-2xl p-6 mb-12 border-l-4 border-emerald-500">
-                    <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2"><UserMinus size={24} className="text-emerald-600" /> Personal y Empleados</h2>
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end mb-4">
-                        <div className="md:col-span-2">
-                            <label className="text-sm">Usuario</label>
-                            <input type="text" placeholder="Filtrar por email..." value={filterEmail} onChange={e => setFilterEmail(e.target.value)} className="w-full px-4 py-2 border rounded-lg" />
-                        </div>
-                        <div className="md:col-span-2 flex gap-2">
-                            <select value={exportFormatEmployees} onChange={e => setExportFormatEmployees(e.target.value)} className="border rounded-lg px-2">
-                                <option value="csv">CSV</option>
-                                <option value="xlsx">XLSX</option>
-                            </select>
-                            <button onClick={exportEmployeesToCSV} disabled={exportingEmployees} className="flex-1 bg-blue-600 text-white py-2 rounded-lg font-bold hover:bg-blue-700 flex justify-center gap-2">
-                                {exportingEmployees ? <Loader2 size={18} className="animate-spin" /> : <Download size={18} />} Exportar
-                            </button>
-                        </div>
-                    </div>
-                    <div className="mt-4 pt-4 border-t border-red-50 flex items-center justify-between">
-                        <p className="text-xs text-gray-500">Eliminar permanentemente a un empleado del sistema.</p>
-                        <button onClick={() => setShowDeleteModal(true)} className="px-4 py-2 bg-red-100 text-red-700 rounded-lg font-bold hover:bg-red-200 transition flex items-center gap-2">
-                            <Trash2 size={16} /> Borrar Empleado
-                        </button>
-                    </div>
-                </div>
             </div>
 
             <DeleteEmployeeModal isOpen={showDeleteModal} onClose={() => setShowDeleteModal(false)} />

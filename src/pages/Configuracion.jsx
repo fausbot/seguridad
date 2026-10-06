@@ -87,7 +87,7 @@ const DEFAULT_CONFIG = {
     ui_labelExit: "Registrar Salida",
     ui_labelIncident: "Reportar Novedad",
     // defaults seguridad
-    security_liveness: true,
+    security_liveness: false, // 🔒 Por defecto desactivado (verificación de rostro directa)
     security_faceRecognition: true,
     security_faceThreshold: 0.63,
     // camara para modo visitas
@@ -137,8 +137,14 @@ export default function Configuracion() {
                 const data = snap.data();
                 setConfig(prev => ({ ...prev, ...data }));
                 setRutaToken(data.ruta_token || null); // cargar el token de contraseña
+                try {
+                    localStorage.setItem('company_storageSettings', JSON.stringify(data));
+                } catch (e) {}
             } else {
                 await setDoc(doc(db, 'settings', 'employeeFields'), DEFAULT_CONFIG);
+                try {
+                    localStorage.setItem('company_storageSettings', JSON.stringify(DEFAULT_CONFIG));
+                } catch (e) {}
             }
 
             // Cargar estado de la Licencia
@@ -198,6 +204,9 @@ export default function Configuracion() {
             // Excluir ruta_token del objeto de config normal (se guarda por separado)
             const { ruta_token, ...configToSave } = config;
             await setDoc(doc(db, 'settings', 'employeeFields'), { ...configToSave, ruta_token: rutaToken });
+            try {
+                localStorage.setItem('company_storageSettings', JSON.stringify({ ...configToSave, ruta_token: rutaToken }));
+            } catch (e) {}
             setSavedOk(true);
             setTimeout(() => setSavedOk(false), 3000);
         } catch (err) {
@@ -364,12 +373,37 @@ export default function Configuracion() {
 
     useEffect(() => {
         if (printEmployees.length > 0 && generatingPDF) {
-            const timer = setTimeout(() => {
-                window.print();
+            let cleanedUp = false;
+            const cleanup = () => {
+                if (cleanedUp) return;
+                cleanedUp = true;
                 setGeneratingPDF(false);
                 setPrintEmployees([]);
-            }, 800);
-            return () => clearTimeout(timer);
+            };
+
+            // Escuchador nativo del navegador: espera a que el usuario imprima o cancele antes de desmontar
+            window.addEventListener('afterprint', cleanup, { once: true });
+
+            // Esperar a que el portal esté completamente inyectado y estabilizado en el DOM
+            const timer = setTimeout(() => {
+                try {
+                    window.print();
+                } catch (e) {
+                    console.error("Error al disparar impresión de certificados:", e);
+                    cleanup();
+                }
+            }, 600);
+
+            // Salvaguarda amplia (60s) por si el navegador no emite el evento afterprint
+            const fallbackTimer = setTimeout(() => {
+                cleanup();
+            }, 60000);
+
+            return () => {
+                clearTimeout(timer);
+                clearTimeout(fallbackTimer);
+                window.removeEventListener('afterprint', cleanup);
+            };
         }
     }, [printEmployees, generatingPDF]);
 
@@ -917,21 +951,21 @@ export default function Configuracion() {
                             <button
                                 onClick={() => toggle('security_liveness')}
                                 className={`w-full flex items-center justify-between px-4 py-3 rounded-lg border-2 text-left transition font-medium text-sm
-                                    ${config.security_liveness !== false
+                                    ${config.security_liveness === true
                                         ? 'border-emerald-500 bg-white text-emerald-800'
                                         : 'border-gray-300 bg-gray-100 text-gray-400 opacity-60'}`}
                             >
                                 <span className="flex items-center gap-2">
-                                    {config.security_liveness !== false
+                                    {config.security_liveness === true
                                         ? <CheckSquare size={20} className="text-emerald-600" />
                                         : <Square size={20} />}
                                     Requerir girar la cabeza
                                 </span>
                             </button>
                             <p className="text-xs text-emerald-700 opacity-80 leading-tight">
-                                {config.security_liveness !== false
+                                {config.security_liveness === true
                                     ? "Activo: Se pide girar la cabeza para evitar el uso de fotos falsas."
-                                    : "⚠️ Inactive: Los empleados pueden registrar sin comprobar movimiento."}
+                                    : "⚠️ Inactivo: Los empleados registran directamente con verificación facial (Recomendado)."}
                             </p>
                         </div>
 
@@ -1169,78 +1203,88 @@ export default function Configuracion() {
             {printEmployees.length > 0 && createPortal(
                 <div id="print-certificates-area">
                     <style>{`
+                      @page {
+                        size: portrait;
+                        margin: 6mm 8mm;
+                      }
                       @media print {
+                        *, *::before, *::after {
+                          -webkit-print-color-adjust: exact !important;
+                          print-color-adjust: exact !important;
+                          color-adjust: exact !important;
+                        }
                         html, body {
                           background-color: white !important;
                           color: #000000 !important;
-                          margin: 0;
-                          padding: 0;
+                          margin: 0 !important;
+                          padding: 0 !important;
                         }
                         #root {
                           display: none !important;
                         }
                         #print-certificates-area {
                           display: block !important;
-                          position: absolute;
-                          left: 0;
-                          top: 0;
+                          position: static !important;
                           width: 100%;
                           background: white;
                           color: #1e293b;
                           font-family: 'Inter', sans-serif;
-                          margin: 0;
-                          padding: 0;
+                          margin: 0 !important;
+                          padding: 0 !important;
                         }
                         .certificate-page {
                           width: 100%;
-                          padding: 12mm 15mm;
                           box-sizing: border-box;
+                          padding: 8mm 12mm;
                           background: white;
                           position: relative;
                           page-break-after: always;
+                          break-after: page;
                           page-break-inside: avoid;
+                          break-inside: avoid;
                           display: flex;
                           flex-direction: column;
-                          gap: 15px;
+                          gap: 10px;
                           border: 1px solid #cbd5e1;
+                          border-radius: 4px;
                         }
                         .certificate-header {
-                          border-bottom: 3px solid #3c7da6;
-                          padding-bottom: 8px;
-                          margin-bottom: 12px;
+                          border-bottom: 2px solid #3c7da6;
+                          padding-bottom: 6px;
+                          margin-bottom: 8px;
                         }
                         .certificate-title {
-                          font-size: 14pt;
+                          font-size: 12.5pt;
                           font-weight: bold;
                           color: #1e3a8a;
                           text-align: center;
-                          margin-top: 10px;
-                          line-height: 1.3;
+                          margin-top: 6px;
+                          line-height: 1.25;
                         }
                         .certificate-subtitle {
-                          font-size: 10pt;
+                          font-size: 9.5pt;
                           color: #64748b;
                           text-align: center;
-                          margin-top: 4px;
+                          margin-top: 2px;
                           font-weight: bold;
                         }
                         .certificate-body {
-                          font-size: 10pt;
-                          line-height: 1.45;
+                          font-size: 9pt;
+                          line-height: 1.35;
                           color: #334155;
                           text-align: justify;
                         }
                         .info-table {
                           width: 100%;
                           border-collapse: collapse;
-                          margin: 12px 0;
+                          margin: 6px 0;
                           background-color: #f8fafc;
                           border: 1px solid #e2e8f0;
                         }
                         .info-table td {
-                          padding: 6px 12px;
+                          padding: 3.5px 10px;
                           border-bottom: 1px solid #e2e8f0;
-                          font-size: 9pt;
+                          font-size: 8.5pt;
                         }
                         .info-table tr:last-child td {
                           border-bottom: none;
@@ -1255,60 +1299,60 @@ export default function Configuracion() {
                         }
                         .clause-box {
                           border-left: 3px solid #6faf6b;
-                          padding-left: 10px;
-                          margin: 8px 0;
+                          padding-left: 8px;
+                          margin: 4px 0;
                           background-color: #f0fdf4;
-                          padding-top: 5px;
-                          padding-bottom: 5px;
+                          padding-top: 3px;
+                          padding-bottom: 3px;
                         }
                         .clause-title {
                           font-weight: bold;
                           color: #166534;
-                          font-size: 9.5pt;
-                          margin-bottom: 4px;
+                          font-size: 8.5pt;
+                          margin-bottom: 2px;
                         }
                         .clause-text {
-                          font-size: 8.5pt;
+                          font-size: 8pt;
                           color: #3f6212;
-                          line-height: 1.4;
+                          line-height: 1.28;
                         }
                         .verification-box {
                           border: 1.5px dashed #cbd5e1;
-                          border-radius: 8px;
-                          padding: 10px 14px;
-                          margin-top: 15px;
+                          border-radius: 6px;
+                          padding: 6px 10px;
+                          margin-top: 6px;
                           background-color: #fafafa;
                         }
                         .verification-title {
-                          font-size: 9.5pt;
+                          font-size: 8.5pt;
                           font-weight: bold;
                           color: #475569;
                           text-transform: uppercase;
-                          margin-bottom: 6px;
+                          margin-bottom: 3px;
                           letter-spacing: 0.5px;
                         }
                         .verification-row {
                           display: flex;
                           justify-content: space-between;
-                          font-size: 9pt;
-                          margin-bottom: 4px;
+                          font-size: 8pt;
+                          margin-bottom: 2px;
                         }
                         .verification-hash {
                           font-family: monospace;
                           background-color: #f1f5f9;
-                          padding: 6px 10px;
+                          padding: 4px 8px;
                           border-radius: 4px;
-                          font-size: 9pt;
+                          font-size: 8pt;
                           word-break: break-all;
                           border: 1px solid #cbd5e1;
                           color: #1e293b;
                         }
                         .certificate-footer {
                           border-top: 1px solid #e2e8f0;
-                          padding-top: 10px;
-                          margin-top: 15px;
+                          padding-top: 6px;
+                          margin-top: 6px;
                           text-align: center;
-                          font-size: 8pt;
+                          font-size: 7.5pt;
                           color: #94a3b8;
                         }
                       }

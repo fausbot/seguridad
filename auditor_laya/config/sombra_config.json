@@ -1,0 +1,32 @@
+{
+  "fase": "MODO_SOMBRA",
+  "duracion_dias": 14,
+  "fecha_inicio": "2026-09-24",
+  "fecha_fin_estimada": "2026-10-08",
+  "silencioso": true,
+  "alertas_activadas": false,
+  "clientes_piloto": [
+    {
+      "tenant_id": "multi-servicios-6e45b",
+      "nombre": "Multi Servicios Integrales JH S.A.S.",
+      "bucket": "multi-servicios-6e45b.firebasestorage.app",
+      "coleccion": "asistencias"
+    },
+    {
+      "tenant_id": "tkc-fumigaciones-group",
+      "nombre": "TKC Fumigaciones Group S.A.S.",
+      "bucket": "tkc-fumigaciones-group.firebasestorage.app",
+      "coleccion": "asistencias"
+    }
+  ],
+  "umbrales_iniciales": {
+    "liveness_min_aprobado": 60.0,
+    "liveness_min_sospecha": 45.0,
+    "similitud_biometrica_min": 65.0,
+    "gps_accuracy_max_metros": 500
+  },
+  "telemetria": {
+    "log_local": "logs/calibracion_sombra.json",
+    "campo_firestore": "audit_sombra"
+  }
+}

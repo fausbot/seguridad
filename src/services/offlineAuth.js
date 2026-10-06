@@ -1,149 +1,154 @@
 /**
- * offlineAuth.js
- * ─────────────────────────────────────────────────────────────────────────────
- * Servicio de autenticación local segura para modo sin conexión.
+ * offlineAuth.js — Motor de autenticación offline segura con PBKDF2
  *
- * Técnica: PBKDF2 (Password-Based Key Derivation Function 2)
- *   - Algoritmo estándar de la industria para guardar contraseñas de forma segura.
- *   - 200.000 iteraciones con SHA-256 hacen inviable un ataque de fuerza bruta.
- *   - Cada usuario tiene una sal (salt) aleatoria única de 16 bytes.
- *   - El hash resultante NO puede revertirse a la contraseña original.
+ * Permite verificar credenciales localmente cuando no hay red,
+ * usando hashing irreversible via Web Crypto API.
  *
- * Clave en localStorage: '_x_cf_s' → objeto JSON codificado en base64 con:
- *   { v: version, users: { [emailHash]: { s: salt_hex, h: hash_hex, n: displayName, t: timestamp } } }
- *
- * La clave del email también se hashea con SHA-256 para que no sea legible.
- * ─────────────────────────────────────────────────────────────────────────────
+ * Reglas de seguridad:
+ * - La contraseña NUNCA se guarda en texto plano.
+ * - El email se hashea con SHA-256 antes de usarse como clave.
+ * - Se usan 200.000 iteraciones de PBKDF2-SHA-256 + salt aleatorio de 16 bytes.
+ * - La clave de almacenamiento es opaca (_x_cf_s).
  */
 
 const STORAGE_KEY = '_x_cf_s';
-const ITERATIONS  = 200_000;
-const KEY_LENGTH  = 256; // bits
+const ITERATIONS = 200_000;
 
-// ─── Utilidades de conversión ──────────────────────────────────────────────
+// ── Utilidades internas ────────────────────────────────────────────────────────
 
-function bufToHex(buffer) {
-    return Array.from(new Uint8Array(buffer))
-        .map(b => b.toString(16).padStart(2, '0'))
-        .join('');
+/** Convierte un ArrayBuffer a string Base64 */
+function bufferToBase64(buffer) {
+    return btoa(String.fromCharCode(...new Uint8Array(buffer)));
 }
 
-function hexToBuf(hex) {
-    const arr = new Uint8Array(hex.length / 2);
-    for (let i = 0; i < hex.length; i += 2)
-        arr[i / 2] = parseInt(hex.slice(i, i + 2), 16);
-    return arr.buffer;
+/** Convierte un string Base64 a Uint8Array */
+function base64ToBuffer(b64) {
+    return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 }
 
-// ─── Hashear email para usarlo como clave (privacidad en localStorage) ─────
-
-async function hashEmail(email) {
-    const enc = new TextEncoder().encode(email.toLowerCase().trim());
-    const buf = await crypto.subtle.digest('SHA-256', enc);
-    return bufToHex(buf).slice(0, 24); // 24 chars es suficiente como clave
+/** Hashea un string con SHA-256 y retorna Base64 (usado para la clave del email) */
+async function sha256Base64(str) {
+    const encoded = new TextEncoder().encode(str);
+    const hashBuf = await crypto.subtle.digest('SHA-256', encoded);
+    return bufferToBase64(hashBuf);
 }
 
-// ─── PBKDF2: derivar hash de contraseña ────────────────────────────────────
-
-async function deriveHash(password, saltHex) {
-    const enc   = new TextEncoder();
+/**
+ * Genera un hash PBKDF2 de la contraseña usando el salt dado.
+ * @param {string} password
+ * @param {Uint8Array} salt
+ * @returns {Promise<string>} Hash en Base64
+ */
+async function pbkdf2Hash(password, salt) {
     const keyMaterial = await crypto.subtle.importKey(
         'raw',
-        enc.encode(password),
+        new TextEncoder().encode(password),
         { name: 'PBKDF2' },
         false,
         ['deriveBits']
     );
-    const saltBuf = hexToBuf(saltHex);
-    const bits = await crypto.subtle.deriveBits(
-        { name: 'PBKDF2', hash: 'SHA-256', salt: saltBuf, iterations: ITERATIONS },
+    const derived = await crypto.subtle.deriveBits(
+        {
+            name: 'PBKDF2',
+            salt,
+            iterations: ITERATIONS,
+            hash: 'SHA-256',
+        },
         keyMaterial,
-        KEY_LENGTH
+        256 // 32 bytes
     );
-    return bufToHex(bits);
+    return bufferToBase64(derived);
 }
 
-// ─── Leer / escribir almacén ───────────────────────────────────────────────
-
+/** Lee el store completo del localStorage */
 function readStore() {
     try {
         const raw = localStorage.getItem(STORAGE_KEY);
-        if (!raw) return { v: 1, users: {} };
-        return JSON.parse(atob(raw));
+        return raw ? JSON.parse(raw) : {};
     } catch {
-        return { v: 1, users: {} };
+        return {};
     }
 }
 
-function writeStore(store) {
-    localStorage.setItem(STORAGE_KEY, btoa(JSON.stringify(store)));
+/** Escribe el store completo en localStorage */
+function writeStore(data) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
 }
 
-// ─── API Pública ───────────────────────────────────────────────────────────
+// ── API pública ────────────────────────────────────────────────────────────────
 
 /**
- * Guarda las credenciales del usuario de forma segura después de un login exitoso online.
- * @param {string} email       - Email del usuario
- * @param {string} password    - Contraseña en texto plano (solo se usa para el hash, no se guarda)
- * @param {string} displayName - Nombre visible del empleado
+ * Guarda las credenciales de forma segura tras un login online exitoso.
+ * @param {string} email
+ * @param {string} password
+ * @param {string} displayName
  */
-export async function saveOfflineCredentials(email, password, displayName = '') {
+export async function saveOfflineCredentials(email, password, displayName) {
     try {
-        const emailKey = await hashEmail(email);
-        const saltArr  = crypto.getRandomValues(new Uint8Array(16));
-        const saltHex  = bufToHex(saltArr.buffer);
-        const hashHex  = await deriveHash(password, saltHex);
+        const normalizedEmail = email.trim().toLowerCase();
+        const emailKey = await sha256Base64(normalizedEmail);
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        const hash = await pbkdf2Hash(password, salt);
 
         const store = readStore();
-        store.users[emailKey] = {
-            s: saltHex,
-            h: hashHex,
-            n: displayName,
-            e: email.toLowerCase().trim(),
-            t: Date.now()
+        store[emailKey] = {
+            salt: bufferToBase64(salt),
+            hash,
+            displayName: displayName || '',
+            email: normalizedEmail,
         };
         writeStore(store);
+        console.log('🔐 [OfflineAuth] Credenciales guardadas de forma segura.');
     } catch (err) {
-        console.warn('[offlineAuth] No se pudo guardar credenciales:', err);
+        console.error('[OfflineAuth] Error guardando credenciales:', err);
     }
 }
 
 /**
- * Verifica la contraseña contra el hash almacenado localmente.
- * @param {string} email    - Email del usuario
- * @param {string} password - Contraseña ingresada
- * @returns {{ ok: boolean, displayName: string, email: string } | null}
- *   null si no hay credenciales guardadas para ese email.
+ * Verifica las credenciales contra el hash local.
+ * @param {string} email
+ * @param {string} password
+ * @returns {Promise<null | { ok: false } | { ok: true, email: string, displayName: string }>}
+ *   - null  → No hay historial para este email en este dispositivo
+ *   - { ok: false } → Hash encontrado pero contraseña incorrecta
+ *   - { ok: true, ... } → Verificación exitosa
  */
 export async function verifyOfflineCredentials(email, password) {
     try {
-        const emailKey = await hashEmail(email);
-        const store    = readStore();
-        const entry    = store.users[emailKey];
-        if (!entry) return null; // Sin historial para este email en este dispositivo
+        const normalizedEmail = email.trim().toLowerCase();
+        const emailKey = await sha256Base64(normalizedEmail);
+        const store = readStore();
+        const entry = store[emailKey];
 
-        const computedHash = await deriveHash(password, entry.s);
-        if (computedHash !== entry.h) {
-            return { ok: false, displayName: entry.n, email: entry.e };
+        if (!entry) return null; // Sin historial en este dispositivo
+
+        const salt = base64ToBuffer(entry.salt);
+        const computedHash = await pbkdf2Hash(password, salt);
+
+        if (computedHash !== entry.hash) {
+            return { ok: false }; // Contraseña incorrecta
         }
-        return { ok: true, displayName: entry.n, email: entry.e };
+
+        return { ok: true, email: entry.email, displayName: entry.displayName };
     } catch (err) {
-        console.warn('[offlineAuth] Error verificando credenciales:', err);
+        console.error('[OfflineAuth] Error verificando credenciales:', err);
         return null;
     }
 }
 
 /**
- * Elimina las credenciales guardadas de un usuario (al hacer logout voluntario).
+ * Elimina las credenciales locales de un email (usar al dar de baja un empleado).
  * @param {string} email
  */
 export async function clearOfflineCredentials(email) {
     try {
-        const emailKey = await hashEmail(email);
-        const store    = readStore();
-        delete store.users[emailKey];
+        const normalizedEmail = email.trim().toLowerCase();
+        const emailKey = await sha256Base64(normalizedEmail);
+        const store = readStore();
+        delete store[emailKey];
         writeStore(store);
+        console.log('🗑️ [OfflineAuth] Credenciales eliminadas para:', normalizedEmail);
     } catch (err) {
-        console.warn('[offlineAuth] Error limpiando credenciales:', err);
+        console.error('[OfflineAuth] Error eliminando credenciales:', err);
     }
 }

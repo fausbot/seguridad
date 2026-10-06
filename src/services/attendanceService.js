@@ -13,6 +13,7 @@ import {
     query,
     orderBy
 } from 'firebase/firestore';
+import { getMillisFromDateTime } from '../utils/timezone';
 
 const COLLECTION = 'attendance';
 
@@ -26,43 +27,10 @@ const getMillis = (ts) => {
     return Date.now();
 };
 
-// ─────────────────────────────────────────────
-// Helper para convertir fecha/hora a milisegundos sin riesgo de NaN
-// ─────────────────────────────────────────────
-export const getMillisFromDateTime = (fecha, hora) => {
-    if (!fecha || !hora) return 0;
-    try {
-        // 1. Detectar separador de fecha (/ o -)
-        const separator = fecha.includes('/') ? '/' : '-';
-        const parts = fecha.split(separator);
-        if (parts.length !== 3) return 0;
+// getMillisFromDateTime → importada desde '../utils/timezone' (fuente única de verdad)
+// Re-exportada aquí para compatibilidad con Informes.jsx y otros consumidores existentes
+export { getMillisFromDateTime } from '../utils/timezone';
 
-        let d, m, y;
-        if (parts[0].length === 4) {
-            // Formato YYYY-MM-DD
-            [y, m, d] = parts;
-        } else {
-            // Formato DD/MM/YYYY o DD-MM-YYYY
-            [d, m, y] = parts;
-        }
-
-        // 2. Limpiar la hora de caracteres no numéricos (como a. m., p. m., espacios)
-        const cleanHora = hora.replace(/[^0-9:]/g, '');
-        const timeParts = cleanHora.split(':');
-        if (timeParts.length < 2) return 0;
-
-        const h = timeParts[0];
-        const min = timeParts[1];
-        const s = timeParts[2] || '00';
-
-        const dateObj = new Date(parseInt(y), parseInt(m) - 1, parseInt(d), parseInt(h), parseInt(min), parseInt(s));
-        const millis = dateObj.getTime();
-
-        return isNaN(millis) ? 0 : millis;
-    } catch {
-        return 0;
-    }
-};
 
 // ─────────────────────────────────────────────
 // Escucha cambios en TIEMPO REAL de la colección attendance

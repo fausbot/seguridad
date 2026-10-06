@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { X, Lock, Loader2, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { functions } from '../firebaseConfig';
+import { auth, functions } from '../firebaseConfig';
+import { signInWithCustomToken } from 'firebase/auth';
 import { httpsCallable } from 'firebase/functions';
 
 export default function AdminPasswordModal({ isOpen, onClose, onSuccess, target }) {
@@ -23,7 +24,24 @@ export default function AdminPasswordModal({ isOpen, onClose, onSuccess, target 
             const result = await verifyPasswordFn({ password: password, target: target });
 
             if (result.data.success) {
-                // Otorgar acceso administrativo SOLO a la ruta destino solicitada
+                // 1. Autenticación oficial de Administrador en Firebase Auth
+                if (result.data.customToken) {
+                    try {
+                        await signInWithCustomToken(auth, result.data.customToken);
+                        console.log("🛡️ [AdminPasswordModal] Sesión de Administrador autenticada en Firebase Auth.");
+                    } catch (tokenErr) {
+                        console.warn("⚠️ [AdminPasswordModal] Error firmando token admin:", tokenErr);
+                    }
+                } else if (result.data.hasClaims && auth.currentUser) {
+                    try {
+                        await auth.currentUser.getIdToken(true);
+                        console.log("🛡️ [AdminPasswordModal] Token de Firebase Auth refrescado con claim admin: true.");
+                    } catch (refreshErr) {
+                        console.warn("⚠️ [AdminPasswordModal] Error recargando token:", refreshErr);
+                    }
+                }
+
+                // 2. Otorgar acceso administrativo SOLO a la ruta destino solicitada
                 grantAccess(target);
                 onSuccess();
                 setPassword('');

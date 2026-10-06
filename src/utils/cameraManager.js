@@ -185,11 +185,11 @@ export async function acquireSelfieCamera(videoRef, streamRef, onStatusChange = 
         strategies.push({ video: { deviceId: { exact: frontDevices[0].deviceId } }, audio: false });
     }
 
-    // Pasos 2-4: facingMode en orden de especificidad
+    // Pasos 2-4: facingMode en orden de permisividad para máxima compatibilidad con iOS Safari
     strategies.push(
-        { video: { facingMode: { exact: 'user' } }, audio: false },
         { video: { facingMode: 'user' }, audio: false },
         { video: { facingMode: { ideal: 'user' } }, audio: false },
+        { video: { facingMode: { exact: 'user' } }, audio: false },
         // Paso 5: cualquier cámara (preferible a dejar bloqueado al empleado)
         { video: true, audio: false }
     );
