@@ -1,1 +1,0 @@
-import{G as e,h as a}from"./main-Ds43vDcp.js";var o=e();const c=[["path",{d:"M21 10.656V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12.344",key:"2acyp4"}],["path",{d:"m9 11 3 3L22 4",key:"1pflzl"}]],s=a("square-check-big",c);const r=[["rect",{width:"18",height:"18",x:"3",y:"3",rx:"2",key:"afitv7"}]],i=a("square",r);export{i as S,s as a,o as r};
