@@ -10,6 +10,7 @@ except ImportError:
 
 from ui import theme as T
 import license_utils
+import license_signer
 import db
 
 class LicenseDialog(ctk.CTkToplevel):
@@ -143,6 +144,19 @@ class LicenseDialog(ctk.CTkToplevel):
         )
         self.e_master_key.pack(fill="x", pady=(0, 2))
         self.e_master_key.insert(0, last_master_key)
+
+        # Formato CF2 (firma digital Ed25519)
+        _lbl(scroll, "FORMATO DE LICENCIA")
+        self.var_cf2 = tk.BooleanVar(value=db.get_setting("license_use_cf2", "0") == "1")
+        self.sw_cf2 = ctk.CTkSwitch(
+            scroll, text="Firma digital CF2 (requiere app web actualizada en el cliente)",
+            variable=self.var_cf2, font=T.FONT_SMALL, text_color=T.TEXT_PRI,
+            command=lambda: db.set_setting("license_use_cf2", "1" if self.var_cf2.get() else "0")
+        )
+        self.sw_cf2.pack(anchor="w", pady=(0, 2))
+        if not license_signer.private_key_exists():
+            self.var_cf2.set(False)
+            self.sw_cf2.configure(state="disabled", text="CF2 no disponible: falta llave privada en ~/.controlface")
 
         # Result box
         _lbl(scroll, "TOKEN GENERADO")
@@ -280,12 +294,20 @@ class LicenseDialog(ctk.CTkToplevel):
             messagebox.showerror("Error", "Los campos numéricos deben ser números válidos.")
             return None
 
+    def _make_token(self, payload):
+        """Genera token CF2 (firmado y atado al proyecto) o legado AES según el interruptor."""
+        if self.var_cf2.get():
+            signed = dict(payload)
+            if self.project:
+                signed["projectId"] = self.project["firebase_id"]
+            return license_signer.sign_license(signed)
+        return license_utils.encrypt_license(payload, self.e_master_key.get().strip())
+
     def _generate(self):
         payload = self._get_payload()
         if not payload: return
         
-        master_key = self.e_master_key.get().strip()
-        token = license_utils.encrypt_license(payload, master_key)
+        token = self._make_token(payload)
         
         self.t_result.delete("1.0", "end")
         self.t_result.insert("1.0", token)
@@ -318,8 +340,7 @@ class LicenseDialog(ctk.CTkToplevel):
         payload = self._get_payload()
         if not payload: return
 
-        master_key = self.e_master_key.get().strip()
-        token = license_utils.encrypt_license(payload, master_key)
+        token = self._make_token(payload)
         
         if not messagebox.askyesno("Confirmar", f"¿Instalar esta licencia en el proyecto '{self.project['name']}' ({self.project['firebase_id']})?\n\nEsto sobrescribirá la licencia actual."):
             return

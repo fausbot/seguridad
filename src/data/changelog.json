@@ -7,6 +7,26 @@
       "resumen": "Gran hito de modernización: Suite completa de informes ejecutivos en PDF con membrete institucional y comparativa mensual adaptativa, exportador vectorial SVG/PNG HD de gráficas para presentaciones, analítica avanzada de recargos laborales, tablero gerencial WYSIWYG para Excel y geolocalización resiliente de doble proveedor.",
       "cambios": [
         {
+          "titulo": "Autenticación Administrativa Estricta por Custom Claims Criptográficos",
+          "descripcion": "1) Blindaje integral de las reglas de seguridad en Firestore y Firebase Storage para que los privilegios administrativos dependan exclusivamente del token criptográfico emitido por el servidor (claim admin: true). 2) Eliminación total de la validación basada en cadenas de texto de correo electrónico, suprimiendo riesgos de suplantación de identidad y fortaleciendo el esquema de privilegios mínimos.",
+          "categoria": "Auditoría y Seguridad"
+        },
+        {
+          "titulo": "Blindaje de Almacenamiento Fotográfico y Protección Biométrica (Habeas Data)",
+          "descripcion": "1) Cierre total del acceso público y anónimo a las fotos de asistencia, visitas e incidentes en Firebase Storage, en estricto cumplimiento de la Ley 1581 de 2012 (Datos Sensibles y Biometría). 2) Exigencia estricta de sesión autenticada para la consulta y descarga de evidencias fotográficas. 3) Validación de integridad en subidas con límite máximo de 5 MB y restricción exclusiva a tipos MIME de imagen válidos, bloqueando cargas arbitrarias o archivos no autorizados.",
+          "categoria": "Auditoría y Seguridad"
+        },
+        {
+          "titulo": "Reconocimiento Facial Garantizado Sin Conexión",
+          "descripcion": "Los modelos de inteligencia artificial de reconocimiento facial (~7 MB) ahora quedan almacenados de forma permanente en el dispositivo tras el primer uso. Beneficios: 1) El reconocimiento facial funciona sin internet aunque el sistema operativo libere la caché del navegador (frecuente en iPhone). 2) Se eliminan las re-descargas por datos móviles, ahorrando consumo al empleado. 3) Carga más rápida de la cámara de marcación.",
+          "categoria": "Biometría y Offline"
+        },
+        {
+          "titulo": "Licenciamiento con Firma Digital y Vencimiento en Hora Colombia",
+          "descripcion": "1) Nuevo formato de licencia con firma digital criptográfica (Ed25519): la aplicación solo puede verificar licencias auténticas emitidas por el proveedor, eliminando la posibilidad de falsificarlas o alterar el cupo de empleados y la fecha de vencimiento. 2) Cada licencia queda vinculada a la empresa para la que fue emitida y no puede reutilizarse en otra instalación. 3) Validación doble en el navegador y en el servidor al crear empleados. 4) El vencimiento ahora se calcula en hora de Colombia y la licencia es válida durante todo el día de vencimiento (antes expiraba 5 horas antes por usar UTC). Transición transparente: las licencias vigentes siguen funcionando sin interrupción.",
+          "categoria": "Auditoría y Seguridad"
+        },
+        {
           "titulo": "Orden Cronológico Inteligente en Visor En Vivo y Filtro Rápido por Empleado",
           "descripcion": "1) Configuración de ordenamiento adaptativo en la vista de Asistencia En Vivo: el modo general mantiene siempre arriba los registros más recientes (descendente) para monitoreo en tiempo real. 2) Al buscar un empleado, seleccionarlo desde el nuevo desplegable o hacer clic sobre su nombre en la tabla, el sistema ordena automáticamente sus registros de más antiguo a más reciente (ascendente), permitiendo al supervisor examinar cronológicamente el flujo completo de la jornada laboral del operario. 3) Inclusión de botón interactivo (Antiguo 1° / Reciente 1°) y cabeceras ordenables en Fecha y Hora para alternar manualmente el criterio de visualización en cualquier instante.",
           "categoria": "Visor de Datos y Usabilidad"

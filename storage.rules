@@ -1,24 +1,60 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
+    
+    // ─── FUNCIONES DE SEGURIDAD Y CONTROL DE ACCESO ───────────────────────────
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn() &&
+        ('admin' in request.auth.token && request.auth.token.admin == true);
+    }
+
+    function isValidImage() {
+      // Máximo 5MB y tipo MIME de imagen válido
+      return request.resource.size < 5 * 1024 * 1024
+          && request.resource.contentType.matches('image/.*');
+    }
+
+    // ─── 1. FOTOS DE ASISTENCIA (ENTRADA Y SALIDA) ───────────────────────────
+    // CUMPLIMIENTO LEY 1581 DE 2012 (PROTECCIÓN DE BIOMETRÍA Y HABEAS DATA):
+    // - Prohibida totalmente la lectura pública/anónima.
+    // - Solo usuarios autenticados pueden consultar las fotos.
+    // - Escritura blindada: Solo usuarios autenticados con imagen válida (< 5MB).
+    // - Borrado: Permitido para rutinas de purga y limpieza administrativa.
     match /asistencia/{allPaths=**} {
-      allow read: if true;
-      allow write: if request.auth != null;
+      allow read: if signedIn();
+      allow create, update: if signedIn() && isValidImage();
+      allow delete: if signedIn();
     }
+
+    // Compatibilidad para registros históricos en plural
     match /asistencias/{allPaths=**} {
-      allow read: if true;
-      allow write: if request.auth != null;
+      allow read: if signedIn();
+      allow create, update: if signedIn() && isValidImage();
+      allow delete: if signedIn();
     }
+
+    // ─── 2. FOTOS DE INCIDENTES Y NOVEDADES ──────────────────────────────────
     match /incidentes/{allPaths=**} {
-      allow read: if true;
-      allow write: if request.auth != null;
+      allow read: if signedIn();
+      allow create, update: if signedIn() && isValidImage();
+      allow delete: if signedIn();
     }
+
+    // ─── 3. FOTOS DE VISITAS A CLIENTES EN RUTA ──────────────────────────────
     match /visitas/{allPaths=**} {
-      allow read: if true;
-      allow write: if request.auth != null;
+      allow read: if signedIn();
+      allow create, update: if signedIn() && isValidImage();
+      allow delete: if signedIn();
     }
+
+    // ─── 4. CERROJO POR DEFECTO ──────────────────────────────────────────────
+    // Cualquier otra ruta o archivo fuera de las carpetas autorizadas queda bloqueado.
     match /{allPaths=**} {
-      allow read, write: if request.auth != null;
+      allow read, write: if false;
     }
   }
 }

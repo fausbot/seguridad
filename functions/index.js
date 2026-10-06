@@ -3,6 +3,46 @@ const admin = require("firebase-admin");
 
 admin.initializeApp();
 
+// ─── LICENCIAS: VERIFICACIÓN EN SERVIDOR (CF2 firmado + legado AES) ──────────
+// CF2 se verifica con la LLAVE PÚBLICA Ed25519 (crypto nativo de Node, sin dependencias).
+// TODO (Fase 3): eliminar rama legado cuando todos los clientes tengan licencia CF2.
+const nodeCrypto = require("crypto");
+const LICENSE_PUBLIC_KEY_HEX = "10cda9f3f0f652ad683fa5b101718c8a5cf66f55b3258be4869922256c372c51";
+const LICENSE_PUBLIC_KEY = nodeCrypto.createPublicKey({
+    key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(LICENSE_PUBLIC_KEY_HEX, "hex")]),
+    format: "der",
+    type: "spki",
+});
+
+function todayBogota() {
+    return new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Bogota", year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(new Date());
+}
+
+function decodeLicenseServer(token) {
+    try {
+        if (token.startsWith("CF2.")) {
+            const parts = token.slice(4).split(".");
+            if (parts.length !== 2) return null;
+            const [bodyB64, sigB64] = parts;
+            const ok = nodeCrypto.verify(null, Buffer.from(bodyB64, "ascii"), LICENSE_PUBLIC_KEY, Buffer.from(sigB64, "base64url"));
+            if (!ok) return null;
+            const payload = JSON.parse(Buffer.from(bodyB64, "base64url").toString("utf8"));
+            const currentProject = process.env.GCLOUD_PROJECT || process.env.GCP_PROJECT;
+            if (payload.projectId && currentProject && payload.projectId !== currentProject) return null;
+            return payload;
+        }
+        // Legado AES (compatibilidad temporal)
+        const CryptoJS = require("crypto-js");
+        const SECRET_KEY = process.env.LICENSE_SECRET_KEY || "ZAPATO_ROJO_MASTER_KEY_2026";
+        const decrypted = CryptoJS.AES.decrypt(token, SECRET_KEY).toString(CryptoJS.enc.Utf8);
+        return decrypted ? JSON.parse(decrypted) : null;
+    } catch (e) {
+        return null;
+    }
+}
+
 /**
  * Función para obtener la lista de todos los usuarios de Authentication.
  * Útil para exportar CSV con la lista real de usuarios.
@@ -324,7 +364,6 @@ exports.createEmployeeSecure = functionsV1.https.onCall(async (data, context) =>
     }
 
     try {
-        const CryptoJS = require("crypto-js");
         const db = admin.firestore();
 
         // Leer la licencia actual
@@ -333,28 +372,16 @@ exports.createEmployeeSecure = functionsV1.https.onCall(async (data, context) =>
             throw new functionsV1.https.HttpsError("permission-denied", "No hay una licencia instalada en el sistema.");
         }
 
-        const rawToken = licenseSnap.data().token;
-        // En v2 era process.env, para V1 se usa functions.config(), pero si lo pasasté por environment vars sirve
-        const SECRET_KEY = process.env.LICENSE_SECRET_KEY || "ZAPATO_ROJO_MASTER_KEY_2026";
+        const rawToken = String(licenseSnap.data().token).trim();
 
-        // Desencriptar Token
-        let decoded = null;
-        try {
-            const bytes = CryptoJS.AES.decrypt(rawToken, SECRET_KEY);
-            const decryptedString = bytes.toString(CryptoJS.enc.Utf8);
-            decoded = JSON.parse(decryptedString);
-        } catch (error) {
-            throw new functionsV1.https.HttpsError("permission-denied", "El token de licencia está corrupto o es inválido.");
-        }
-
+        // Validar Token (CF2 firmado o legado AES)
+        const decoded = decodeLicenseServer(rawToken);
         if (!decoded || !decoded.maxEmployees || !decoded.expirationDate) {
-            throw new functionsV1.https.HttpsError("permission-denied", "El token no tiene un formato válido.");
+            throw new functionsV1.https.HttpsError("permission-denied", "El token de licencia está corrupto, es inválido o pertenece a otro proyecto.");
         }
 
-        // Validar Fecha de Expiración
-        const today = new Date();
-        const expiration = new Date(decoded.expirationDate);
-        if (today > expiration) {
+        // Validar Fecha de Expiración (válida todo el día de vencimiento, hora Colombia)
+        if (todayBogota() > decoded.expirationDate) {
             throw new functionsV1.https.HttpsError("permission-denied", `Su licencia expiró el ${decoded.expirationDate}. Contacte a ${decoded.providerName}.`);
         }
 

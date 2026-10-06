@@ -54,6 +54,22 @@ export default defineConfig(({ mode }) => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg}'],
           runtimeCaching: [
             {
+              // Modelos de reconocimiento facial (~7 MB). No entran en globPatterns (.bin/.json),
+              // así que se guardan aquí de forma persistente para garantizar el uso offline
+              // y evitar re-descargas por datos móviles. Si se actualizan los modelos,
+              // cambiar el sufijo de cacheName (v1 ? v2) para forzar la renovación.
+              urlPattern: ({ url }) => url.pathname.startsWith('/models/'),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'faceapi-models-v1',
+                expiration: {
+                  maxEntries: 20,
+                  maxAgeSeconds: 60 * 60 * 24 * 365 // 1 año
+                },
+                cacheableResponse: { statuses: [200] }
+              }
+            },
+            {
               urlPattern: /^https:\/\/worldtimeapi\.org\/api\/timezone\/Etc\/UTC/,
               handler: 'NetworkOnly'
             },
