@@ -1,7 +1,7 @@
 // src/pages/Datos.jsx
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Trash2, ChevronLeft, ChevronRight, Loader2, FileText, CheckCircle, Search, X, ArrowLeft, Camera, Check, TriangleAlert } from 'lucide-react';
+import { Trash2, ChevronLeft, ChevronRight, Loader2, FileText, CheckCircle, Search, X, ArrowLeft, Camera, Check, TriangleAlert, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
 import { db } from '../firebaseConfig';
 import { collection, query, where, getDocs, doc, setDoc, getDoc, deleteDoc, deleteField } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
@@ -15,9 +15,21 @@ import {
 } from '../services/attendanceService';
 
 import { getEmployeesMap } from '../services/employeeService';
-import { getTimeZoneFromCoords } from '../utils/timezone';
+import { getTimeZoneFromCoords, getMillisFromDateTime } from '../utils/timezone';
 
 const PAGE_SIZE = 100;
+
+// Helper seguro para obtener milisegundos de un registro de asistencia
+const getLogTime = (log) => {
+    let t = getMillisFromDateTime(log.fecha, log.hora);
+    if (!t && log.timestamp) {
+        if (typeof log.timestamp.toMillis === 'function') t = log.timestamp.toMillis();
+        else if (log.timestamp instanceof Date) t = log.timestamp.getTime();
+        else if (typeof log.timestamp === 'number') t = log.timestamp;
+        else if (typeof log.timestamp === 'string') t = new Date(log.timestamp).getTime();
+    }
+    return t || 0;
+};
 
 export default function Datos() {
     const [logs, setLogs] = useState([]);
@@ -28,6 +40,7 @@ export default function Datos() {
     const [employeesMap, setEmployeesMap] = useState({});
     const [searchTerm, setSearchTerm] = useState('');
     const [filterNoGps, setFilterNoGps] = useState(false);
+    const [sortDirection, setSortDirection] = useState(null); // null: automático (asc al filtrar empleado, desc en general)
     const [rutaActive, setRutaActive] = useState(false); // Flag para mostrar modo visita
     const [systemConfig, setSystemConfig] = useState(null); // Configuración de almuerzo y sistema
 
@@ -154,7 +167,7 @@ export default function Datos() {
         }
     };
 
-    // Recalcular página cuando cambia pageNumber o el término de búsqueda
+    // Recalcular página cuando cambia pageNumber, término de búsqueda, filtros u orden
     useEffect(() => {
         if (allLogs.length === 0) {
             setLogs([]);
@@ -180,10 +193,26 @@ export default function Datos() {
             });
         }
 
+        // 🔄 Ordenamiento estricto:
+        // - Al seleccionar o filtrar un empleado: siempre de más antiguo a más reciente ('asc')
+        // - En vista general en vivo (sin empleado seleccionado): siempre arriba el más reciente ('desc')
+        // - Si el administrador invierte manualmente el orden con el botón, se respeta sortDirection
+        const isEmployeeSelected = searchTerm.trim() !== '';
+        const effectiveOrder = sortDirection !== null
+            ? sortDirection
+            : (isEmployeeSelected ? 'asc' : 'desc');
+
+        filteredLogs = [...filteredLogs].sort((a, b) => {
+            const timeA = getLogTime(a);
+            const timeB = getLogTime(b);
+            if (timeA === timeB) return 0;
+            return effectiveOrder === 'asc' ? timeA - timeB : timeB - timeA;
+        });
+
         const { data, hasMore: more } = paginateLogs(filteredLogs, pageNumber, PAGE_SIZE);
         setLogs(data);
         setHasMore(more);
-    }, [pageNumber, allLogs, searchTerm, filterNoGps, employeesMap]);
+    }, [pageNumber, allLogs, searchTerm, filterNoGps, employeesMap, sortDirection]);
 
     const handleManualEntry = async (e) => {
         e.preventDefault();
@@ -465,8 +494,8 @@ export default function Datos() {
                         <span className="text-[10px] bg-gray-100 text-gray-500 px-2 py-0.5 rounded-full font-mono ml-1 border border-gray-200">v{import.meta.env.VITE_APP_VERSION}</span>
                     </h1>
                     
-                    <div className="flex items-center gap-3 w-full md:w-auto">
-                        <div className="relative flex-1 md:w-[320px]">
+                    <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+                        <div className="relative flex-1 md:w-[260px]">
                             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                                 <Search size={18} className="text-gray-500" />
                             </div>
@@ -477,18 +506,83 @@ export default function Datos() {
                                 onChange={(e) => {
                                     setSearchTerm(e.target.value);
                                     setPageNumber(1);
+                                    setSortDirection(null);
                                 }}
                                 className="w-full pl-10 pr-10 py-2.5 bg-white border-0 text-gray-800 placeholder-gray-500 rounded-xl shadow-lg focus:outline-none focus:ring-2 focus:ring-blue-400 transition"
                             />
                             {searchTerm && (
                                 <button 
-                                    onClick={() => { setSearchTerm(''); setPageNumber(1); }} 
+                                    onClick={() => { setSearchTerm(''); setPageNumber(1); setSortDirection(null); }} 
                                     className="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-400 hover:text-gray-700 transition"
                                 >
                                     <X size={18} />
                                 </button>
                             )}
                         </div>
+
+                        {/* Selector rápido de empleado */}
+                        <div className="relative">
+                            <select
+                                value={searchTerm}
+                                onChange={(e) => {
+                                    setSearchTerm(e.target.value);
+                                    setPageNumber(1);
+                                    setSortDirection(null);
+                                }}
+                                className="px-3 py-2.5 bg-white border border-gray-200 text-gray-700 rounded-xl shadow-sm text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-400 max-w-[190px] truncate"
+                            >
+                                <option value="">Todos los empleados</option>
+                                {Object.entries(employeesMap)
+                                    .sort((a, b) => {
+                                        const nameA = `${a[1].firstName} ${a[1].lastName}`.trim().toLowerCase();
+                                        const nameB = `${b[1].firstName} ${b[1].lastName}`.trim().toLowerCase();
+                                        return nameA.localeCompare(nameB);
+                                    })
+                                    .map(([email, data]) => {
+                                        const fullName = `${data.firstName} ${data.lastName}`.trim();
+                                        return (
+                                            <option key={email} value={fullName || email}>
+                                                {fullName ? fullName : email}
+                                            </option>
+                                        );
+                                    })
+                                }
+                            </select>
+                        </div>
+
+                        {/* Botón de orden interactivo */}
+                        {(() => {
+                            const isEmp = searchTerm.trim() !== '';
+                            const eff = sortDirection !== null ? sortDirection : (isEmp ? 'asc' : 'desc');
+                            return (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setSortDirection(eff === 'asc' ? 'desc' : 'asc');
+                                        setPageNumber(1);
+                                    }}
+                                    className={`px-3.5 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap shadow-sm border ${
+                                        eff === 'asc'
+                                            ? 'bg-blue-600 text-white border-blue-700 ring-2 ring-blue-300'
+                                            : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'
+                                    }`}
+                                    title={`Orden actual: ${eff === 'asc' ? 'Más antiguo primero (cronológico)' : 'Más reciente arriba (en vivo)'}. Clic para alternar.`}
+                                >
+                                    {eff === 'asc' ? (
+                                        <>
+                                            <ArrowUp size={15} className="text-white" />
+                                            <span>Antiguo 1°</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <ArrowDown size={15} className="text-blue-600" />
+                                            <span>Reciente 1°</span>
+                                        </>
+                                    )}
+                                </button>
+                            );
+                        })()}
+
                         <button
                             type="button"
                             onClick={() => { setFilterNoGps(!filterNoGps); setPageNumber(1); }}
@@ -502,8 +596,8 @@ export default function Datos() {
                             <TriangleAlert size={15} className={filterNoGps ? 'text-white' : 'text-amber-500'} />
                             Solo sin GPS
                         </button>
-                        <button onClick={() => navigate('/login')} className="px-6 py-2.5 bg-white text-gray-800 font-bold flex items-center gap-2 rounded-xl border border-gray-100 shadow-lg hover:bg-gray-50 transition whitespace-nowrap">
-                            <ArrowLeft size={20} /> Volver
+                        <button onClick={() => navigate('/login')} className="px-5 py-2.5 bg-white text-gray-800 font-bold flex items-center gap-2 rounded-xl border border-gray-100 shadow-lg hover:bg-gray-50 transition whitespace-nowrap">
+                            <ArrowLeft size={18} /> Volver
                         </button>
                     </div>
                 </div>
@@ -614,8 +708,48 @@ export default function Datos() {
                                     <th className="p-4 font-semibold text-gray-600">Empleado</th>
                                     <th className="p-4 font-semibold text-gray-600">Usuario</th>
                                     <th className="p-4 font-semibold text-gray-600">Tipo</th>
-                                    <th className="p-4 font-semibold text-gray-600">Fecha</th>
-                                    <th className="p-4 font-semibold text-gray-600">Hora</th>
+                                    <th 
+                                        className="p-4 font-semibold text-gray-600 cursor-pointer hover:text-blue-600 transition select-none"
+                                        onClick={() => {
+                                            const isEmp = searchTerm.trim() !== '';
+                                            const eff = sortDirection !== null ? sortDirection : (isEmp ? 'asc' : 'desc');
+                                            setSortDirection(eff === 'asc' ? 'desc' : 'asc');
+                                            setPageNumber(1);
+                                        }}
+                                        title="Clic para alternar orden cronológico"
+                                    >
+                                        <div className="flex items-center gap-1">
+                                            <span>Fecha</span>
+                                            {(() => {
+                                                const isEmp = searchTerm.trim() !== '';
+                                                const eff = sortDirection !== null ? sortDirection : (isEmp ? 'asc' : 'desc');
+                                                return eff === 'asc' 
+                                                    ? <ArrowUp size={14} className="text-blue-600" />
+                                                    : <ArrowDown size={14} className="text-gray-400" />;
+                                            })()}
+                                        </div>
+                                    </th>
+                                    <th 
+                                        className="p-4 font-semibold text-gray-600 cursor-pointer hover:text-blue-600 transition select-none"
+                                        onClick={() => {
+                                            const isEmp = searchTerm.trim() !== '';
+                                            const eff = sortDirection !== null ? sortDirection : (isEmp ? 'asc' : 'desc');
+                                            setSortDirection(eff === 'asc' ? 'desc' : 'asc');
+                                            setPageNumber(1);
+                                        }}
+                                        title="Clic para alternar orden cronológico"
+                                    >
+                                        <div className="flex items-center gap-1">
+                                            <span>Hora</span>
+                                            {(() => {
+                                                const isEmp = searchTerm.trim() !== '';
+                                                const eff = sortDirection !== null ? sortDirection : (isEmp ? 'asc' : 'desc');
+                                                return eff === 'asc' 
+                                                    ? <ArrowUp size={14} className="text-blue-600" />
+                                                    : <ArrowDown size={14} className="text-gray-400" />;
+                                            })()}
+                                        </div>
+                                    </th>
                                     <th className="p-4 font-semibold text-gray-600">Localidad</th>
                                     <th className="py-4 px-1 text-center font-semibold text-gray-600 w-14">Foto</th>
                                     <th className="py-4 px-1 text-center font-semibold text-gray-600 w-14">Borrar</th>
@@ -630,7 +764,18 @@ export default function Datos() {
                                     const emp = employeesMap[log.usuario] || { firstName: '-', lastName: '' };
                                     return (
                                         <tr key={log.id} className="hover:bg-gray-50 transition text-sm">
-                                            <td className="p-4 font-bold">{emp.firstName} {emp.lastName}</td>
+                                            <td 
+                                                className="p-4 font-bold cursor-pointer hover:text-blue-600 hover:underline transition-colors"
+                                                title="Clic para seleccionar este empleado y ordenar su jornada de más antiguo a más reciente"
+                                                onClick={() => {
+                                                    const empName = emp.firstName && emp.firstName !== '-' ? `${emp.firstName} ${emp.lastName}`.trim() : log.usuario;
+                                                    setSearchTerm(empName);
+                                                    setPageNumber(1);
+                                                    setSortDirection(null);
+                                                }}
+                                            >
+                                                {emp.firstName} {emp.lastName}
+                                            </td>
                                             <td className="p-4 text-gray-500">{log.usuario}</td>
                                             <td className="p-4">
                                                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${

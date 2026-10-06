@@ -7,6 +7,16 @@
       "resumen": "Gran hito de modernización: Suite completa de informes ejecutivos en PDF con membrete institucional y comparativa mensual adaptativa, exportador vectorial SVG/PNG HD de gráficas para presentaciones, analítica avanzada de recargos laborales, tablero gerencial WYSIWYG para Excel y geolocalización resiliente de doble proveedor.",
       "cambios": [
         {
+          "titulo": "Orden Cronológico Inteligente en Visor En Vivo y Filtro Rápido por Empleado",
+          "descripcion": "1) Configuración de ordenamiento adaptativo en la vista de Asistencia En Vivo: el modo general mantiene siempre arriba los registros más recientes (descendente) para monitoreo en tiempo real. 2) Al buscar un empleado, seleccionarlo desde el nuevo desplegable o hacer clic sobre su nombre en la tabla, el sistema ordena automáticamente sus registros de más antiguo a más reciente (ascendente), permitiendo al supervisor examinar cronológicamente el flujo completo de la jornada laboral del operario. 3) Inclusión de botón interactivo (Antiguo 1° / Reciente 1°) y cabeceras ordenables en Fecha y Hora para alternar manualmente el criterio de visualización en cualquier instante.",
+          "categoria": "Visor de Datos y Usabilidad"
+        },
+        {
+          "titulo": "Blindaje de Transición de Estados en Visitas a Clientes e Índice Compuesto",
+          "descripcion": "1) Corrección de persistencia de estado en el Modo Visitas a Clientes (RutaDashboard): tras registrar 'Llegada Cliente', la aplicación preserva el estado activo habilitando 'Salida Cliente' de forma garantizada, incluso si el operario sale al Dashboard o recarga la página. 2) Incorporación de índice compuesto optimizado en Firestore para la colección visitas (usuario + timestamp DESC). 3) Detección cruzada y atómica de eventos de ruta en la colección de asistencia y blindaje de memoria local contra borrados involuntarios de turnos activos en las últimas 16 horas.",
+          "categoria": "Ruta y Operaciones"
+        },
+        {
           "titulo": "Soporte Internacional y Eliminación de Falsos Positivos de Reloj Alterado (ERR-08)",
           "descripcion": "1) Detección y exoneración automática de anomalías de reloj (ERR-08) en marcaciones realizadas desde el extranjero (como España o Europa), distinguiendo legítimamente la diferencia de huso horario del país frente al servidor y sustituyendo falsas alarmas por distintivos geográficos (🌍 España / Internacional). 2) Saneamiento proactivo en Firestore de registros históricos internacionales afectados por desfases horarios y agregado de control interactivo (botón ×) en el Visor de Asistencia para que el administrador pueda validar y limpiar anomalías de telemetría con un solo toque. 3) Protección de fetchServerDate contra respuestas obsoletas servidas por el Service Worker de la PWA y adopción de fuentes NTP en UTC universal.",
           "categoria": "Auditoría y Seguridad"

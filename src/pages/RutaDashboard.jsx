@@ -245,12 +245,13 @@ export default function RutaDashboard() {
                             setIsLoadingShift(false);
                             return;
                         } else {
-                            currentShiftStartTime = Math.max(lastGeneralMs || 0, lastAttTimeLS || 0);
+                            // La hora de inicio del turno es la entrada general
+                            const generalEntries = generalRecords.filter(r => (r.tipo || '').toLowerCase().trim() === 'entrada');
+                            currentShiftStartTime = generalEntries.length > 0 ? getMillisAtt(generalEntries[0]) : (lastGeneralMs || 0);
                         }
                     } else if (routeRecords.length > 0) {
                         // 🌟 INFERENCIA DE TURNO ACTIVO POR ACTIVIDAD EN RUTA:
-                        // Si no hay entrada/salida general visible en la ventana pero hay actividad
-                        // reciente en ruta (< 20 horas), el operario evidentemente está en turno.
+                        // Si no hay entrada general en la ventana pero hay actividad reciente en ruta (< 20 horas)
                         routeRecords.sort((a, b) => getMillisAtt(b) - getMillisAtt(a));
                         const lastRouteMs = getMillisAtt(routeRecords[0]);
                         const diffHoursRoute = lastRouteMs > 0 ? (Date.now() - lastRouteMs) / (1000 * 60 * 60) : 999;
@@ -258,7 +259,7 @@ export default function RutaDashboard() {
                         if (diffHoursRoute <= 20 || isLSActive) {
                             console.log("🚚 Turno activo inferido por actividad reciente en ruta (< 20h).");
                             setHasActiveShift(true);
-                            currentShiftStartTime = lastAttTimeLS || 0;
+                            currentShiftStartTime = lastRouteMs;
                         } else {
                             setHasActiveShift(false);
                             setAllowedActions({ entry: true, exit: false });
@@ -313,7 +314,7 @@ export default function RutaDashboard() {
                 }
             }
 
-            // 3. Consultar visitas (mezclando cola offline IndexedDB + Firestore)
+            // 3. Consultar visitas (mezclando cola offline IndexedDB + routeRecords de attendance + Firestore visitas)
             try {
                 let candidateVisitas = [];
 
@@ -340,23 +341,46 @@ export default function RutaDashboard() {
                     console.warn("⚠️ No se pudieron leer visitas offline de IndexedDB:", offErr);
                 }
 
-                // 3.2 Consultar Firestore visitas (últimos 30 registros)
+                // 3.2 🌟 Integrar registros de ruta ya obtenidos desde attendance ('En Cliente' y 'En Tránsito')
+                // Como attendance ya cuenta con índice compuesto y se sincroniza atómicamente,
+                // contiene la verdad inmediata de las llegadas y salidas sin riesgo de truncamiento.
+                try {
+                    const candidateRouteRecords = candidateAtt.filter(r => {
+                        const t = (r.tipo || '').toLowerCase().trim();
+                        return t === 'en cliente' || t === 'en tránsito' || t === 'llegada cliente' || t === 'salida cliente';
+                    });
+                    if (candidateRouteRecords.length > 0) {
+                        const mappedFromAtt = candidateRouteRecords.map(r => {
+                            const t = (r.tipo || '').toLowerCase().trim();
+                            const mappedTipo = (t === 'en cliente' || t === 'llegada cliente') ? 'Llegada Cliente' : 'Salida Cliente';
+                            return {
+                                ...r,
+                                tipo: mappedTipo
+                            };
+                        });
+                        candidateVisitas.push(...mappedFromAtt);
+                    }
+                } catch (mapErr) {
+                    console.warn("⚠️ Error mapeando ruta desde attendance:", mapErr);
+                }
+
+                // 3.3 Consultar Firestore colección visitas
                 const fetchUserVisitas = async (email) => {
                     try {
                         const qOrder = query(
                             collection(db, "visitas"),
                             where("usuario", "==", email),
                             orderBy("timestamp", "desc"),
-                            limit(30)
+                            limit(40)
                         );
                         return await fetchWithTimeout(getDocs(qOrder), 4000);
                     } catch (orderErr) {
                         if (orderErr?.code === 'failed-precondition') {
-                            console.warn("⚠️ Falta índice compuesto en visitas (usuario + timestamp), usando fallback:", orderErr?.message);
+                            console.warn("⚠️ Falta índice compuesto en visitas (usuario + timestamp), usando fallback sin orderBy:", orderErr?.message);
                             const qFallback = query(
                                 collection(db, "visitas"),
                                 where("usuario", "==", email),
-                                limit(30)
+                                limit(40)
                             );
                             return await fetchWithTimeout(getDocs(qFallback), 4000);
                         }
@@ -382,58 +406,56 @@ export default function RutaDashboard() {
                     const lastDoc = candidateVisitas[0];
                     const lastTipo = lastDoc.tipo;
                     const lastTime = getMillisAtt(lastDoc);
+                    const now = Date.now();
+                    const diffHoursVisita = lastTime > 0 ? (now - lastTime) / (1000 * 60 * 60) : 999;
 
-                    // Timestamp de la última acción guardada localmente
-                    const lastRutaTimeLS = parseInt(localStorage.getItem(`lastRutaTime_${userEmail}`) || localStorage.getItem(`lastRutaTime_${rawEmail}`) || '0', 10);
-
-                    const CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
-                    const isDefinitelyBeforeShift = lastTime > 0
-                        && currentShiftStartTime > 0
-                        && lastTime < (currentShiftStartTime - CLOCK_SKEW_TOLERANCE_MS);
-
-                    // 1. Si la visita fue ANTES de la entrada de este turno, pertenece a un turno anterior
-                    if (isDefinitelyBeforeShift) {
-                        console.log("⚠️ Se ignoran visitas pasadas porque se acaba de iniciar un nuevo turno de asistencia.");
-                        setAllowedActions({ entry: true, exit: false });
-                        localStorage.removeItem(`lastRutaType_${userEmail}`);
-                        localStorage.removeItem(`lastRutaTime_${userEmail}`);
-                        if (rawEmail && rawEmail !== userEmail) {
-                            localStorage.removeItem(`lastRutaType_${rawEmail}`);
-                            localStorage.removeItem(`lastRutaTime_${rawEmail}`);
-                        }
-                    }
-                    // 2. Si el estado local es MÁS RECIENTE que la nube, el estado local prevalece
-                    else if (lastRutaTimeLS > (lastTime + 5000)) {
-                        console.log(`📱 Estado local más reciente que la nube (${lastRutaTimeLS} > ${lastTime}). Prevalece acción local.`);
-                        if (lastTypeLS === 'Llegada Cliente') {
-                            setAllowedActions({ entry: false, exit: true });
-                        } else {
-                            setAllowedActions({ entry: true, exit: false });
-                        }
-                    }
-                    // 3. Regla central: Mientras el turno esté activo, la visita sigue viva
-                    else if (lastTipo === 'Llegada Cliente') {
+                    // Si la última acción de ruta fue Llegada Cliente dentro de las últimas 16 horas:
+                    if (lastTipo === 'Llegada Cliente' && diffHoursVisita <= 16) {
+                        console.log("📍 [Ruta] Llegada Cliente activa detectada en la nube/asistencia. Habilitando Salida Cliente.");
                         setAllowedActions({ entry: false, exit: true });
                         localStorage.setItem(`lastRutaType_${userEmail}`, 'Llegada Cliente');
-                        localStorage.setItem(`lastRutaTime_${userEmail}`, lastTime.toString());
+                        localStorage.setItem(`lastRutaTime_${userEmail}`, (lastTime || now).toString());
                         if (rawEmail && rawEmail !== userEmail) {
                             localStorage.setItem(`lastRutaType_${rawEmail}`, 'Llegada Cliente');
-                            localStorage.setItem(`lastRutaTime_${rawEmail}`, lastTime.toString());
+                            localStorage.setItem(`lastRutaTime_${rawEmail}`, (lastTime || now).toString());
                         }
-                    }
-                    // 4. Si la última visita fue Salida Cliente, habilitar Llegada
+                    } 
+                    // Si la última acción de ruta fue Salida Cliente:
                     else if (lastTipo === 'Salida Cliente') {
+                        console.log("🏁 [Ruta] Salida Cliente concluida detectada. Habilitando Llegada Cliente.");
                         setAllowedActions({ entry: true, exit: false });
                         localStorage.setItem(`lastRutaType_${userEmail}`, 'Salida Cliente');
-                        localStorage.setItem(`lastRutaTime_${userEmail}`, lastTime.toString());
+                        localStorage.setItem(`lastRutaTime_${userEmail}`, (lastTime || now).toString());
                         if (rawEmail && rawEmail !== userEmail) {
                             localStorage.setItem(`lastRutaType_${rawEmail}`, 'Salida Cliente');
-                            localStorage.setItem(`lastRutaTime_${rawEmail}`, lastTime.toString());
+                            localStorage.setItem(`lastRutaTime_${rawEmail}`, (lastTime || now).toString());
                         }
+                    } 
+                    // Si la última visita es vieja (> 16 horas), permitir nueva llegada
+                    else if (diffHoursVisita > 16) {
+                        setAllowedActions({ entry: true, exit: false });
+                    }
+                } else {
+                    // Si la consulta no trajo visitas pero en el teléfono se marcó Llegada Cliente reciente (< 16h)
+                    const lastRutaTimeLS = parseInt(localStorage.getItem(`lastRutaTime_${userEmail}`) || localStorage.getItem(`lastRutaTime_${rawEmail}`) || '0', 10);
+                    const diffHoursRutaLS = lastRutaTimeLS > 0 ? (Date.now() - lastRutaTimeLS) / (1000 * 60 * 60) : 999;
+                    if (lastTypeLS === 'Llegada Cliente' && diffHoursRutaLS <= 16) {
+                        console.log("📱 [Ruta] Preservando Llegada Cliente activa desde almacenamiento local del teléfono.");
+                        setAllowedActions({ entry: false, exit: true });
+                    } else {
+                        setAllowedActions({ entry: true, exit: false });
                     }
                 }
             } catch (err) {
                 console.warn("⚠️ Sin conexión a Firestore para visitas:", err);
+                // Si hubo error de red, el almacenamiento local del teléfono prevalece
+                const lastRutaTimeLS = parseInt(localStorage.getItem(`lastRutaTime_${userEmail}`) || localStorage.getItem(`lastRutaTime_${rawEmail}`) || '0', 10);
+                const diffHoursRutaLS = lastRutaTimeLS > 0 ? (Date.now() - lastRutaTimeLS) / (1000 * 60 * 60) : 999;
+                if (lastTypeLS === 'Llegada Cliente' && diffHoursRutaLS <= 16) {
+                    setAllowedActions({ entry: false, exit: true });
+                } else {
+                    setAllowedActions({ entry: true, exit: false });
+                }
             } finally {
                 setIsLoadingShift(false);
             }
