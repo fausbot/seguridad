@@ -7,6 +7,11 @@
       "resumen": "Gran hito de modernización: Suite completa de informes ejecutivos en PDF con membrete institucional y comparativa mensual adaptativa, exportador vectorial SVG/PNG HD de gráficas para presentaciones, analítica avanzada de recargos laborales, tablero gerencial WYSIWYG para Excel y geolocalización resiliente de doble proveedor.",
       "cambios": [
         {
+          "titulo": "Optimización y Depuración de Servicios de Empleados",
+          "descripcion": "1) Depuración de rutinas obsoletas de auto-restauración desalineadas con las reglas de seguridad. 2) Reducción de dependencias y consultas no indexadas a la colección de asistencia, blindando el consumo de cuota de lectura y previniendo sobrecostos innecesarios en la base de datos.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
           "titulo": "Autenticación Administrativa Estricta por Custom Claims Criptográficos",
           "descripcion": "1) Blindaje integral de las reglas de seguridad en Firestore y Firebase Storage para que los privilegios administrativos dependan exclusivamente del token criptográfico emitido por el servidor (claim admin: true). 2) Eliminación total de la validación basada en cadenas de texto de correo electrónico, suprimiendo riesgos de suplantación de identidad y fortaleciendo el esquema de privilegios mínimos.",
           "categoria": "Auditoría y Seguridad"
