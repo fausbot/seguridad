@@ -31,8 +31,8 @@ export const pairAttendanceLogs = (attendanceLogs) => {
     if (!attendanceLogs || !Array.isArray(attendanceLogs)) return [];
 
     const sorted = [...attendanceLogs].sort((a, b) => {
-        const dateA = parseStringDate(a.fecha, a.hora) || (a.timestamp ? a.timestamp.toDate() : new Date(0));
-        const dateB = parseStringDate(b.fecha, b.hora) || (b.timestamp ? b.timestamp.toDate() : new Date(0));
+        const dateA = parseStringDate(a.fecha, a.hora) || (typeof a.timestamp?.toDate === 'function' ? a.timestamp.toDate() : (a.timestamp ? new Date(a.timestamp) : new Date(0)));
+        const dateB = parseStringDate(b.fecha, b.hora) || (typeof b.timestamp?.toDate === 'function' ? b.timestamp.toDate() : (b.timestamp ? new Date(b.timestamp) : new Date(0)));
         return dateA - dateB;
     });
 

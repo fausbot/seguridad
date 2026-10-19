@@ -28,7 +28,6 @@ import {
 } from '../services/attendanceService';
 
 import { getEmployeesMap } from '../services/employeeService';
-import { GPS_ERROR_DICTIONARY } from '../utils/gpsDictionary';
 
 const FIELD_DEFS = [
     { key: 'documentoIdentidad', label: 'Documento de identidad', type: 'text', group: 'Identificación' },
@@ -59,6 +58,30 @@ const FIELD_DEFS = [
     { key: 'tallaCamisa', label: 'Talla de camisa/polo', type: 'text', group: 'Otros' },
     { key: 'tallaPantalon', label: 'Talla de pantalón', type: 'text', group: 'Otros' }
 ];
+
+const ERR_NOMBRES = {
+    'ERR-01': 'Altitud ausente/nula',
+    'ERR-02': 'Precisión artificial (Fake GPS)',
+    'ERR-03': 'Salto imposible / coords congeladas',
+    'ERR-04': 'Altitud no coincide con terreno (DEM)',
+    'ERR-05': 'Velocidad estática 0.0',
+    'ERR-06': 'Rumbo estático',
+    'ERR-07': 'Foto de pantalla/papel (liveness)',
+    'ERR-07_BIOMETRIA': 'Rostro no coincide con el registrado',
+    'ERR-08': 'Reloj del dispositivo manipulado',
+    'ERR-09': 'GPS apagado / Ubicación desactivada',
+    'ERR-09_GEOCERCO': 'Fuera del geocerco del sitio',
+    'ERR-10_IP_GPS': 'IP no coincide con ubicación GPS'
+};
+
+const normalizarCodigo = (c) => {
+    const s = String(c);
+    const m = s.match(/^ERROR\s*(\d+)$/i);
+    return m ? `ERR-0${m[1]}` : s;
+};
+
+const getLaya = (log) =>
+    log.audit_laya || log.audit_sombra || log.auditVerdict || log.metadata?.audit_laya || null;
 
 export default function Informes() {
     // 🔐 BLOQUEADOR DE ACCESO TEMPORAL (Solo para pruebas en Firebase)
@@ -152,15 +175,6 @@ export default function Informes() {
     const navigate = useNavigate();
     const { adminAccess } = useAuth();
 
-    useEffect(() => {
-        if (!adminAccess['/informes']) {
-            // Reemplazado navigate por return al home en auth no autorizado.
-            window.location.href = '/login';
-            return;
-        }
-        loadInitialData();
-    }, [adminAccess]);
-
     const loadInitialData = async () => {
         setLoading(true);
         
@@ -196,6 +210,15 @@ export default function Informes() {
             setLoading(false);
         }
     };
+
+    useEffect(() => {
+        if (!adminAccess['/informes']) {
+            // Reemplazado navigate por return al home en auth no autorizado.
+            window.location.href = '/login';
+            return;
+        }
+        loadInitialData();
+    }, [adminAccess]);
 
     const handleManualCleanup = async () => {
         if (!storageConfig) return;
@@ -281,14 +304,23 @@ export default function Informes() {
 
             let filteredUser = rawVisits;
             if (visitStartDate || visitEndDate) {
-                const start = visitStartDate ? new Date(visitStartDate) : null;
-                const end = visitEndDate ? new Date(visitEndDate) : null;
-                if (end) end.setHours(23, 59, 59, 999);
+                const parseISOToLocalStart = (isoStr) => {
+                    if (!isoStr) return null;
+                    const [y, m, d] = isoStr.split('-').map(Number);
+                    return new Date(y, m - 1, d, 0, 0, 0, 0);
+                };
+                const parseISOToLocalEnd = (isoStr) => {
+                    if (!isoStr) return null;
+                    const [y, m, d] = isoStr.split('-').map(Number);
+                    return new Date(y, m - 1, d, 23, 59, 59, 999);
+                };
+                const start = visitStartDate ? parseISOToLocalStart(visitStartDate) : null;
+                const end = visitEndDate ? parseISOToLocalEnd(visitEndDate) : null;
 
                 filteredUser = rawVisits.filter(v => {
                     const d = parseSpanishDate(v.fecha);
                     if (!d) return false;
-                    if (start && d < start) return false; // CORRECCIÓN: permitir el día de inicio
+                    if (start && d < start) return false;
                     if (end && d > end) return false;
                     return true;
                 });
@@ -302,10 +334,6 @@ export default function Informes() {
                     const fullName = `${emp.nombre || emp.firstName || ''} ${emp.apellido || emp.lastName || ''}`.toLowerCase();
                     return email.includes(term) || fullName.includes(term);
                 });
-                //
-                    //
-                    //
-                //
             }
 
             if (filteredUser.length === 0) {
@@ -330,9 +358,28 @@ export default function Informes() {
                 const visitMode = v.tipo || v.mode; // Fallback por si acaso
                 
                 if (visitMode === 'Llegada Cliente') {
+                    // Si ya existía una llegada previa sin salida para este usuario, salvarla como pendiente antes de sobrescribir
+                    if (userState[email]) {
+                        const prev = userState[email];
+                        paired.push({
+                            usuario: prev.usuario,
+                            nombre: emp.nombre || emp.firstName || '',
+                            apellido: emp.apellido || emp.lastName || '',
+                            fecha: prev.fecha,
+                            llegada: prev.hora,
+                            salida: 'Pendiente',
+                            ubicacion: prev.localidad || (prev.latitud ? `${prev.latitud}, ${prev.longitud}` : '---'),
+                            obsEntrada: prev.observacion || '',
+                            obsSalida: ''
+                        });
+                    }
                     userState[email] = v;
                 } else if (visitMode === 'Salida Cliente') {
                     const llegada = userState[email];
+                    const locLlegada = (llegada && llegada.localidad && llegada.localidad !== 'Cliente') ? llegada.localidad : null;
+                    const locSalida = (v.localidad && v.localidad !== 'Cliente' && !v.localidad.includes('Auto-cierre')) ? v.localidad : null;
+                    const resolvedLocation = locLlegada || locSalida || v.localidad || (v.latitud ? `${v.latitud}, ${v.longitud}` : '---');
+
                     paired.push({
                         usuario: email,
                         nombre: emp.nombre || emp.firstName || '',
@@ -340,7 +387,7 @@ export default function Informes() {
                         fecha: llegada ? llegada.fecha : v.fecha,
                         llegada: llegada ? llegada.hora : '---',
                         salida: v.hora,
-                        ubicacion: v.localidad || (v.latitud ? `${v.latitud}, ${v.longitud}` : '---'),
+                        ubicacion: resolvedLocation,
                         obsEntrada: llegada?.observacion || '',
                         obsSalida: v.observacion || ''
                     });
@@ -389,12 +436,21 @@ export default function Informes() {
                 return;
             }
 
+            const escapeCSVField = (val) => {
+                if (val === null || val === undefined) return '""';
+                const str = String(val).replace(/"/g, '""');
+                return `"${str}"`;
+            };
+
             if (exportFormatVisits === 'csv') {
                 const headers = ['Usuario', 'Nombre', 'Apellido', 'Fecha', 'Hora Entrada', 'Hora Salida', 'Ubicación', 'Observaciones Entrada', 'Observaciones Salida'];
                 const rows = finalPaired.map(p => [
                     p.usuario, p.nombre, p.apellido, p.fecha, p.llegada, p.salida, p.ubicacion, p.obsEntrada, p.obsSalida
                 ]);
-                const csvContent = '\ufeff' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n'); // Agregado BOM
+                const csvContent = '\ufeff' + [
+                    headers.map(escapeCSVField).join(','),
+                    ...rows.map(r => r.map(escapeCSVField).join(','))
+                ].join('\n'); // Agregado BOM y escape de celdas
                 const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
                 const url = URL.createObjectURL(blob);
                 const link = document.createElement('a');
@@ -423,26 +479,29 @@ export default function Informes() {
             const freshLogs = await getAllAttendanceLogs();
             setAllLogs(freshLogs);
             let combinedLogs = [...freshLogs];
-            
+
             // Si el bloque de visitas está activo, traer visitas
             if (storageConfig?.ruta_active) {
                 const rawVisits = await getAllVisitLogs();
                 combinedLogs = [...combinedLogs, ...rawVisits];
             }
 
-            // Filtrar solo los que tienen anomalías
-            let suspiciousLogs = combinedLogs.filter(log => log.isSuspiciousGPS === true || (log.metadata && log.metadata.isSuspiciousGPS === true));
+            // Incluye todo lo que Laya marque distinto de AUTENTICO + el flag legado
+            let suspiciousLogs = combinedLogs.filter(log => {
+                const l = getLaya(log);
+                const porLaya = l && l.veredicto_definitivo && l.veredicto_definitivo !== 'AUTENTICO'
+                    && l.veredicto_definitivo !== 'ERROR_AUDITORIA';
+                return porLaya || log.isSuspiciousGPS === true || log.metadata?.isSuspiciousGPS === true;
+            });
 
             // Filtros de fecha
             if (incStartDate || incEndDate) {
-                const start = incStartDate ? new Date(incStartDate) : null;
-                const end = incEndDate ? new Date(incEndDate) : null;
-                if (end) end.setHours(23, 59, 59, 999);
-
+                const start = incStartDate ? new Date(incStartDate + 'T00:00:00') : null;
+                const end = incEndDate ? new Date(incEndDate + 'T23:59:59.999') : null;
                 suspiciousLogs = suspiciousLogs.filter(log => {
                     let d = parseSpanishDate(log.fecha);
                     if (!d && log.timestamp) {
-                        try { d = log.timestamp.toDate(); } catch(e){}
+                        try { d = log.timestamp.toDate(); } catch (e) { /* noop */ }
                     }
                     if (!d) return false;
                     if (start && d < start) return false;
@@ -451,10 +510,11 @@ export default function Informes() {
                 });
             }
 
+            const employeesMap = await getEmployeesMap();
+
             // Filtro por usuario
-            if (incCsvUserFilter) {
-                const term = incCsvUserFilter.toLowerCase();
-                const employeesMap = await getEmployeesMap();
+            if (incCsvUserFilter && incCsvUserFilter.trim()) {
+                const term = incCsvUserFilter.trim().toLowerCase();
                 suspiciousLogs = suspiciousLogs.filter(log => {
                     const email = (log.usuario || '').toLowerCase();
                     const emp = employeesMap[email] || {};
@@ -469,65 +529,161 @@ export default function Informes() {
                 return;
             }
 
-            // EXTRAER fotos asincrónicas emparejando por email_fecha_hora
+            // Evidencia fotográfica emparejada por email_fecha_hora
             try {
-                const photosQueryAsistencia = query(collection(db, 'fotos'), where('tipo', '==', 'asistencia'));
-                const photosSnapAsistencia = await getDocs(photosQueryAsistencia);
-                
-                const photosQueryIncidente = query(collection(db, 'fotos'), where('tipo', '==', 'incidente'));
-                const photosSnapIncidente = await getDocs(photosQueryIncidente);
-                
+                const [snapA, snapI] = await Promise.all([
+                    getDocs(query(collection(db, 'fotos'), where('tipo', '==', 'asistencia'))),
+                    getDocs(query(collection(db, 'fotos'), where('tipo', '==', 'incidente')))
+                ]);
                 const photoMap = new Map();
-                [...photosSnapAsistencia.docs, ...photosSnapIncidente.docs].forEach(d => {
+                [...snapA.docs, ...snapI.docs].forEach(d => {
                     const data = d.data();
                     if (data.email && data.fecha && data.hora && data.url) {
-                        const key = `${data.email.trim().toLowerCase()}_${data.fecha.trim()}_${data.hora.trim()}`;
-                        photoMap.set(key, data.url);
+                        photoMap.set(`${data.email.trim().toLowerCase()}_${data.fecha.trim()}_${data.hora.trim()}`, data.url);
                     }
                 });
-
                 suspiciousLogs.forEach(log => {
                     if (!log.fotoURL && !log.imageUrl && !log.foto_url && !log.image_url) {
                         const logEmail = (log.usuario || log.email || '').trim().toLowerCase();
-                        const key = `${logEmail}_${(log.fecha||'').trim()}_${(log.hora||'').trim()}`;
-                        if (photoMap.has(key)) {
-                            log.fotoURL = photoMap.get(key);
-                        }
+                        const key = `${logEmail}_${(log.fecha || '').trim()}_${(log.hora || '').trim()}`;
+                        if (photoMap.has(key)) log.fotoURL = photoMap.get(key);
                     }
                 });
             } catch (photoErr) {
-                console.error("Error recuperando las fotos para inconsistencias:", photoErr);
+                console.error('Error recuperando las fotos para inconsistencias:', photoErr);
             }
 
-            const employeesMap = await getEmployeesMap();
-            
-            // Mapear filas
-            // Mapear filas
-            const headers = ['Usuario', 'Nombre', 'Apellido', 'Fecha', 'Hora', 'Tipo de Evento', 'Anomalías Detectadas', 'Ubicación (Dirección)', 'Coordenadas (Lat, Lon)', 'Evidencia (Enlace)'];
+            const headers = [
+                'Empleado',
+                'Fecha',
+                'Hora',
+                'Tipo de Marcación',
+                'Ubicación Reportada',
+                'Dictamen',
+                'Motivo de la Falta',
+                'Nivel de Alerta',
+                'Explicación de los Hechos',
+                'Foto de Evidencia'
+            ];
+
             const rows = suspiciousLogs.map(log => {
-                const email = log.usuario || '';
-                const emp = employeesMap[email] || {};
-                const anomaliesArray = log.gpsAnomalies || (log.metadata ? log.metadata.gpsAnomalies : []) || [];
-                const anomaliesStr = anomaliesArray.map(code => code.replace('ERR-0', 'ERROR ')).join(' | ');
+                const email = (log.usuario || log.email || '').trim();
+                const emp = employeesMap[email.toLowerCase()] || {};
+                const nombreCompleto = `${emp.nombre || emp.firstName || ''} ${emp.apellido || emp.lastName || ''}`.trim();
+                const empleadoStr = nombreCompleto ? `${nombreCompleto} (${email})` : (email || 'No identificado');
+
+                const fechaStr = log.fecha || '-';
+                const horaStr = log.hora || '-';
+                const tipoStr = log.tipo || log.tipoRegistro || (log.cliente ? 'Visita en Ruta' : 'Marcación');
+
+                let ubicacionStr = log.localidad || (log.metadata && log.metadata.localidad) || log.ubicacion || log.cliente || '';
+                if (!ubicacionStr && (log.latitud || log.longitud)) {
+                    ubicacionStr = `Coords: ${Number(log.latitud).toFixed(4)}, ${Number(log.longitud).toFixed(4)}`;
+                }
+                if (!ubicacionStr) ubicacionStr = 'No registrada';
+
+                const l = getLaya(log) || {};
+                const veredictoLaya = l.veredicto_definitivo || l.veredicto;
+
+                // Dictamen claro y categórico para RRHH
+                let dictamen = 'Inconsistencia Detectada';
+                if (veredictoLaya === 'FRAUDE_PROBABLE') {
+                    dictamen = 'Fraude Detectado';
+                } else if (veredictoLaya === 'REVISION_SUGERIDA') {
+                    dictamen = 'Revisión Requerida';
+                } else if (veredictoLaya === 'AUTENTICO') {
+                    dictamen = 'Auténtico';
+                } else if (log.isSuspiciousGPS || log.metadata?.isSuspiciousGPS) {
+                    dictamen = 'Inconsistencia Detectada';
+                }
+
+                // Códigos de seguridad
+                const codigos = (l.codigos_error || l.anomalies_detectadas
+                    || log.gpsAnomalies || log.metadata?.gpsAnomalies || []).map(normalizarCodigo);
+                const codUnico = l.codigo_unico || '';
+
+                // Motivo de la Falta tipificado para diligencia laboral
+                let motivo = 'Inconsistencia en Registro';
+                if (codUnico === 'ERR_MANIPULACION_HORARIA' || (!codUnico && codigos.includes('ERR-08'))) {
+                    motivo = 'Hora del Celular Alterada';
+                } else if (codUnico === 'ERR_DESPLAZAMIENTO_IMPOSIBLE' || (!codUnico && codigos.includes('ERR-03'))) {
+                    motivo = 'Salto de Ubicación Imposible';
+                } else if (codUnico === 'ERR_UBICACION_SIMULADA' || (!codUnico && (codigos.includes('ERR-02') || codigos.includes('ERR-04')))) {
+                    motivo = 'Ubicación Simulada (Fake GPS)';
+                } else if (codUnico === 'ERR_FRAUDE_BIOMETRICO' || (!codUnico && (codigos.includes('ERR-07') || codigos.includes('ERR-07_BIOMETRIA')))) {
+                    motivo = 'Suplantación con Foto/Pantalla';
+                } else if (codUnico === 'ERR_GPS_DESACTIVADO' || (!codUnico && codigos.includes('ERR-09'))) {
+                    motivo = 'GPS del Dispositivo Apagado / Desactivado';
+                } else if (codUnico === 'ERR_FUERA_DE_GEOCERCO' || (!codUnico && codigos.includes('ERR-09_GEOCERCO'))) {
+                    motivo = 'Fuera de Zona Permitida';
+                } else if (codUnico === 'OBS_INCONSISTENCIA_AMBIENTAL' || (!codUnico && (codigos.includes('ERR-01') || codigos.includes('ERR-05') || codigos.includes('ERR-06')))) {
+                    motivo = 'Telemetría GPS Inconsistente';
+                } else if (codigos.length > 0) {
+                    motivo = ERR_NOMBRES[codigos[0]] || 'Alerta de Seguridad Móvil';
+                }
+
+                // Nivel de Alerta
+                let nivelAlerta = 'Media';
+                const riesgo = l.score_riesgo ?? l.probabilidad_trampa_pct;
+                const gravedad = (l.gravedad || '').toUpperCase();
+                if (gravedad === 'ALTA' || gravedad === 'CRITICA' || (typeof riesgo === 'number' && riesgo >= 80)) {
+                    nivelAlerta = 'Alta';
+                } else if (gravedad === 'MEDIA' || (typeof riesgo === 'number' && riesgo >= 40)) {
+                    nivelAlerta = 'Media';
+                } else if (gravedad === 'BAJA' || (typeof riesgo === 'number' && riesgo < 40)) {
+                    nivelAlerta = 'Baja';
+                } else if (codigos.includes('ERR-02') || codigos.includes('ERR-07') || codigos.includes('ERR-09') || codUnico === 'ERR_GPS_DESACTIVADO') {
+                    nivelAlerta = 'Alta';
+                }
+
+                // Explicación de los Hechos (argumento probatorio en español diáfano)
+                let explicacion = '';
+                if (l.diagnostico_unificado && typeof l.diagnostico_unificado === 'string') {
+                    explicacion = l.diagnostico_unificado.replace(/^(?:🚨|⚠️|ℹ️|\s)+/u, '').trim();
+                }
+
+                if (!explicacion || explicacion.includes('sistema legado')) {
+                    if (motivo.includes('Apagado') || motivo.includes('Desactivado') || codigos.includes('ERR-09')) {
+                        explicacion = 'El colaborador realizó la marcación con los servicios de localización desactivados o los permisos de GPS denegados en su dispositivo móvil, impidiendo auditar su presencia física en el puesto asignado.';
+                    } else if (motivo.includes('Fake GPS')) {
+                        explicacion = 'El dispositivo del empleado utilizó una aplicación para alterar la ubicación GPS satelital. La altura del terreno no concuerda con el mapa satelital.';
+                    } else if (motivo.includes('Foto/Pantalla')) {
+                        explicacion = 'La fotografía capturada corresponde a una pantalla digital o fotografía impresa y no a la presencia en vivo del colaborador.';
+                    } else if (motivo.includes('Hora')) {
+                        explicacion = 'El reloj del teléfono fue modificado manualmente o presenta un desfase significativo respecto a la hora oficial de la red.';
+                    } else if (motivo.includes('Salto')) {
+                        explicacion = 'La distancia entre esta marcación y la anterior representa una velocidad físicamente imposible de recorrer en ese lapso de tiempo.';
+                    } else if (motivo.includes('Telemetría')) {
+                        explicacion = 'El sensor GPS del teléfono presentó valores anómalos o congelados (altitud o movimiento nulo durante el marcaje).';
+                    } else {
+                        explicacion = 'Inconsistencia de seguridad registrada por los sensores del dispositivo móvil al momento de la marcación.';
+                    }
+                }
+
+                // Foto de Evidencia
+                const fotoUrl = log.fotoURL || log.imageUrl || log.foto_url || log.image_url
+                    || (log.metadata && (log.metadata.imageUrl || log.metadata.fotoURL || log.metadata.foto_url)) || '';
+                const evidenciaStr = fotoUrl ? fotoUrl : 'Sin Fotografía';
 
                 return [
-                    email,
-                    emp.nombre || emp.firstName || '',
-                    emp.apellido || emp.lastName || '',
-                    log.fecha || '-',
-                    log.hora || '-',
-                    log.tipo || '-',
-                    anomaliesStr,
-                    log.localidad || (log.metadata ? log.metadata.localidad : '') || '-',
-                    `${log.latitud || ''}, ${log.longitud || ''}`,
-                    log.fotoURL || log.imageUrl || log.foto_url || log.image_url || (log.metadata && (log.metadata.imageUrl || log.metadata.fotoURL || log.metadata.foto_url)) || 'Sin Evidencia'
+                    empleadoStr,
+                    fechaStr,
+                    horaStr,
+                    tipoStr,
+                    ubicacionStr,
+                    dictamen,
+                    motivo,
+                    nivelAlerta,
+                    explicacion,
+                    evidenciaStr
                 ];
             });
 
             const timestampStr = new Date().toISOString().split('T')[0];
 
             if (exportFormatInc === 'csv') {
-                const csvContent = '\ufeff' + [headers.join(','), ...rows.map(r => `"${r.join('","')}"`)].join('\n');
+                const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+                const csvContent = '\ufeff' + [headers.map(escape).join(','), ...rows.map(r => r.map(escape).join(','))].join('\n');
                 const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
                 const url = URL.createObjectURL(blob);
                 const link = document.createElement('a');
@@ -641,8 +797,8 @@ export default function Informes() {
             const dayFormatter = new Intl.DateTimeFormat('es-ES', { weekday: 'long' });
 
             const sorted = [...logsToProcess].sort((a, b) => {
-                const dateA = parseStringDate(a.fecha, a.hora) || (a.timestamp ? a.timestamp.toDate() : new Date(0));
-                const dateB = parseStringDate(b.fecha, b.hora) || (b.timestamp ? b.timestamp.toDate() : new Date(0));
+                const dateA = parseStringDate(a.fecha, a.hora) || (typeof a.timestamp?.toDate === 'function' ? a.timestamp.toDate() : (a.timestamp ? new Date(a.timestamp) : new Date(0)));
+                const dateB = parseStringDate(b.fecha, b.hora) || (typeof b.timestamp?.toDate === 'function' ? b.timestamp.toDate() : (b.timestamp ? new Date(b.timestamp) : new Date(0)));
                 return dateA - dateB;
             });
 
@@ -768,8 +924,8 @@ export default function Informes() {
                 if (visitasLogs.length === 0) { alert('No hay registros de visitas en este rango.'); setExporting(false); return; }
 
                 visitasLogs.sort((a, b) => {
-                    const dateA = parseStringDate(a.fecha, a.hora) || (a.timestamp ? a.timestamp.toDate() : new Date(0));
-                    const dateB = parseStringDate(b.fecha, b.hora) || (b.timestamp ? b.timestamp.toDate() : new Date(0));
+                    const dateA = parseStringDate(a.fecha, a.hora) || (typeof a.timestamp?.toDate === 'function' ? a.timestamp.toDate() : (a.timestamp ? new Date(a.timestamp) : new Date(0)));
+                    const dateB = parseStringDate(b.fecha, b.hora) || (typeof b.timestamp?.toDate === 'function' ? b.timestamp.toDate() : (b.timestamp ? new Date(b.timestamp) : new Date(0)));
                     return dateA - dateB;
                 });
 
@@ -975,8 +1131,8 @@ export default function Informes() {
                 if (visitasLogs.length === 0) { alert('No hay registros de visitas en este rango para armar el resumen.'); setExporting(false); return; }
 
                 visitasLogs.sort((a, b) => {
-                    const dateA = parseStringDate(a.fecha, a.hora) || (a.timestamp ? a.timestamp.toDate() : new Date(0));
-                    const dateB = parseStringDate(b.fecha, b.hora) || (b.timestamp ? b.timestamp.toDate() : new Date(0));
+                    const dateA = parseStringDate(a.fecha, a.hora) || (typeof a.timestamp?.toDate === 'function' ? a.timestamp.toDate() : (a.timestamp ? new Date(a.timestamp) : new Date(0)));
+                    const dateB = parseStringDate(b.fecha, b.hora) || (typeof b.timestamp?.toDate === 'function' ? b.timestamp.toDate() : (b.timestamp ? new Date(b.timestamp) : new Date(0)));
                     return dateA - dateB;
                 });
 
@@ -1003,6 +1159,7 @@ export default function Informes() {
                     if (pendingEntry) userShifts.push({ entry: pendingEntry, exit: null });
 
                     let totalVisitasHrs = 0;
+                    let visitedCount = 0;
                     userShifts.forEach(({ entry, exit }) => {
                         if (entry && exit) {
                             if (startDate || endDate) {
@@ -1019,12 +1176,13 @@ export default function Informes() {
                                     if (end && d > end) return;
                                 }
                             }
+                            visitedCount++;
                             totalVisitasHrs += calcMsDiffHrs(entry.fecha, entry.hora, exit.fecha, exit.hora);
                         }
                     });
 
                     summaryObj[email] = {
-                        clientesVisitados: userShifts.length,
+                        clientesVisitados: visitedCount,
                         tiempoClientesHrs: totalVisitasHrs,
                         horasTotalesHrs: 0,
                         horasAlmuerzoHrs: 0,
@@ -1090,8 +1248,8 @@ export default function Informes() {
                 if (visitasLogs.length === 0) { alert('No hay registros de visitas en este rango para armar el reporte.'); setExporting(false); return; }
 
                 visitasLogs.sort((a, b) => {
-                    const dateA = parseStringDate(a.fecha, a.hora) || (a.timestamp ? a.timestamp.toDate() : new Date(0));
-                    const dateB = parseStringDate(b.fecha, b.hora) || (b.timestamp ? b.timestamp.toDate() : new Date(0));
+                    const dateA = parseStringDate(a.fecha, a.hora) || (typeof a.timestamp?.toDate === 'function' ? a.timestamp.toDate() : (a.timestamp ? new Date(a.timestamp) : new Date(0)));
+                    const dateB = parseStringDate(b.fecha, b.hora) || (typeof b.timestamp?.toDate === 'function' ? b.timestamp.toDate() : (b.timestamp ? new Date(b.timestamp) : new Date(0)));
                     return dateA - dateB;
                 });
 
@@ -1676,10 +1834,14 @@ export default function Informes() {
                             </div>
                         )}
 
-                        {/* 3.2 REPORTE DE INCONSISTENCIAS (SEGURIDAD GPS) */}
+                        {/* 3.2 REPORTE DE INCONSISTENCIAS (SEGURIDAD Y RRHH) */}
                         <div className="bg-white rounded-xl shadow-2xl p-6 mb-6 border-l-4 border-red-600">
-                            <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2"><AlertTriangle size={24} className="text-red-600" /> Reporte de Inconsistencias (Seguridad)</h2>
-                            <p className="text-xs text-gray-500 mb-4">Muestra únicamente los registros donde el sistema detectó alertas de seguridad como probabilidad de interceptación satelital o engaños en la fotografía.</p>
+                            <h2 className="text-xl font-bold text-gray-800 mb-2 flex items-center gap-2">
+                                <AlertTriangle size={24} className="text-red-600" /> Reporte de Inconsistencias (Evidencia Laboral y Seguridad)
+                            </h2>
+                            <p className="text-xs text-gray-500 mb-4">
+                                Genera un informe ejecutivo de 10 columnas en español claro, listo para análisis de Gestión Humana y confrontación en descargos (Fake GPS, fotos de pantallas, manipulación horaria y evidencias fotográficas).
+                            </p>
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
                                 <div><label className="text-sm">Desde</label><input type="date" value={incStartDate} onChange={e => setIncStartDate(e.target.value)} className="w-full px-4 py-2 border border-red-300 rounded-lg focus:ring-red-500" /></div>
                                 <div><label className="text-sm">Hasta</label><input type="date" value={incEndDate} onChange={e => setIncEndDate(e.target.value)} className="w-full px-4 py-2 border border-red-300 rounded-lg focus:ring-red-500" /></div>
@@ -1692,27 +1854,6 @@ export default function Informes() {
                                 </select>
                                 <button onClick={handleExportInconsistencias} disabled={exportingInc} className="px-8 py-2 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 flex items-center gap-2 shadow-md">
                                     {exportingInc ? <Loader2 size={20} className="animate-spin" /> : <Download size={20} />} Exportar
-                                </button>
-                            </div>
-                            {/* Botón Descargar Diccionario */}
-                            <div className="mt-4 pt-4 border-t border-red-100 flex flex-col md:flex-row items-center justify-between gap-4">
-                                <p className="text-sm text-gray-600 font-medium whitespace-pre-wrap">Diccionario de errores de seguridad.</p>
-                                <button onClick={() => {
-                                    let content = "GLOSARIO DE ALERTAS DE INTEGRIDAD GPS\n========================================\n\n";
-                                    Object.keys(GPS_ERROR_DICTIONARY).forEach(errCode => {
-                                        const dict = GPS_ERROR_DICTIONARY[errCode];
-                                        content += `[${errCode}] - ${dict.title}\n`;
-                                        content += `${dict.description}\n\n`;
-                                        content += "----------------------------------------\n\n";
-                                    });
-                                    const blob = new Blob([content], { type: 'text/plain;charset=utf-8;' });
-                                    const url = URL.createObjectURL(blob);
-                                    const link = document.createElement('a');
-                                    link.href = url;
-                                    link.download = `Diccionario_Inconsistencias.txt`;
-                                    link.click();
-                                }} className="px-6 py-2 bg-red-50 text-red-700 border border-red-200 rounded-lg font-bold hover:bg-red-100 transition whitespace-nowrap flex items-center gap-2">
-                                    <FileText size={18} /> Descargar Diccionario
                                 </button>
                             </div>
                         </div>

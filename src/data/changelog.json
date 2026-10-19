@@ -1,9 +1,37 @@
 {
   "versiones": [
     {
-      "version": "1.9.60",
+      "version": "1.9.61",
       "fecha": "Octubre 2026",
       "destacado": true,
+      "resumen": "Blindaje de integridad en reportes, almacenamiento y borrado masivo: protección contra errores de conversión de marcas de tiempo en Firestore, nombres únicos por segundo en Firebase Storage impidiendo sobrescrituras, eliminación atómica de registros huérfanos de visitas y preservación de localidad de clientes en exportaciones.",
+      "cambios": [
+        {
+          "titulo": "Protección Total contra Fallos de Conversión de Timestamp",
+          "descripcion": "Se blindaron las funciones de borrado masivo y los motores de ordenamiento de informes contra errores de tipo de dato en campos de fecha. Ahora se prioriza la fecha oficial colombiana y se implementó un fallback seguro ante timestamps numéricos o serializados, impidiendo bloqueos o excepciones no controladas.",
+          "categoria": "Seguridad y Base de Datos"
+        },
+        {
+          "titulo": "Nombres de Fotografía Únicos por Segundo en Firebase Storage",
+          "descripcion": "Se eliminó el truncado de minutos en la nomenclatura de archivos de Storage, incluyendo ahora los segundos exactos de la captura. Esto previene que dos capturas efectuadas en el mismo minuto (ej. entrada y reporte de novedad) sobrescriban la evidencia fotográfica anterior.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Saneamiento Atómico de Visitas Huérfanas en Asistencia",
+          "descripcion": "Al ejecutar borrado masivo de visitas en la pantalla de Informes, el sistema ahora remueve atómicamente tanto el documento en la colección de visitas como su correspondiente registro espejo en la colección de asistencia general, evitando que queden eventos huérfanos.",
+          "categoria": "Seguridad y Base de Datos"
+        },
+        {
+          "titulo": "Preservación del Nombre del Cliente en Reporte de Visitas",
+          "descripcion": "En la exportación a Excel y CSV de visitas cerradas automáticamente por fin de turno, la columna de Ubicación rescata la dirección física del cliente registrado al momento de la llegada, evitando que aparezca el texto genérico de auto-cierre.",
+          "categoria": "Informes y Exportaciones"
+        }
+      ]
+    },
+    {
+      "version": "1.9.60",
+      "fecha": "Octubre 2026",
+      "destacado": false,
       "resumen": "Garantía de marca de agua inmutable en modo offline: preservación de evidencia fotográfica con logo, fecha, hora, GPS y tipo de marcaje en almacenamiento local y sincronización diferida hacia la nube.",
       "cambios": [
         {

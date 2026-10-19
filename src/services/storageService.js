@@ -43,7 +43,7 @@ export const buildPath = (tipo, year, month, email, fecha, hora) => {
 
     const safeEmail = sanitizeEmail(email);
     const safeDate = (fecha || '').replace(/\//g, '-');
-    const safeTime = (hora || '').replace(/:/g, '-').substring(0, 5);
+    const safeTime = (hora || '').replace(/:/g, '-').replace(/\s/g, '');
     return `${folder}/${year}/${month}/${tipo}_${safeEmail}_${safeDate}_${safeTime}.jpg`;
 };
 
@@ -380,20 +380,24 @@ export const cleanOldPhotos = async (retentionOpts) => {
 
             const q = query(
                 collection(db, 'fotos'),
-                where("carpeta", "==", folder),
-                where("timestamp", "<", limitDate)
+                where("timestamp", "<", Timestamp.fromDate(limitDate))
             );
 
             const snap = await getDocs(q);
-            if (snap.empty) {
+            const folderDocs = snap.docs.filter(d => {
+                const data = d.data();
+                return data.carpeta === folder || data.tipo === folder;
+            });
+
+            if (folderDocs.length === 0) {
                 console.log(`✨ Carpeta ${folder} está limpia.`);
                 return;
             }
 
-            console.log(`🗑️ Encontradas ${snap.size} fotos para borrar en ${folder}...`);
+            console.log(`🗑️ Encontradas ${folderDocs.length} fotos para borrar en ${folder}...`);
 
             // Borrar en lotes para no saturar
-            for (const docSnap of snap.docs) {
+            for (const docSnap of folderDocs) {
                 const data = docSnap.data();
                 try {
                     // 1. Borrar en Storage
