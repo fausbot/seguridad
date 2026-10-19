@@ -1,19 +1,19 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { db } from '../firebaseConfig';
+import { db, auth } from '../firebaseConfig';
 import { collection, serverTimestamp, doc, getDoc, updateDoc, query, where, getDocs, orderBy, limit, writeBatch } from 'firebase/firestore';
 import { Camera, MapPin, ArrowLeft, Send, CheckCircle, Navigation, TriangleAlert } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { uploadPhoto } from '../services/storageService';
 import { addWatermarkToImage, fetchServerDate, fetchLocationName } from '../utils/watermark';
-import { getColombiaDateTime, getMillisFromDateTime, getTimeZoneFromCoords } from '../utils/timezone';
+import { getColombiaDateTime, getMillisFromDateTime, getTimeZoneFromCoords, getExactDate } from '../utils/timezone';
 import { saveOfflineRecord, updateOfflineRecordGPS, getPendingRecords } from '../services/offlineStorage';
 import { acquireVariableCamera, releaseCamera, getCameraErrorInfo } from '../utils/cameraManager';
 import UpdateBadge from '../components/common/UpdateBadge';
 import { getReliableLocation, MAX_FEED_ARRIVAL_ACCURACY } from '../utils/getReliableLocation';
 
 export default function RutaDashboard() {
-    const { currentUser } = useAuth();
+    const { currentUser, isOfflineUser, attemptAutoOnlineAuth } = useAuth();
     const navigate = useNavigate();
     const videoRef = useRef(null);
     const canvasRef = useRef(null);
@@ -39,6 +39,7 @@ export default function RutaDashboard() {
     const [cameraLoadingMsg, setCameraLoadingMsg] = useState('Activando cámara...');
     const [cameraError, setCameraError] = useState(null); // { type, title, message, canRetry }
     const [pendingMode, setPendingMode] = useState(null); // modo a usar cuando se reintenta
+    const [savedOffline, setSavedOffline] = useState(false);
 
     useEffect(() => {
         // 📍 GPS Warm-Up Satelital Permanente y Alimentación de Memoria de Llegada en Ruta
@@ -93,12 +94,12 @@ export default function RutaDashboard() {
             setIsLoadingShift(true);
             
             try {
-                // 0. Consultar la configuración de cámara primero, antes de cualquier return
+                // 0. Consultar la configuración de cámara primero
                 const snapCam = await getDoc(doc(db, 'settings', 'employeeFields'));
                 if (snapCam.exists()) {
                     const facing = snapCam.data().ruta_camera_facing || 'environment';
                     setRutaCameraFacing(facing);
-                    rutaCameraFacingRef.current = facing; // sincronizar ref
+                    rutaCameraFacingRef.current = facing;
                     console.log('📷 Cámara modo visitas cargada desde Firestore:', facing);
                 }
             } catch (err) {
@@ -108,27 +109,58 @@ export default function RutaDashboard() {
             const rawEmail = currentUser.email || '';
             const userEmail = rawEmail.trim().toLowerCase();
 
-            // 1. Cargar estado inicial desde localStorage para evitar parpadeos
-            const lastTypeLS = localStorage.getItem(`lastRutaType_${userEmail}`) || localStorage.getItem(`lastRutaType_${rawEmail}`);
-            if (lastTypeLS === 'Llegada Cliente') {
-                setAllowedActions({ entry: false, exit: true });
-            } else {
-                setAllowedActions({ entry: true, exit: false });
-            }
-
-            // 2. Revisar si hay salida de turno registrada en este dispositivo (vía Dashboard)
-            const attType = localStorage.getItem(`lastAttendanceType_${userEmail}`) || localStorage.getItem(`lastAttendanceType_${rawEmail}`);
-            if (attType === 'Salida') {
-                setAllowedActions({ entry: true, exit: false });
-                setHasActiveShift(false); // Salida general → no hay turno activo
+            const clearRutaStorage = () => {
                 localStorage.removeItem(`lastRutaType_${userEmail}`);
                 if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaType_${rawEmail}`);
+                localStorage.removeItem(`lastRutaLocation_${userEmail}`);
+                if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaLocation_${rawEmail}`);
+                localStorage.removeItem(`lastRutaTime_${userEmail}`);
+                if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaTime_${rawEmail}`);
+            };
+
+            // ── 1. EVALUACIÓN LOCAL-FIRST (0 ms) ──────────────────────────────────
+            // Si este teléfono ya tiene el turno activo del día en memoria, operamos de inmediato sin red.
+            const attTypeLS = localStorage.getItem(`lastAttendanceType_${userEmail}`) || localStorage.getItem(`lastAttendanceType_${rawEmail}`);
+            const attTimeLS = parseInt(localStorage.getItem(`lastAttendanceTime_${userEmail}`) || localStorage.getItem(`lastAttendanceTime_${rawEmail}`) || '0', 10);
+            const rutaTypeLS = localStorage.getItem(`lastRutaType_${userEmail}`) || localStorage.getItem(`lastRutaType_${rawEmail}`);
+            const rutaTimeLS = parseInt(localStorage.getItem(`lastRutaTime_${userEmail}`) || localStorage.getItem(`lastRutaTime_${rawEmail}`) || '0', 10);
+
+            const nowMs = Date.now();
+            const diffHoursAtt = attTimeLS > 0 ? (nowMs - attTimeLS) / (1000 * 60 * 60) : 999;
+            const diffHoursRuta = rutaTimeLS > 0 ? (nowMs - rutaTimeLS) / (1000 * 60 * 60) : 999;
+
+            // Hay turno activo legítimo local si marcó Entrada hace < 20h, o si tiene una Llegada Cliente hace < 16h
+            const hasLocalActiveShift = (attTypeLS === 'Entrada' && diffHoursAtt <= 20) || (rutaTypeLS === 'Llegada Cliente' && diffHoursRuta <= 16);
+
+            if (hasLocalActiveShift) {
+                console.log(`⚡ [Ruta Local-First] Turno activo en memoria (${diffHoursAtt.toFixed(1)}h). Respuesta en 0 ms.`);
+                setHasActiveShift(true);
+
+                // Determinar el botón activo según la última acción de visita
+                if (rutaTypeLS === 'Llegada Cliente' && diffHoursRuta <= 16) {
+                    setAllowedActions({ entry: false, exit: true });
+                } else {
+                    setAllowedActions({ entry: true, exit: false });
+                }
                 setIsLoadingShift(false);
-                return; // Cortamos aquí porque la salida de turno manda (inicio nuevo)
+                return; // 🚀 Flujo completado al instante: cero peticiones a la red, cero riesgo de bloqueo.
             }
 
-            // Helper de timeout para no bloquear la UI si hay internet lento/offline (4.0s para redes 4G)
-            const fetchWithTimeout = (promise, ms = 4000) => {
+            // Si localmente hay una 'Salida' reciente (< 16h) y no hay visita abierta, el turno concluyó
+            if (attTypeLS === 'Salida' && diffHoursAtt <= 16 && rutaTypeLS !== 'Llegada Cliente') {
+                console.log("🛑 [Ruta Local-First] Salida general registrada hoy. Bloqueando visitas hasta nueva Entrada.");
+                setAllowedActions({ entry: true, exit: false });
+                setHasActiveShift(false);
+                clearRutaStorage();
+                setIsLoadingShift(false);
+                return;
+            }
+
+            // ── 2. CASO ESPECIAL CLOUD-FALLBACK ──────────────────────────────────
+            // Se ejecuta ÚNICAMENTE si el teléfono no tiene datos locales (celular nuevo o borrado de caché).
+            console.log("☁️ [Ruta Cloud-Fallback] Verificando estado en la nube para dispositivo nuevo o sin caché...");
+
+            const fetchWithTimeout = (promise, ms = 3000) => {
                 return Promise.race([
                     promise,
                     new Promise((_, reject) => setTimeout(() => reject(new Error('Firebase Timeout')), ms))
@@ -150,12 +182,10 @@ export default function RutaDashboard() {
                 return getMillisFromDateTime(r.fecha, r.hora);
             };
 
-            // Intentar verificar el turno activo desde Firestore e IndexedDB
-            let currentShiftStartTime = 0;
             try {
                 let candidateAtt = [];
 
-                // IndexedDB offline queue
+                // 2.1 Cola offline local
                 try {
                     const pendingOff = await getPendingRecords();
                     if (Array.isArray(pendingOff)) {
@@ -172,288 +202,123 @@ export default function RutaDashboard() {
                     }
                 } catch (e) {}
 
-                // Firestore attendance (últimos 60 registros con timeout de 4s)
+                // 2.2 Consultar solo los últimos 15 registros de attendance en Firestore (ultraliviano)
                 const fetchUserAttendance = async (email) => {
                     try {
                         const qOrder = query(
                             collection(db, "attendance"),
                             where("usuario", "==", email),
                             orderBy("timestamp", "desc"),
-                            limit(60)
+                            limit(15)
                         );
-                        return await fetchWithTimeout(getDocs(qOrder), 4000);
+                        return await fetchWithTimeout(getDocs(qOrder), 3000);
                     } catch (orderErr) {
-                        // Solo reintentar si el error es explícitamente falta de índice en Firebase
                         if (orderErr?.code === 'failed-precondition') {
-                            console.warn("⚠️ Falta índice compuesto en attendance (usuario + timestamp), usando fallback:", orderErr?.message);
                             const qFallback = query(
                                 collection(db, "attendance"),
                                 where("usuario", "==", email),
-                                limit(60)
+                                limit(15)
                             );
-                            return await fetchWithTimeout(getDocs(qFallback), 4000);
+                            return await fetchWithTimeout(getDocs(qFallback), 3000);
                         }
-                        throw orderErr; // Error de red o timeout -> usar resiliencia local
+                        throw orderErr;
                     }
                 };
 
-                const snapAttLower = await fetchUserAttendance(userEmail);
-                if (snapAttLower && !snapAttLower.empty) {
-                    candidateAtt.push(...snapAttLower.docs.map(d => d.data()));
-                }
-
-                if (rawEmail && rawEmail !== userEmail) {
-                    const snapAttRaw = await fetchUserAttendance(rawEmail);
-                    if (snapAttRaw && !snapAttRaw.empty) {
-                        candidateAtt.push(...snapAttRaw.docs.map(d => d.data()));
-                    }
+                const snapAtt = await fetchUserAttendance(userEmail);
+                if (snapAtt && !snapAtt.empty) {
+                    candidateAtt.push(...snapAtt.docs.map(d => d.data()));
                 }
 
                 if (candidateAtt.length > 0) {
-                    // Filtrar SOLO registros de asistencia general ('Entrada' y 'Salida')
+                    candidateAtt.sort((a, b) => getMillisAtt(b) - getMillisAtt(a));
+
                     const generalRecords = candidateAtt.filter(r => {
                         const t = (r.tipo || '').toLowerCase().trim();
                         return t === 'entrada' || t === 'salida';
                     });
-
-                    // Registros de actividad de ruta reciente ('En Cliente', 'En Tránsito')
                     const routeRecords = candidateAtt.filter(r => {
                         const t = (r.tipo || '').toLowerCase().trim();
                         return t === 'en cliente' || t === 'en tránsito' || t === 'llegada cliente' || t === 'salida cliente';
                     });
 
-                    // Revisar evidencia local previa como salvaguarda
-                    const lastAttTypeLS = localStorage.getItem(`lastAttendanceType_${userEmail}`) || localStorage.getItem(`lastAttendanceType_${rawEmail}`);
-                    const lastAttTimeLS = parseInt(localStorage.getItem(`lastAttendanceTime_${userEmail}`) || localStorage.getItem(`lastAttendanceTime_${rawEmail}`) || '0', 10);
-                    const diffHoursLS = lastAttTimeLS > 0 ? (Date.now() - lastAttTimeLS) / (1000 * 60 * 60) : 999;
-                    const isLSActive = lastAttTypeLS === 'Entrada' && diffHoursLS <= 20;
+                    let isCloudShiftActive = false;
+                    let lastGeneralMs = 0;
 
                     if (generalRecords.length > 0) {
-                        generalRecords.sort((a, b) => getMillisAtt(b) - getMillisAtt(a));
-                        const lastGeneral = generalRecords[0];
-                        const lastGeneralMs = getMillisAtt(lastGeneral);
-                        const diffHoursGeneral = lastGeneralMs > 0 ? (Date.now() - lastGeneralMs) / (1000 * 60 * 60) : 999;
-
-                        const lastTipoGeneral = (lastGeneral.tipo || '').toLowerCase().trim();
-                        const isActive = (lastTipoGeneral === 'entrada' && diffHoursGeneral <= 20) || isLSActive;
-                        setHasActiveShift(isActive);
-
-                        if (!isActive) {
-                            setAllowedActions({ entry: true, exit: false });
-                            localStorage.removeItem(`lastRutaType_${userEmail}`);
-                            if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaType_${rawEmail}`);
-                            setIsLoadingShift(false);
-                            return;
-                        } else {
-                            // La hora de inicio del turno es la entrada general
-                            const generalEntries = generalRecords.filter(r => (r.tipo || '').toLowerCase().trim() === 'entrada');
-                            currentShiftStartTime = generalEntries.length > 0 ? getMillisAtt(generalEntries[0]) : (lastGeneralMs || 0);
+                        const lastGen = generalRecords[0];
+                        lastGeneralMs = getMillisAtt(lastGen);
+                        const diffH = lastGeneralMs > 0 ? (nowMs - lastGeneralMs) / (1000 * 60 * 60) : 999;
+                        const tGen = (lastGen.tipo || '').toLowerCase().trim();
+                        if (tGen === 'entrada' && diffH <= 20) {
+                            isCloudShiftActive = true;
                         }
-                    } else if (routeRecords.length > 0) {
-                        // 🌟 INFERENCIA DE TURNO ACTIVO POR ACTIVIDAD EN RUTA:
-                        // Si no hay entrada general en la ventana pero hay actividad reciente en ruta (< 20 horas)
-                        routeRecords.sort((a, b) => getMillisAtt(b) - getMillisAtt(a));
-                        const lastRouteMs = getMillisAtt(routeRecords[0]);
-                        const diffHoursRoute = lastRouteMs > 0 ? (Date.now() - lastRouteMs) / (1000 * 60 * 60) : 999;
+                    }
 
-                        if (diffHoursRoute <= 20 || isLSActive) {
-                            console.log("🚚 Turno activo inferido por actividad reciente en ruta (< 20h).");
-                            setHasActiveShift(true);
-                            currentShiftStartTime = lastRouteMs;
-                        } else {
-                            setHasActiveShift(false);
-                            setAllowedActions({ entry: true, exit: false });
-                            localStorage.removeItem(`lastRutaType_${userEmail}`);
-                            if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaType_${rawEmail}`);
-                            setIsLoadingShift(false);
-                            return;
+                    // Inferencia de turno activo si hay actividad de ruta reciente (< 16h)
+                    if (!isCloudShiftActive && routeRecords.length > 0) {
+                        const lastR = routeRecords[0];
+                        const diffR = getMillisAtt(lastR) > 0 ? (nowMs - getMillisAtt(lastR)) / (1000 * 60 * 60) : 999;
+                        if (diffR <= 16) {
+                            isCloudShiftActive = true;
                         }
-                    } else if (isLSActive) {
-                        setHasActiveShift(true);
-                        currentShiftStartTime = lastAttTimeLS;
+                    }
+
+                    setHasActiveShift(isCloudShiftActive);
+
+                    if (isCloudShiftActive) {
+                        // Persistir en este teléfono para que nunca más vuelva a la red en este turno
+                        localStorage.setItem(`lastAttendanceType_${userEmail}`, 'Entrada');
+                        localStorage.setItem(`lastAttendanceTime_${userEmail}`, (lastGeneralMs || nowMs).toString());
+                        if (rawEmail && rawEmail !== userEmail) {
+                            localStorage.setItem(`lastAttendanceType_${rawEmail}`, 'Entrada');
+                            localStorage.setItem(`lastAttendanceTime_${rawEmail}`, (lastGeneralMs || nowMs).toString());
+                        }
+
+                        // Determinar estado de la última visita
+                        let lastRutaTipo = 'Salida Cliente';
+                        let lastRutaMs = 0;
+                        if (routeRecords.length > 0) {
+                            const lastR = routeRecords[0];
+                            const t = (lastR.tipo || '').toLowerCase().trim();
+                            lastRutaTipo = (t === 'en cliente' || t === 'llegada cliente') ? 'Llegada Cliente' : 'Salida Cliente';
+                            lastRutaMs = getMillisAtt(lastR);
+                        }
+
+                        const diffRutaCloud = lastRutaMs > 0 ? (nowMs - lastRutaMs) / (1000 * 60 * 60) : 999;
+                        if (lastRutaTipo === 'Llegada Cliente' && diffRutaCloud <= 16) {
+                            setAllowedActions({ entry: false, exit: true });
+                            localStorage.setItem(`lastRutaType_${userEmail}`, 'Llegada Cliente');
+                            localStorage.setItem(`lastRutaTime_${userEmail}`, (lastRutaMs || nowMs).toString());
+                            if (rawEmail && rawEmail !== userEmail) {
+                                localStorage.setItem(`lastRutaType_${rawEmail}`, 'Llegada Cliente');
+                                localStorage.setItem(`lastRutaTime_${rawEmail}`, (lastRutaMs || nowMs).toString());
+                            }
+                        } else {
+                            setAllowedActions({ entry: true, exit: false });
+                            localStorage.setItem(`lastRutaType_${userEmail}`, 'Salida Cliente');
+                            localStorage.setItem(`lastRutaTime_${userEmail}`, (lastRutaMs || nowMs).toString());
+                            if (rawEmail && rawEmail !== userEmail) {
+                                localStorage.setItem(`lastRutaType_${rawEmail}`, 'Salida Cliente');
+                                localStorage.setItem(`lastRutaTime_${rawEmail}`, (lastRutaMs || nowMs).toString());
+                            }
+                        }
                     } else {
-                        setHasActiveShift(false);
                         setAllowedActions({ entry: true, exit: false });
-                        localStorage.removeItem(`lastRutaType_${userEmail}`);
-                        if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaType_${rawEmail}`);
-                        setIsLoadingShift(false);
-                        return;
+                        clearRutaStorage();
                     }
                 } else {
-                    const lastAttTypeLS = localStorage.getItem(`lastAttendanceType_${userEmail}`) || localStorage.getItem(`lastAttendanceType_${rawEmail}`);
-                    const lastAttTimeLS = parseInt(localStorage.getItem(`lastAttendanceTime_${userEmail}`) || localStorage.getItem(`lastAttendanceTime_${rawEmail}`) || '0', 10);
-                    const diffHoursLS = lastAttTimeLS > 0 ? (Date.now() - lastAttTimeLS) / (1000 * 60 * 60) : 999;
-                    const isLSActive = lastAttTypeLS === 'Entrada' && diffHoursLS <= 20;
-
-                    if (isLSActive) {
-                        setHasActiveShift(true);
-                        currentShiftStartTime = lastAttTimeLS;
-                    } else {
-                        setHasActiveShift(false);
-                        setAllowedActions({ entry: true, exit: false });
-                        localStorage.removeItem(`lastRutaType_${userEmail}`);
-                        if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaType_${rawEmail}`);
-                        setIsLoadingShift(false);
-                        return;
-                    }
-                }
-            } catch (attErr) {
-                console.warn("⚠️ Sin conexión a Firestore para verificar turno activo:", attErr);
-                const lastAttTypeLS = localStorage.getItem(`lastAttendanceType_${userEmail}`) || localStorage.getItem(`lastAttendanceType_${rawEmail}`);
-                const lastAttTimeLS = parseInt(localStorage.getItem(`lastAttendanceTime_${userEmail}`) || localStorage.getItem(`lastAttendanceTime_${rawEmail}`) || '0', 10);
-                const diffHoursLS = lastAttTimeLS > 0 ? (Date.now() - lastAttTimeLS) / (1000 * 60 * 60) : 999;
-                
-                const isStrictlyActive = (lastAttTypeLS === 'Entrada' && diffHoursLS <= 20) || lastTypeLS === 'Llegada Cliente';
-                setHasActiveShift(isStrictlyActive);
-                if (!isStrictlyActive) {
+                    setHasActiveShift(false);
                     setAllowedActions({ entry: true, exit: false });
-                    localStorage.removeItem(`lastRutaType_${userEmail}`);
-                    if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaType_${rawEmail}`);
-                    setIsLoadingShift(false);
-                    return;
+                    clearRutaStorage();
                 }
-            }
-
-            // 3. Consultar visitas (mezclando cola offline IndexedDB + routeRecords de attendance + Firestore visitas)
-            try {
-                let candidateVisitas = [];
-
-                // 3.1 Integrar visitas pendientes de IndexedDB (Cola Offline)
-                try {
-                    const pendingOff = await getPendingRecords();
-                    if (Array.isArray(pendingOff)) {
-                        const offVisitas = pendingOff
-                            .filter(r => r.mode === 'visita' &&
-                                (r.metadata?.usuario || '').trim().toLowerCase() === userEmail)
-                            .map(r => ({
-                                tipo: r.metadata?.tipo,
-                                fecha: r.metadata?.fecha,
-                                hora: r.metadata?.hora,
-                                timestamp: r.capturedAt || r.metadata?.timestamp || Date.now(),
-                                isOfflinePending: true
-                            }));
-                        if (offVisitas.length > 0) {
-                            candidateVisitas.push(...offVisitas);
-                            console.log(`📱 ${offVisitas.length} visita(s) offline de IndexedDB integradas al estado de ruta.`);
-                        }
-                    }
-                } catch (offErr) {
-                    console.warn("⚠️ No se pudieron leer visitas offline de IndexedDB:", offErr);
-                }
-
-                // 3.2 🌟 Integrar registros de ruta ya obtenidos desde attendance ('En Cliente' y 'En Tránsito')
-                // Como attendance ya cuenta con índice compuesto y se sincroniza atómicamente,
-                // contiene la verdad inmediata de las llegadas y salidas sin riesgo de truncamiento.
-                try {
-                    const candidateRouteRecords = candidateAtt.filter(r => {
-                        const t = (r.tipo || '').toLowerCase().trim();
-                        return t === 'en cliente' || t === 'en tránsito' || t === 'llegada cliente' || t === 'salida cliente';
-                    });
-                    if (candidateRouteRecords.length > 0) {
-                        const mappedFromAtt = candidateRouteRecords.map(r => {
-                            const t = (r.tipo || '').toLowerCase().trim();
-                            const mappedTipo = (t === 'en cliente' || t === 'llegada cliente') ? 'Llegada Cliente' : 'Salida Cliente';
-                            return {
-                                ...r,
-                                tipo: mappedTipo
-                            };
-                        });
-                        candidateVisitas.push(...mappedFromAtt);
-                    }
-                } catch (mapErr) {
-                    console.warn("⚠️ Error mapeando ruta desde attendance:", mapErr);
-                }
-
-                // 3.3 Consultar Firestore colección visitas
-                const fetchUserVisitas = async (email) => {
-                    try {
-                        const qOrder = query(
-                            collection(db, "visitas"),
-                            where("usuario", "==", email),
-                            orderBy("timestamp", "desc"),
-                            limit(40)
-                        );
-                        return await fetchWithTimeout(getDocs(qOrder), 4000);
-                    } catch (orderErr) {
-                        if (orderErr?.code === 'failed-precondition') {
-                            console.warn("⚠️ Falta índice compuesto en visitas (usuario + timestamp), usando fallback sin orderBy:", orderErr?.message);
-                            const qFallback = query(
-                                collection(db, "visitas"),
-                                where("usuario", "==", email),
-                                limit(40)
-                            );
-                            return await fetchWithTimeout(getDocs(qFallback), 4000);
-                        }
-                        throw orderErr; // Error de red o timeout -> confiar en offline / local
-                    }
-                };
-
-                const snapLower = await fetchUserVisitas(userEmail);
-                if (snapLower && !snapLower.empty) {
-                    candidateVisitas.push(...snapLower.docs.map(d => d.data()));
-                }
-
-                if (rawEmail && rawEmail !== userEmail) {
-                    const snapRaw = await fetchUserVisitas(rawEmail);
-                    if (snapRaw && !snapRaw.empty) {
-                        candidateVisitas.push(...snapRaw.docs.map(d => d.data()));
-                    }
-                }
-
-                if (candidateVisitas.length > 0) {
-                    candidateVisitas.sort((a, b) => getMillisAtt(b) - getMillisAtt(a));
-                    
-                    const lastDoc = candidateVisitas[0];
-                    const lastTipo = lastDoc.tipo;
-                    const lastTime = getMillisAtt(lastDoc);
-                    const now = Date.now();
-                    const diffHoursVisita = lastTime > 0 ? (now - lastTime) / (1000 * 60 * 60) : 999;
-
-                    // Si la última acción de ruta fue Llegada Cliente dentro de las últimas 16 horas:
-                    if (lastTipo === 'Llegada Cliente' && diffHoursVisita <= 16) {
-                        console.log("📍 [Ruta] Llegada Cliente activa detectada en la nube/asistencia. Habilitando Salida Cliente.");
-                        setAllowedActions({ entry: false, exit: true });
-                        localStorage.setItem(`lastRutaType_${userEmail}`, 'Llegada Cliente');
-                        localStorage.setItem(`lastRutaTime_${userEmail}`, (lastTime || now).toString());
-                        if (rawEmail && rawEmail !== userEmail) {
-                            localStorage.setItem(`lastRutaType_${rawEmail}`, 'Llegada Cliente');
-                            localStorage.setItem(`lastRutaTime_${rawEmail}`, (lastTime || now).toString());
-                        }
-                    } 
-                    // Si la última acción de ruta fue Salida Cliente:
-                    else if (lastTipo === 'Salida Cliente') {
-                        console.log("🏁 [Ruta] Salida Cliente concluida detectada. Habilitando Llegada Cliente.");
-                        setAllowedActions({ entry: true, exit: false });
-                        localStorage.setItem(`lastRutaType_${userEmail}`, 'Salida Cliente');
-                        localStorage.setItem(`lastRutaTime_${userEmail}`, (lastTime || now).toString());
-                        if (rawEmail && rawEmail !== userEmail) {
-                            localStorage.setItem(`lastRutaType_${rawEmail}`, 'Salida Cliente');
-                            localStorage.setItem(`lastRutaTime_${rawEmail}`, (lastTime || now).toString());
-                        }
-                    } 
-                    // Si la última visita es vieja (> 16 horas), permitir nueva llegada
-                    else if (diffHoursVisita > 16) {
-                        setAllowedActions({ entry: true, exit: false });
-                    }
+            } catch (cloudErr) {
+                console.warn("⚠️ [Ruta Cloud-Fallback] Red no disponible, usando estado local de contingencia:", cloudErr.message);
+                if (attTypeLS === 'Entrada' || rutaTypeLS === 'Llegada Cliente') {
+                    setHasActiveShift(true);
+                    setAllowedActions(rutaTypeLS === 'Llegada Cliente' ? { entry: false, exit: true } : { entry: true, exit: false });
                 } else {
-                    // Si la consulta no trajo visitas pero en el teléfono se marcó Llegada Cliente reciente (< 16h)
-                    const lastRutaTimeLS = parseInt(localStorage.getItem(`lastRutaTime_${userEmail}`) || localStorage.getItem(`lastRutaTime_${rawEmail}`) || '0', 10);
-                    const diffHoursRutaLS = lastRutaTimeLS > 0 ? (Date.now() - lastRutaTimeLS) / (1000 * 60 * 60) : 999;
-                    if (lastTypeLS === 'Llegada Cliente' && diffHoursRutaLS <= 16) {
-                        console.log("📱 [Ruta] Preservando Llegada Cliente activa desde almacenamiento local del teléfono.");
-                        setAllowedActions({ entry: false, exit: true });
-                    } else {
-                        setAllowedActions({ entry: true, exit: false });
-                    }
-                }
-            } catch (err) {
-                console.warn("⚠️ Sin conexión a Firestore para visitas:", err);
-                // Si hubo error de red, el almacenamiento local del teléfono prevalece
-                const lastRutaTimeLS = parseInt(localStorage.getItem(`lastRutaTime_${userEmail}`) || localStorage.getItem(`lastRutaTime_${rawEmail}`) || '0', 10);
-                const diffHoursRutaLS = lastRutaTimeLS > 0 ? (Date.now() - lastRutaTimeLS) / (1000 * 60 * 60) : 999;
-                if (lastTypeLS === 'Llegada Cliente' && diffHoursRutaLS <= 16) {
-                    setAllowedActions({ entry: false, exit: true });
-                } else {
+                    setHasActiveShift(false);
                     setAllowedActions({ entry: true, exit: false });
                 }
             } finally {
@@ -556,7 +421,10 @@ export default function RutaDashboard() {
         setObservacion('');
         await startCamera(selectedMode);
     };
-    handleStartActionRef.current = handleStartAction;
+
+    useEffect(() => {
+        handleStartActionRef.current = handleStartAction;
+    });
 
     // Auto-resume action after a hard reload (e.g. from "Reintentar" on camera error)
     useEffect(() => {
@@ -641,8 +509,10 @@ export default function RutaDashboard() {
             // 3. AUDITORÍA NTP: Compara con serverDate para marcar ERR-08 si hay alteración de reloj.
             // ═══════════════════════════════════════════════════════════════
             const targetTz = getTimeZoneFromCoords(latitude, longitude);
-            let finalServerTimeObj = captureInstant; // Fuente primaria: instante de captura
-            let finalServerTime = captureInstant.toLocaleString('es-CO', { timeZone: targetTz });
+            // ⏱️ Sincronización y calibración de hora exacta: garantiza hora real oficial aunque el reloj del celular esté desfasado
+            const exactInstant = getExactDate(captureInstant, serverDate);
+            let finalServerTimeObj = exactInstant;
+            let finalServerTime = exactInstant.toLocaleString('es-CO', { timeZone: targetTz });
             let isTimeAltered = false;
 
             // Auditoría de hora contra servidor NTP (solo si proviene fehacientemente de la red)
@@ -655,7 +525,7 @@ export default function RutaDashboard() {
                     console.warn(`🚨 [NTP Ruta] Desfase comprobado de ${ntpDiffMinutes.toFixed(1)} min entre teléfono y red. Marcando ERR-08.`);
                     isTimeAltered = true;
                 } else {
-                    console.log(`✅ [NTP Ruta] Hora de la ruta verificada contra red (${ntpDiffMinutes.toFixed(1)} min de dif).`);
+                    console.log(`✅ [NTP Ruta] Hora de la ruta calibrada con precisión contra red (${ntpDiffMinutes.toFixed(1)} min de dif).`);
                 }
             } else if (!position.fromCache && position.timestamp && position.timestamp > 1600000000000 && gpsDisponible) {
                 const gpsDate = new Date(position.timestamp);
@@ -719,6 +589,15 @@ export default function RutaDashboard() {
             if (gpsAnomalies.length > 0) {
                 isSuspiciousGPS = true;
             }
+
+            // --- INICIO MÓDULO ALERTA GPS APAGADO / DESACTIVADO (ERR-09) ---
+            if (!gpsDisponible || (latitude === 0 && longitude === 0) || position.level === 5 || position.source === 'permiso-denegado') {
+                if (!gpsAnomalies.includes("ERR-09")) {
+                    gpsAnomalies.push("ERR-09");
+                    isSuspiciousGPS = true;
+                }
+            }
+            // --- FIN MÓDULO ERR-09 ---
             // --- FIN MÓDULO ALERTA FAKE GPS ---
 
             setStatusMessage('Aplicando marca de agua...');
@@ -740,16 +619,17 @@ export default function RutaDashboard() {
             let gpsStatus = 'sin_gps';
             let gpsAgeSec = null;
             if (latitude !== 0 || longitude !== 0) {
-                if (position.level === 4 || position.source === 'arrival_memory' || position.source === 'watcher_arrival') {
+                if (position.level === 4 || position.source === 'arrival_memory' || position.source === 'watcher_arrival' || position.source === 'memoria-llegada') {
                     gpsStatus = 'memoria_llegada';
-                    if (position.coords?.timestamp) {
-                        gpsAgeSec = Math.max(0, Math.round((finalServerTimeObj.getTime() - position.coords.timestamp) / 1000));
+                    const posTime = position.timestamp || position.coords?.timestamp;
+                    if (posTime) {
+                        gpsAgeSec = Math.max(0, Math.round((finalServerTimeObj.getTime() - posTime) / 1000));
                     }
                 } else {
                     gpsStatus = 'exacto';
                 }
             } else {
-                gpsStatus = 'sin_gps';
+                gpsStatus = position.source === 'permiso-denegado' ? 'permiso_denegado' : 'gps_apagado';
             }
 
             setCapturedData({
@@ -760,6 +640,7 @@ export default function RutaDashboard() {
                     tipo: currentMode,
                     fecha,
                     hora,
+                    capturedAt: finalServerTimeObj.toISOString(),
                     localidad: address,
                     latitud: latitude,
                     longitud: longitude,
@@ -861,10 +742,14 @@ export default function RutaDashboard() {
     const handleSaveRecord = async () => {
         if (!capturedData) return;
         setStep('processing');
-        setStatusMessage('Guardando y Subiendo foto...');
+        setStatusMessage('Guardando evidencia...');
+        setSavedOffline(false);
         let timeoutTriggered = false;
 
         const saveRecordOnline = async () => {
+            if (!navigator.onLine) {
+                throw new Error("Dispositivo offline comprobado");
+            }
             // Subir foto a Firebase Storage primero
             const url = await uploadPhoto(
                 capturedData.image,
@@ -929,44 +814,67 @@ export default function RutaDashboard() {
             return { url, deterministicDocId };
         };
 
-        try {
-            // Timeout de 12s para Firestore/Storage: Si no responde, forzar offline
-            const saveTimeout = new Promise((_, reject) => setTimeout(() => {
-                timeoutTriggered = true;
-                reject(new Error("Firebase Timeout"));
-            }, 12000));
-            
-            let saveResult = null;
-            try {
-                saveResult = await Promise.race([saveRecordOnline(), saveTimeout]);
+        const saveRecordOffline = async (reason) => {
+            console.warn(`📦 [Ruta Offline] Guardando en cola local del teléfono (${reason})`);
+            setSavedOffline(true);
+            setStatusMessage('Guardado localmente (Offline)');
 
-                // Si se guardó online pero sin GPS (0,0), recuperar satélites en segundo plano y actualizar Firestore
-                if (saveResult?.deterministicDocId && capturedData.metadata.latitud === 0 && capturedData.metadata.longitud === 0) {
-                    const onlineTargets = [
-                        { collection: 'visitas', docId: saveResult.deterministicDocId },
-                        { collection: 'attendance', docId: saveResult.deterministicDocId }
-                    ];
-                    startBackgroundGPSRecovery({ onlineTargets });
-                }
-            } catch (err) {
-                console.warn('⚠️ Sin conexión (Ruta). Guardando localmente:', err.message);
-                // Guardar imagen SIN marca — SyncManager la marcará con la dirección real al sincronizar
-                const recordId = await saveOfflineRecord({
-                    image: capturedData.rawImage || capturedData.image,
-                    metadata: {
-                        ...capturedData.metadata,
-                        observacion: observacion.trim()
-                    },
-                    mode: 'visita',
-                    savePhoto: true,
-                    latitude: capturedData.metadata.latitud,
-                    longitude: capturedData.metadata.longitud
-                });
-                setStatusMessage('Guardado localmente (Offline)');
+            // Guardar imagen con marca de agua original completa
+            const recordId = await saveOfflineRecord({
+                image: capturedData.image, // ← SIEMPRE con marca de agua completa (logo, fecha, GPS, cliente)
+                rawImage: capturedData.rawImage || null,
+                metadata: {
+                    ...capturedData.metadata,
+                    observacion: observacion.trim()
+                },
+                mode: 'visita',
+                savePhoto: true,
+                latitude: capturedData.metadata.latitud,
+                longitude: capturedData.metadata.longitud,
+                capturedAt: capturedData.metadata?.capturedAt || new Date().toISOString()
+            });
+
+            if (capturedData.metadata.latitud === 0 && capturedData.metadata.longitud === 0) {
+                startBackgroundGPSRecovery(recordId);
+            }
+            return recordId;
+        };
+
+        try {
+            // Si el usuario está en sesión offline pero tiene internet, intentar re-autenticación silenciosa
+            if (isOfflineUser && navigator.onLine && typeof attemptAutoOnlineAuth === 'function') {
+                try {
+                    await attemptAutoOnlineAuth();
+                } catch {}
+            }
+
+            const canSaveOnline = navigator.onLine && auth.currentUser && !isOfflineUser;
+
+            if (canSaveOnline) {
+                // Timeout rápido de 3.5s para Firestore/Storage: Si no responde o socket está zombie, forzar offline
+                const saveTimeout = new Promise((_, reject) => setTimeout(() => {
+                    timeoutTriggered = true;
+                    reject(new Error("Firebase Timeout"));
+                }, 3500));
                 
-                if (capturedData.metadata.latitud === 0 && capturedData.metadata.longitud === 0) {
-                    startBackgroundGPSRecovery(recordId);
+                try {
+                    const saveResult = await Promise.race([saveRecordOnline(), saveTimeout]);
+
+                    // Si se guardó online pero sin GPS (0,0), recuperar satélites en segundo plano y actualizar Firestore
+                    if (saveResult?.deterministicDocId && capturedData.metadata.latitud === 0 && capturedData.metadata.longitud === 0) {
+                        const onlineTargets = [
+                            { collection: 'visitas', docId: saveResult.deterministicDocId },
+                            { collection: 'attendance', docId: saveResult.deterministicDocId }
+                        ];
+                        startBackgroundGPSRecovery({ onlineTargets });
+                    }
+                } catch (err) {
+                    // Si falla la red o se agota el tiempo, canalizar al guardado offline sin popups de error
+                    await saveRecordOffline(err.message);
                 }
+            } else {
+                // Sin conexión a internet o sesión offline: guardar directo en la memoria del teléfono
+                await saveRecordOffline(isOfflineUser ? "Sesión offline" : "Dispositivo sin conexión a internet");
             }
 
             setStep('success');
@@ -1000,9 +908,16 @@ export default function RutaDashboard() {
             }
 
         } catch (error) {
-            console.error(error);
-            alert(`Error crítico guardando: ${error.message}`);
-            setStep('preview');
+            console.error("Error imprevisto en guardado de ruta:", error);
+            // Salvavidas final: asegurar guardado en el teléfono antes de cualquier alerta
+            try {
+                await saveRecordOffline('Salvavidas imprevisto');
+                setStep('success');
+            } catch (innerFatal) {
+                console.error("Fallo crítico en almacenamiento local:", innerFatal);
+                alert("No se pudo completar el guardado en el teléfono. Por favor verifica el espacio de tu navegador.");
+                setStep('preview');
+            }
         }
     };
     const handleSaveAndShare = handleSaveRecord;
@@ -1266,9 +1181,15 @@ export default function RutaDashboard() {
 
                 {step === 'success' && (
                     <div className="bg-white p-8 rounded-3xl shadow-2xl max-w-sm text-center animate-bounce-in border-4 border-indigo-100 flex flex-col gap-3">
-                        <CheckCircle className="w-20 h-20 text-indigo-500 mx-auto mb-2" />
-                        <h2 className="text-2xl font-bold text-gray-800 mb-1">¡Evidencia Guardada!</h2>
-                        <p className="text-gray-500 font-medium mb-4">El registro ha sido almacenado correctamente.</p>
+                        <CheckCircle className={`w-20 h-20 ${savedOffline ? 'text-emerald-500' : 'text-indigo-500'} mx-auto mb-2`} />
+                        <h2 className="text-2xl font-bold text-gray-800 mb-1">
+                            {savedOffline ? '¡Guardado en el Teléfono!' : '¡Evidencia Guardada!'}
+                        </h2>
+                        <p className="text-gray-500 font-medium mb-4">
+                            {savedOffline 
+                                ? 'Registro guardado en la memoria del dispositivo. Se sincronizará automáticamente cuando tengas internet.' 
+                                : 'El registro ha sido almacenado correctamente en el servidor.'}
+                        </p>
                         
                         <button 
                             onClick={handleManualShare}

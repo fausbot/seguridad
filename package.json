@@ -1,7 +1,7 @@
 {
   "name": "attendance-pwa-dev",
   "private": true,
-  "version": "1.7.68",
+  "version": "1.9.60",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
