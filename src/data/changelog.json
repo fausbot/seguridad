@@ -1,9 +1,32 @@
 {
   "versiones": [
     {
-      "version": "1.9.61",
+      "version": "1.9.62",
       "fecha": "Octubre 2026",
       "destacado": true,
+      "resumen": "Optimización y calibración del motor de geolocalización para interiores y bajo techo: apertura de ventana de rescate por triangulación Wi-Fi/red celular (Nivel 3) con resolución asíncrona inmediata, eliminando falsos positivos de 'GPS no disponible' en recintos cerrados.",
+      "cambios": [
+        {
+          "titulo": "Ventana Asistida para Interiores y Techos (Nivel 3 Wi-Fi / Celular)",
+          "descripcion": "Se reajustó la ventana global de geolocalización a un techo de 10 segundos, preservando 7 segundos para enganche satelital puro y garantizando 3 segundos dedicados para la resolución asistida por redes Wi-Fi y celdas. Esto asegura que colaboradores bajo techo o en interiores no queden sin fijación geográfica.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Resolución Anticipada Inmediata",
+          "descripcion": "El algoritmo evalúa continuamente la señal y culmina la captura en el instante exacto en que se adquiere precisión válida (típicamente entre 0 ms y 1.5 s), evitando esperas innecesarias para el usuario en campo.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Blindaje contra Advertencias 'Sin Señal GPS'",
+          "descripcion": "Se unificaron los parámetros de búsqueda tanto en la marcación general de turnos (Dashboard) como en el registro de visitas a clientes (RutaDashboard), garantizando que las evidencias fotográficas lleven estampadas coordenadas fidedignas aún en recintos cerrados.",
+          "categoria": "Seguridad y Base de Datos"
+        }
+      ]
+    },
+    {
+      "version": "1.9.61",
+      "fecha": "Octubre 2026",
+      "destacado": false,
       "resumen": "Blindaje de integridad en reportes, almacenamiento y borrado masivo: protección contra errores de conversión de marcas de tiempo en Firestore, nombres únicos por segundo en Firebase Storage impidiendo sobrescrituras, eliminación atómica de registros huérfanos de visitas y preservación de localidad de clientes en exportaciones.",
       "cambios": [
         {

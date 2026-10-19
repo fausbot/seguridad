@@ -1130,8 +1130,8 @@ export default function Dashboard() {
                 latestGpsRef,
                 arrivalRef: arrivalGpsRef,
                 timeoutSatelite: 7000,
-                timeoutWifi: 1500,
-                maxWaitMs: 7000,
+                timeoutWifi: 3000,
+                maxWaitMs: 10000,
                 onLevelResolved: (res) => {
                     console.log(`📍 [GPS Dashboard] Resuelto en Nivel ${res.level} (${res.source}) en ${res.elapsedMs}ms | Precisión: ±${Math.round(res.accuracy || 0)}m`);
                 }

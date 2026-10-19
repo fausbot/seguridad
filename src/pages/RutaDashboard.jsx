@@ -476,8 +476,9 @@ export default function RutaDashboard() {
             const locationPromise = getReliableLocation({
                 latestGpsRef,
                 arrivalRef: arrivalGpsRef,
-                timeoutSatelite: 3000,
-                timeoutWifi: 1500,
+                timeoutSatelite: 7000,
+                timeoutWifi: 3000,
+                maxWaitMs: 10000,
                 onLevelResolved: (res) => {
                     console.log(`📍 [GPS Ruta] Resuelto en Nivel ${res.level} (${res.source}) en ${res.elapsedMs}ms | Precisión: ±${Math.round(res.accuracy || 0)}m`);
                 }

@@ -4,8 +4,8 @@
  * 
  * Cascada de resolución:
  * 1. Nivel 1: Satélite instantáneo en watcher continuo (<= 65m, < 30s) -> 0 ms
- * 2. Nivel 2: Búsqueda activa satelital (<= 65m, hasta 3.0s; o hasta 250m en techos delgados)
- * 3. Nivel 3: Modo Interiores / Wi-Fi Asistido con GATE CRÍTICO (<= 250m, hasta 1.5s)
+ * 2. Nivel 2: Búsqueda activa satelital (<= 65m; o hasta 250m en techos delgados)
+ * 3. Nivel 3: Modo Interiores / Wi-Fi Asistido con GATE CRÍTICO (<= 250m)
  * 4. Nivel 4: Memoria de Llegada Reciente (<= 180m, < 7 min)
  * 5. Nivel 5: Fallo total real (permiso denegado / sin hardware / búnker total)
  */
@@ -129,8 +129,9 @@ function requestPosition(nativeFn, options, timeoutMs) {
  * @param {React.MutableRefObject} [options.latestGpsRef] - Ref del watcher continuo
  * @param {React.MutableRefObject} [options.arrivalRef] - Ref de memoria de llegada al predio
  * @param {Function} [options.onLevelResolved] - Callback de observabilidad { level, source, accuracy, elapsedMs }
- * @param {number} [options.timeoutSatelite=3000] - Tiempo máximo de búsqueda satelital (ms)
- * @param {number} [options.timeoutWifi=1500] - Tiempo máximo de búsqueda Wi-Fi / interiores (ms)
+ * @param {number} [options.timeoutSatelite=7000] - Tiempo máximo de búsqueda satelital (ms)
+ * @param {number} [options.timeoutWifi=3000] - Tiempo máximo de búsqueda Wi-Fi / interiores (ms)
+ * @param {number} [options.maxWaitMs=10000] - Tiempo máximo total para resolver GPS (ms)
  * @param {Function} [options.getCurrentPosition] - Inyección para pruebas automatizadas
  * @returns {Promise<Object>} Objeto con coordenadas, metadatos y observabilidad
  */
@@ -139,12 +140,15 @@ export async function getReliableLocation(options = {}) {
         latestGpsRef = { current: null },
         arrivalRef = { current: null },
         onLevelResolved = null,
-        timeoutSatelite = 3000,
-        timeoutWifi = 1500,
+        timeoutSatelite = 7000,
+        timeoutWifi = 3000,
+        maxWaitMs = 10000,
         getCurrentPosition = null
     } = options;
 
     const startTimestamp = Date.now();
+    const deadline = startTimestamp + maxWaitMs;
+    const remainingTime = () => Math.max(0, deadline - Date.now());
     let permissionDenied = false;
 
     // Helper para empaquetar respuesta estándar compatible con Dashboard y RutaDashboard
@@ -281,7 +285,7 @@ export async function getReliableLocation(options = {}) {
             let sateliteError = null;
             const satelitePromise = nativeGetPos({
                 enableHighAccuracy: true,
-                timeout: timeoutSatelite,
+                timeout: Math.min(timeoutSatelite, remainingTime()),
                 maximumAge: 0
             });
 
@@ -329,7 +333,7 @@ export async function getReliableLocation(options = {}) {
                 pollTimeout = setTimeout(() => {
                     cleanupTimers();
                     resolve(null);
-                }, timeoutSatelite);
+            }, Math.min(timeoutSatelite, remainingTime()));
             });
 
             let sateliteWinner = null;
@@ -404,7 +408,7 @@ export async function getReliableLocation(options = {}) {
     // NIVEL 3: MODO INTERIORES / RED WI-FI ASISTIDO CON GATE CRÍTICO (Hasta 1.5s)
     // ─────────────────────────────────────────────────────────────────────────────
     // Si los permisos fueron denegados por el usuario, saltamos Nivel 3 para no congelar la pantalla
-    if (!permissionDenied) {
+    if (!permissionDenied && remainingTime() > 0) {
         // 3a. Evaluar si el watcher ya tiene una lectura Wi-Fi de interiores aceptable (<= 250m)
         const curWatcher = extractCoords(latestGpsRef?.current);
         if (
@@ -434,7 +438,7 @@ export async function getReliableLocation(options = {}) {
             try {
                 const wifiPos = await nativeGetPos({
                     enableHighAccuracy: false,
-                    timeout: timeoutWifi,
+                    timeout: Math.min(timeoutWifi, remainingTime()),
                     maximumAge: 60000
                 });
 
