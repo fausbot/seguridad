@@ -113,5 +113,10 @@ Seguridad/
 6. **Flujo Estándar de Construcción y Despliegue**:
    - `npm run build`
    - `firebase deploy --only hosting --project seguridad-original`
+7. **Control de Calidad y ESLint Obligatorio**: Antes de dar por finalizada cualquier tarea de código, el asistente DEBE ejecutar siempre **ESLint** sobre los archivos modificados o nuevos (`npx eslint <archivos>`) además de `npm run build`, verificando cero errores de sintaxis, `no-undef`, `no-unused-vars` ni advertencias críticas de React Hooks introducidas por el cambio.
+8. **Aislamiento Estricto de la Base de Datos de `/turnos/` (REGLA MANDATORIA)**:
+   - El módulo `/turnos/` debe continuar utilizando exclusivamente su propia base de datos independiente de pruebas (`ROSTER_DOC_REF` en `malla_turnos/estado_actual`, `INITIAL_GUARDS`, `INITIAL_CONTRACTS` y `localStorage` propio).
+   - **PROHIBIDO** enlazar, modificar o alterar el módulo de registro de personal principal (`Datos.jsx`, `employeeService.js`, etc.) ni mezclar las bases de datos de vigilantes hasta que el usuario dé la orden explícita cuando el modelo de `/turnos/` esté 100% validado y terminado.
+
 
 
