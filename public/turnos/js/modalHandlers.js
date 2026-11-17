@@ -978,14 +978,17 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
 
     const turnoTexto = (targetReliefCode === 'N-REL') ? 'Turno NOCHE (18:00–06:00)' : 'Turno DÍA (06:00–18:00)';
 
-    const isNovelty = Boolean(NOVELTIES_CATALOG[noveltyCode] || (noveltyCode && noveltyCode !== 'X' && !['D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(noveltyCode)));
+    const isExplicitNovelty = Boolean(NOVELTIES_CATALOG[noveltyCode] || (noveltyCode && !['X', 'D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL', 'D', 'N', 'D24', 'N24'].includes(noveltyCode)));
+    const currentTitularShift = masterSchedule[guard.id]?.[dateStr] || originalShift;
+    const isTitularWorking = (currentTitularShift === 'D' || currentTitularShift === 'N' || currentTitularShift === 'D24' || currentTitularShift === 'N24');
+    const isNovelty = isExplicitNovelty || (isTitularWorking && guard.type === 'FIJO');
 
     const titleEl = document.getElementById('subsituteModalTitle') || document.getElementById('substituteModalTitle');
-    const catalogName = NOVELTIES_CATALOG[noveltyCode]?.name || SHIFT_TYPES[noveltyCode]?.name || noveltyCode;
+    const catalogName = NOVELTIES_CATALOG[noveltyCode]?.name || (isTitularWorking ? 'Incapacidad / Reemplazo Puntual' : (SHIFT_TYPES[noveltyCode]?.name || noveltyCode));
 
     if (titleEl) {
         if (isNovelty) {
-            titleEl.innerText = `Asignar Comodín Puntual — ${catalogName}`;
+            titleEl.innerText = `Asignar Comodín — Novedad / Reemplazo de: ${guard.name}`;
         } else {
             titleEl.innerText = `Seleccionar Comodín — Reemplazo para: ${guard.name}`;
         }
@@ -994,6 +997,31 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
     const dateEl = document.getElementById('substituteModalDate');
     if (dateEl) {
         dateEl.innerText = `📅 ${dateStr}  |  📋 ${catalogName}  |  🕐 ${turnoTexto}  |  🏢 ${contract ? contract.name : 'Sede'}`;
+    }
+
+    // Selector obligatorio de novedad si el titular estaba programado en turno de trabajo
+    const noveltyContainer = document.getElementById('substituteNoveltyReasonContainer');
+    const noveltySelect = document.getElementById('substituteNoveltySelect');
+    const noveltyLabel = document.getElementById('substituteNoveltyLabel');
+
+    if (noveltyContainer) {
+        if (isNovelty && guard.type === 'FIJO') {
+            noveltyContainer.style.display = 'block';
+            if (noveltyLabel) {
+                noveltyLabel.innerHTML = `📋 Novedad / Motivo de Ausencia de <strong>${guard.name}</strong> el <strong>${dateStr}</strong> (se marcará obligatoriamente en su celda):`;
+            }
+            if (noveltySelect) {
+                if (NOVELTIES_CATALOG[noveltyCode]) {
+                    noveltySelect.value = noveltyCode;
+                } else if (noveltyCode === 'X') {
+                    noveltySelect.value = 'X';
+                } else {
+                    noveltySelect.value = 'INC'; // Default Incapacidad Médica
+                }
+            }
+        } else {
+            noveltyContainer.style.display = 'none';
+        }
     }
 
     // Ocultar sección de alcance en Novedades (solo aplica para descansos 'X')
@@ -1197,6 +1225,31 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
                         delete reliefConflictMap[`${targetGuardId}_${date}`];
                     }
                     reliefContractMap[`${subId}_${date}`] = contractId;
+
+                    // ¡OBLIGATORIO Y ATÓMICO! Actualizar el turno del titular que se está reemplazando
+                    if (targetGuardId) {
+                        const targetGuardObj = guardsState.find(g => g.id === targetGuardId);
+                        if (targetGuardObj && targetGuardObj.type === 'FIJO') {
+                            const novContainer = document.getElementById('substituteNoveltyReasonContainer');
+                            const novSelect = document.getElementById('substituteNoveltySelect');
+                            const isNovVisible = novContainer && novContainer.style.display !== 'none';
+                            const titularShiftBefore = masterSchedule[targetGuardId]?.[date];
+
+                            let assignedNovelty = null;
+                            if (isNovVisible && novSelect) {
+                                assignedNovelty = novSelect.value;
+                            } else if (NOVELTIES_CATALOG[noveltyCode]) {
+                                assignedNovelty = noveltyCode;
+                            } else if (titularShiftBefore === 'D' || titularShiftBefore === 'N' || titularShiftBefore === 'D24' || titularShiftBefore === 'N24') {
+                                assignedNovelty = 'INC'; // Incapacidad Médica por defecto al asignar reemplazo
+                            }
+
+                            if (assignedNovelty) {
+                                masterSchedule[targetGuardId] = masterSchedule[targetGuardId] || {};
+                                masterSchedule[targetGuardId][date] = assignedNovelty;
+                            }
+                        }
+                    }
                 }
 
                 saveAppState();

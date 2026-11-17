@@ -14,7 +14,7 @@
 
     <!-- SheetJS CDN para exportación a Excel -->
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-  <script type="module" crossorigin src="/assets/turnos-CHWY1kwd.js"></script>
+  <script type="module" crossorigin src="/assets/turnos-CVHw-1F_.js"></script>
   <link rel="modulepreload" crossorigin href="/assets/index.esm-CiI_1_vr.js">
   <link rel="stylesheet" crossorigin href="/assets/turnos-BVbk7KVH.css">
 <link rel="manifest" href="/manifest.webmanifest"></head>
@@ -435,6 +435,28 @@
                             </div>
                         </div>
                     </label>
+                </div>
+            </div>
+
+            <!-- Selector Obligatorio de Novedad / Motivo de Ausencia del Titular Reemplazado -->
+            <div id="substituteNoveltyReasonContainer" style="display:none; background:rgba(239,68,68,0.12); border:1.5px solid rgba(239,68,68,0.4); border-radius:10px; padding:0.75rem 1rem; margin-bottom:1rem;">
+                <label id="substituteNoveltyLabel" style="display:block; font-size:0.8rem; font-weight:700; color:#fca5a5; margin-bottom:0.4rem;">
+                    📋 Novedad / Motivo de Ausencia del Titular (se marcará obligatoriamente en su celda):
+                </label>
+                <select id="substituteNoveltySelect" class="form-select" style="width:100%; font-size:0.85rem; padding:0.45rem 0.65rem; background:#0f172a; border-color:rgba(239,68,68,0.5); color:#fff;">
+                    <option value="INC" selected>INC - Incapacidad Médica (Por enfermedad)</option>
+                    <option value="INL">INL - Incapacidad Laboral (ARL)</option>
+                    <option value="VAC">VAC - Vacaciones</option>
+                    <option value="PRM">PRM - Permiso Remunerado</option>
+                    <option value="PNR">PNR - Permiso No Remunerado</option>
+                    <option value="FAL">FAL - Ausencia Injustificada (No llegó)</option>
+                    <option value="CAL">CAL - Calamidad Doméstica</option>
+                    <option value="MAT">MAT - Licencia Maternidad / Paternidad</option>
+                    <option value="SUS">SUS - Suspensión Disciplinaria</option>
+                    <option value="X">X - Descanso Programado / Compensatorio</option>
+                </select>
+                <div style="font-size:0.72rem; color:#f87171; margin-top:0.35rem; line-height:1.35;">
+                    ℹ️ Al asignar el comodín, el vigilante titular saldrá automáticamente de servicio y quedará registrado con esta novedad para evitar turnos duplicados.
                 </div>
             </div>
 

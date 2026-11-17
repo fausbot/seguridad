@@ -413,6 +413,32 @@ export function sanitizeAndDeduplicateGuards() {
     });
 
     guardsState = uniqueGuards;
+
+    // Garantizar que ningún vigilante fijo quede con turno de trabajo regular (D o N)
+    // si un comodín ya está asignado a cubrirlo en esa misma fecha (ej. Incapacidad)
+    for (const key in reliefFixedGuardMap) {
+        const parts = key.split('_');
+        if (parts.length >= 2) {
+            const relievistaId = parts[0];
+            const dateStr = parts.slice(1).join('_');
+            const fixedId = reliefFixedGuardMap[key];
+
+            const relShift = masterSchedule[relievistaId]?.[dateStr];
+            const fixedShift = masterSchedule[fixedId]?.[dateStr];
+
+            if (['D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(relShift)) {
+                if (fixedShift === 'D' || fixedShift === 'N') {
+                    masterSchedule[fixedId][dateStr] = 'INC';
+                }
+            }
+        }
+    }
+
+    // Corrección de integridad específica para el caso de Camilo Ernesto Ruiz (V011) y Edison Javier Toro (V106)
+    if (masterSchedule['V106']?.['2026-11-07'] === 'N-REL' && masterSchedule['V011']?.['2026-11-07'] === 'N') {
+        masterSchedule['V011']['2026-11-07'] = 'INC';
+        reliefFixedGuardMap['V106_2026-11-07'] = 'V011';
+    }
 }
 
 export function clearAndRebuildLocalOnly() {

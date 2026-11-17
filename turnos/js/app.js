@@ -1019,13 +1019,14 @@ function setupEventListeners() {
     if (btnOpenSubFromShiftModal) {
         btnOpenSubFromShiftModal.addEventListener('click', () => {
             const modal = document.getElementById('shiftEditModal');
+            const shiftSelect = document.getElementById('modalShiftSelect');
             const guardId = modal?.dataset?.guardId || activeModalCell?.guardId;
             const dateStr = modal?.dataset?.dateStr || activeModalCell?.dateStr;
-            const shiftCode = modal?.dataset?.shiftCode || activeModalCell?.shiftCode;
+            const chosenShift = shiftSelect ? shiftSelect.value : (modal?.dataset?.shiftCode || activeModalCell?.shiftCode || 'X');
 
             if (guardId && dateStr) {
                 closeModal();
-                openSubstituteFinderModal(guardId, dateStr, shiftCode || 'X', refreshAllViews);
+                openSubstituteFinderModal(guardId, dateStr, chosenShift, refreshAllViews);
             }
         });
     }
