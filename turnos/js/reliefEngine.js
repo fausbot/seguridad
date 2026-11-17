@@ -37,31 +37,22 @@ export function isFixedGuardRestCovered(guard, dateStr) {
     if (!guard || guard.type !== 'FIJO') return true;
 
     const contract = contractsState.find(c => c.id === guard.contractId);
-    let postPattern = contract ? (contract.defaultRotationPattern || '2D-2N-2X') : '2D-2N-2X';
+    let postPattern = guard.rotationPattern || (contract ? (contract.defaultRotationPattern || '2D-2N-2X') : '2D-2N-2X');
     if (guard.postId && contract && contract.posts) {
         const foundP = contract.posts.find(p => typeof p === 'object' ? p.id === guard.postId : p === guard.postId);
         if (foundP && typeof foundP === 'object') postPattern = foundP.rotationPattern || postPattern;
     }
 
-    // 1. Verificar si algún relievista/comodín tiene turno de reemplazo asignado este dateStr para este vigilante
+    // 1. Si algún relievista/comodín tiene turno de reemplazo asignado directamente para este vigilante
     for (const relGuard of guardsState) {
-        const sch = masterSchedule[relGuard.id] || {};
-        const shift = sch[dateStr];
-        if (['D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(shift)) {
-            const fixedTargetId = reliefFixedGuardMap[`${relGuard.id}_${dateStr}`];
-            const contractTargetId = reliefContractMap[`${relGuard.id}_${dateStr}`];
-
-            if (fixedTargetId === guard.id) return true;
-            if (!fixedTargetId && contractTargetId === guard.contractId) return true;
+        if (relGuard.type === 'RELIEVISTA') {
+            const sch = masterSchedule[relGuard.id] || {};
+            const shift = sch[dateStr];
+            if (['D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(shift)) {
+                const fixedTargetId = reliefFixedGuardMap[`${relGuard.id}_${dateStr}`];
+                if (fixedTargetId === guard.id) return true;
+            }
         }
-    }
-
-    const samePostFixed = getSamePostGuards(guard);
-    const activeShifts = samePostFixed.map(g => masterSchedule[g.id] ? masterSchedule[g.id][dateStr] : 'X');
-
-    // Si algún compañero del mismo puesto tiene doblaje 24h (D24 o N24) ese día, cubre Día y Noche
-    if (activeShifts.includes('D24') || activeShifts.includes('N24')) {
-        return true;
     }
 
     // 2. Esquemas SOLO_DIA o SOLO_NOCHE (1 solo fijo por puesto): su descanso requiere comodín obligatoriamente
@@ -69,19 +60,47 @@ export function isFixedGuardRestCovered(guard, dateStr) {
         return false;
     }
 
-    // 3. En 4D-4N-2X (4x4x2 con 2 fijos por puesto 24h): cada descanso requiere comodín salvo que haya D y N cubiertos
-    if (postPattern === '4D-4N-2X') {
-        const hasDay = activeShifts.includes('D');
-        const hasNight = activeShifts.includes('N');
-        return (hasDay && hasNight);
-    }
+    // 3. Evaluar cobertura total del puesto 24/7 (Fijos trabajando + Comodines cubriendo novedades de compañeros)
+    const samePostFixed = getSamePostGuards(guard);
+    const samePostFixedIds = new Set(samePostFixed.map(g => g.id));
+    samePostFixedIds.add(guard.id);
 
-    // 4. En 2D-2N-2X (3 fijos por puesto 24h): el puesto está cubierto si los otros fijos del puesto cubren D y N
-    if (postPattern === '2D-2N-2X') {
-        const hasDay = activeShifts.includes('D');
-        const hasNight = activeShifts.includes('N');
-        if (hasDay && hasNight) return true;
-        return false;
+    let hasDay = false;
+    let hasNight = false;
+
+    // A) Revisar turnos de fijos del puesto
+    samePostFixed.forEach(g => {
+        const s = masterSchedule[g.id]?.[dateStr] || 'X';
+        if (s === 'D') hasDay = true;
+        if (s === 'N') hasNight = true;
+        if (s === 'D24' || s === 'N24') {
+            hasDay = true;
+            hasNight = true;
+        }
+    });
+
+    // B) Revisar comodines asignados a relevar a CUALQUIER compañero de este puesto en esta fecha
+    guardsState.forEach(relGuard => {
+        if (relGuard.type === 'RELIEVISTA') {
+            const sch = masterSchedule[relGuard.id] || {};
+            const shift = sch[dateStr];
+            if (['D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(shift)) {
+                const fixedTargetId = reliefFixedGuardMap[`${relGuard.id}_${dateStr}`];
+                const contractTargetId = reliefContractMap[`${relGuard.id}_${dateStr}`];
+
+                if (fixedTargetId && samePostFixedIds.has(fixedTargetId)) {
+                    if (shift === 'D-REL' || shift === 'IN-D-REL') hasDay = true;
+                    if (shift === 'N-REL' || shift === 'IN-N-REL') hasNight = true;
+                } else if (!fixedTargetId && contractTargetId === guard.contractId) {
+                    if (shift === 'D-REL' || shift === 'IN-D-REL') hasDay = true;
+                    if (shift === 'N-REL' || shift === 'IN-N-REL') hasNight = true;
+                }
+            }
+        }
+    });
+
+    if (hasDay && hasNight) {
+        return true;
     }
 
     return false;
