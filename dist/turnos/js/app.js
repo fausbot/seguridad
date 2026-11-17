@@ -59,6 +59,7 @@ import {
 
 import {
     populateContractDropdowns,
+    populatePostFilterDropdown,
     createPostInputRow,
     getPostsFromContainer,
     updateCalcSummary,
@@ -98,6 +99,7 @@ export {
     deleteGuard,
     openSwapGuardsModal,
     openSubstituteFinderModal,
+    populatePostFilterDropdown,
     syncReliefShiftsForGuard,
     shiftGuardScheduleForward,
     recalculateGuardRotationFromDate,

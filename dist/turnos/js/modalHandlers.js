@@ -17,9 +17,11 @@ import {
     currentYear,
     currentMonth,
     selectedContractFilter,
+    selectedPostFilter,
     activeModalCell,
     currentEditingGuardId,
     setSelectedContractFilter,
+    setSelectedPostFilter,
     setActiveModalCell,
     setCurrentGuardModalMode,
     setCurrentEditingGuardId,
@@ -92,6 +94,7 @@ export function populateContractDropdowns(onRefresh) {
     if (multiSelectOptions) multiSelectOptions.innerHTML = multiHTML;
 
     updateMultiSelectLabel();
+    populatePostFilterDropdown(onRefresh);
 
     if (multiSelectOptions) {
         multiSelectOptions.querySelectorAll('input[type="checkbox"]').forEach(cb => {
@@ -106,9 +109,106 @@ export function populateContractDropdowns(onRefresh) {
                     setSelectedContractFilter(checkedIds);
                 }
                 updateMultiSelectLabel();
+                populatePostFilterDropdown(onRefresh);
                 if (typeof onRefresh === 'function') onRefresh();
             });
         });
+    }
+
+    const postSelect = document.getElementById('filterPostSelect');
+    if (postSelect && !postSelect.dataset.listenerAttached) {
+        postSelect.dataset.listenerAttached = 'true';
+        postSelect.addEventListener('change', (e) => {
+            setSelectedPostFilter(e.target.value);
+            if (typeof onRefresh === 'function') onRefresh();
+        });
+    }
+}
+
+export function populatePostFilterDropdown() {
+    const postSelect = document.getElementById('filterPostSelect');
+    if (!postSelect) return;
+
+    const activeContracts = contractsState.filter(c => c.id !== 'RELIEVISTA' && isContractSelected(c.id));
+    let optionsHTML = '';
+    const availablePostIds = new Set();
+
+    if (selectedContractFilter === 'NONE' || activeContracts.length === 0) {
+        if (isContractSelected('RELIEVISTA')) {
+            optionsHTML = `<option value="ALL">📍 Todos los Puestos</option>
+                           <option value="COMODINES" selected>🛡️ Solo Pool Comodines</option>`;
+            availablePostIds.add('COMODINES');
+        } else {
+            optionsHTML = `<option value="ALL">📍 Sin sedes seleccionadas</option>`;
+        }
+        postSelect.innerHTML = optionsHTML;
+        postSelect.disabled = !isContractSelected('RELIEVISTA');
+        if (!availablePostIds.has(selectedPostFilter)) {
+            setSelectedPostFilter('ALL');
+        }
+        return;
+    }
+
+    postSelect.disabled = false;
+
+    // Caso A: Una sola sede seleccionada (ej. Finca La Gloria)
+    if (activeContracts.length === 1) {
+        const c = activeContracts[0];
+        const posts = (c.posts && Array.isArray(c.posts) && c.posts.length > 0)
+            ? c.posts
+            : [{ id: `${c.id}_P1`, name: 'Portería Principal', rotationPattern: c.defaultRotationPattern || '2D-2N-2X' }];
+
+        optionsHTML += `<option value="ALL">📍 Todos los Puestos (${posts.length})</option>`;
+
+        posts.forEach((p, idx) => {
+            const pId = typeof p === 'object' && p !== null ? (p.id || p.name) : (p || `Puesto ${idx + 1}`);
+            const pName = typeof p === 'object' && p !== null ? (p.name || p.id) : (p || `Puesto ${idx + 1}`);
+            const pattern = typeof p === 'object' && p.rotationPattern ? p.rotationPattern : (c.defaultRotationPattern || '2D-2N-2X');
+            const schemeName = ROTATION_SCHEMES[pattern]?.name || pattern;
+
+            availablePostIds.add(pId);
+            const isSelected = selectedPostFilter === pId ? 'selected' : '';
+            optionsHTML += `<option value="${pId}" ${isSelected}>📍 ${pName} [${schemeName}]</option>`;
+        });
+    } else {
+        // Caso B: Múltiples sedes seleccionadas o "Todas las Sedes"
+        let totalPostsCount = 0;
+        let optgroupsHTML = '';
+
+        activeContracts.forEach(c => {
+            const posts = (c.posts && Array.isArray(c.posts) && c.posts.length > 0)
+                ? c.posts
+                : [{ id: `${c.id}_P1`, name: 'Portería Principal', rotationPattern: c.defaultRotationPattern || '2D-2N-2X' }];
+            totalPostsCount += posts.length;
+
+            optgroupsHTML += `<optgroup label="🏢 ${c.name}">`;
+            posts.forEach((p, idx) => {
+                const pId = typeof p === 'object' && p !== null ? (p.id || p.name) : (p || `Puesto ${idx + 1}`);
+                const pName = typeof p === 'object' && p !== null ? (p.name || p.id) : (p || `Puesto ${idx + 1}`);
+                availablePostIds.add(pId);
+                const isSelected = selectedPostFilter === pId ? 'selected' : '';
+                optgroupsHTML += `<option value="${pId}" ${isSelected}>📍 ${pName} (${c.name.split(' ')[0]})</option>`;
+            });
+            optgroupsHTML += `</optgroup>`;
+        });
+
+        optionsHTML += `<option value="ALL">📍 Todos los Puestos (${totalPostsCount})</option>`;
+        optionsHTML += optgroupsHTML;
+    }
+
+    if (isContractSelected('RELIEVISTA')) {
+        availablePostIds.add('COMODINES');
+        const isSelected = selectedPostFilter === 'COMODINES' ? 'selected' : '';
+        optionsHTML += `<option value="COMODINES" ${isSelected}>🛡️ Solo Pool Comodines</option>`;
+    }
+
+    postSelect.innerHTML = optionsHTML;
+
+    if (selectedPostFilter !== 'ALL' && !availablePostIds.has(selectedPostFilter)) {
+        setSelectedPostFilter('ALL');
+        postSelect.value = 'ALL';
+    } else {
+        postSelect.value = selectedPostFilter;
     }
 }
 

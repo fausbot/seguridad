@@ -28,6 +28,7 @@ export let contractsState = JSON.parse(JSON.stringify(INITIAL_CONTRACTS));
 export let currentYear = 2026;
 export let currentMonth = new Date().getMonth(); // 0 = Enero ... 11 = Diciembre
 export let selectedContractFilter = 'ALL';
+export let selectedPostFilter = 'ALL';
 export let activeTab = 'ROSTER';
 
 export let activeModalCell = { guardId: null, dateStr: null, shiftCode: null };
@@ -55,6 +56,7 @@ let _lastBackupMinute = -1;
 export function setCurrentYear(val) { currentYear = Number(val); }
 export function setCurrentMonth(val) { currentMonth = Number(val); }
 export function setSelectedContractFilter(val) { selectedContractFilter = val; }
+export function setSelectedPostFilter(val) { selectedPostFilter = val; }
 export function setActiveTab(val) { activeTab = val; }
 export function setActiveModalCell(val) { activeModalCell = val; }
 export function setPendingDisplacement(val) { pendingDisplacement = val; }
@@ -651,6 +653,58 @@ export function isContractSelected(contractId) {
         return selectedContractFilter.includes(contractId);
     }
     return selectedContractFilter === contractId;
+}
+
+export function getGuardPostId(guard) {
+    if (!guard) return '';
+    if (typeof guard.postId === 'object' && guard.postId !== null) {
+        return guard.postId.id || guard.postId.name || '';
+    }
+    if (typeof guard.postId === 'string' && guard.postId.trim()) {
+        return guard.postId.trim();
+    }
+    if (guard.type === 'FIJO' && guard.contractId && guard.contractId !== 'RELIEVISTA') {
+        const contract = contractsState.find(c => c.id === guard.contractId);
+        if (contract && contract.posts && contract.posts.length > 0) {
+            const fixedInContract = guardsState.filter(g => g.contractId === contract.id && g.type === 'FIJO');
+            const guardIndexInContract = fixedInContract.findIndex(g => g.id === guard.id);
+            const pIdx = guardIndexInContract >= 0 ? Math.floor(guardIndexInContract / 3) % contract.posts.length : 0;
+            const rawP = contract.posts[pIdx];
+            return (typeof rawP === 'object' && rawP !== null) ? (rawP.id || rawP.name) : (rawP || `Puesto ${pIdx + 1}`);
+        }
+    }
+    return '';
+}
+
+export function isPostSelected(postId) {
+    if (!selectedPostFilter || selectedPostFilter === 'ALL') return true;
+    return selectedPostFilter === postId;
+}
+
+export function isGuardInSelectedPost(guard, dateRange = null) {
+    if (!selectedPostFilter || selectedPostFilter === 'ALL') return true;
+    if (selectedPostFilter === 'COMODINES') {
+        return guard.type === 'RELIEVISTA';
+    }
+    if (guard.type === 'FIJO') {
+        const pId = getGuardPostId(guard);
+        return pId === selectedPostFilter;
+    }
+    if (guard.type === 'RELIEVISTA') {
+        if (!dateRange || !Array.isArray(dateRange)) return false;
+        for (const item of dateRange) {
+            const dateStr = item.dateStr || item;
+            const targetFixedId = reliefFixedGuardMap[`${guard.id}_${dateStr}`];
+            if (targetFixedId) {
+                const fixedGuard = guardsState.find(x => x.id === targetFixedId);
+                if (fixedGuard && getGuardPostId(fixedGuard) === selectedPostFilter) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    return false;
 }
 
 export function getDateRangeArray() {

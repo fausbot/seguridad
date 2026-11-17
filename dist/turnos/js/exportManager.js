@@ -8,7 +8,9 @@ import {
     currentYear,
     currentMonth,
     selectedContractFilter,
+    selectedPostFilter,
     isContractSelected,
+    isGuardInSelectedPost,
     reliefContractMap,
     guardDailyContractMap,
     getDateRangeArray
@@ -55,6 +57,10 @@ export function exportToExcel() {
                 }
                 return false;
             });
+        }
+
+        if (selectedPostFilter !== 'ALL') {
+            guardsToExport = guardsToExport.filter(g => isGuardInSelectedPost(g, dateRange));
         }
 
         guardsToExport.forEach(guard => {

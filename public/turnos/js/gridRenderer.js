@@ -16,10 +16,12 @@ import {
     currentYear,
     currentMonth,
     selectedContractFilter,
+    selectedPostFilter,
     desiredReliefPoolSize,
     directorySearchQuery,
     setDirectorySearchQuery,
     isContractSelected,
+    isGuardInSelectedPost,
     getDateRangeArray,
     getGuardsNeededForContract
 } from './stateManager.js';
@@ -121,6 +123,10 @@ export function renderRosterGrid(onCellClick) {
         });
     }
 
+    if (selectedPostFilter !== 'ALL') {
+        filteredGuards = filteredGuards.filter(g => isGuardInSelectedPost(g, dateRange));
+    }
+
     let allDisplayGuards = [...filteredGuards];
 
     // Filas vacantes por cada fijo faltante
@@ -139,7 +145,12 @@ export function renderRosterGrid(onCellClick) {
                 const slotIndex = assignedFixed.length + k;
                 const postIdx = Math.floor(slotIndex / 3) % postsList.length;
                 const postObj = postsList[postIdx];
+                const postPId = (typeof postObj === 'object' && postObj !== null) ? (postObj.id || postObj.name) : (postObj || `Puesto ${postIdx + 1}`);
                 const postName = (typeof postObj === 'object' && postObj !== null) ? (postObj.name || postObj.id) : (postObj || `Puesto ${postIdx + 1}`);
+
+                if (selectedPostFilter !== 'ALL' && selectedPostFilter !== postPId) {
+                    continue;
+                }
 
                 allDisplayGuards.push({
                     id: `VACANTE_${contract.id}_${k}`,
@@ -458,7 +469,15 @@ export function renderPayrollReport() {
             <tbody>
     `;
 
-    guardsState.forEach(guard => {
+    const activePayrollGuards = guardsState.filter(g => {
+        if (!isContractSelected(g.contractId)) {
+            if (g.type !== 'RELIEVISTA' || !isContractSelected('RELIEVISTA')) return false;
+        }
+        if (selectedPostFilter !== 'ALL' && !isGuardInSelectedPost(g, dateRange)) return false;
+        return true;
+    });
+
+    activePayrollGuards.forEach(guard => {
         const contract = contractsState.find(c => c.id === guard.contractId) || { name: 'Sin Asignar' };
         const sch = masterSchedule[guard.id] || {};
         const p = calculateGuardPayroll(guard, sch, currentYear, currentMonth, dateRange);
@@ -547,6 +566,10 @@ export function renderGuardsDirectory(callbacks = {}) {
             }
             return false;
         });
+    }
+
+    if (selectedPostFilter !== 'ALL') {
+        baseGuards = baseGuards.filter(g => isGuardInSelectedPost(g));
     }
 
     let displayGuards = [...baseGuards];
