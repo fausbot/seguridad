@@ -12,10 +12,6 @@ service cloud.firestore {
         ('admin' in request.auth.token && request.auth.token.admin == true);
     }
 
-    function isOwner(usuario) {
-      return signedIn() && request.auth.token.email != null && request.auth.token.email == usuario;
-    }
-
     // ─── 1. LICENCIAS ──────────────────────────────────────────────────────────
     // Lectura pública necesaria para validar la app antes del login.
     // Escritura blindada: Exclusiva del Administrador con token válido.

@@ -32,7 +32,6 @@ import {
 } from './stateManager.js';
 import {
     syncReliefShiftsForGuard,
-    analyzeDoubleShiftContext,
     executeDoubleShiftChain,
     getSamePostGuards,
     getNextDateStr
@@ -1263,14 +1262,60 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
     if (subModal) subModal.classList.add('active');
 }
 
-export function populateDoubleShiftPanel(guardId, dateStr, doubleCode = 'D24') {
+export function repopulateReliefSelector(doublingGuardId, dateStr) {
+    const reliefSel = document.getElementById('doubleReliefGuardSelect');
+    if (!reliefSel) return;
+
+    const doublingGuard = guardsState.find(g => g.id === doublingGuardId);
+    if (!doublingGuard) return;
+
+    const samePostGuards = getSamePostGuards(doublingGuard);
+    const nextDateStr = getNextDateStr(dateStr, 1);
+    const rawNextShift = masterSchedule[doublingGuard.id]?.[nextDateStr] || 'D';
+    const originalNextShift = (rawNextShift === 'N' || rawNextShift === 'N-REL') ? 'N' : 'D';
+
+    const absentId = document.getElementById('doubleAbsentGuardSelect')?.value;
+
+    let reliefHtml = '';
+    const recommendedPartners = samePostGuards.filter(g => g.id !== absentId);
+    if (recommendedPartners.length > 0) {
+        reliefHtml += `<optgroup label="👥 Compañeros Fijos del Puesto (Recomendado)">`;
+        recommendedPartners.forEach((g, idx) => {
+            const nextS = masterSchedule[g.id]?.[nextDateStr] || 'X';
+            reliefHtml += `<option value="${g.id}" ${idx === 0 ? 'selected' : ''}>🔄 ${g.name} (Estaba en '${nextS}' mañana ${nextDateStr})</option>`;
+        });
+        reliefHtml += `</optgroup>`;
+    }
+
+    const reliefCandidates = findBestReliefCandidates(
+        nextDateStr,
+        originalNextShift === 'N' ? 'N-REL' : 'D-REL',
+        guardsState,
+        masterSchedule,
+        doublingGuard.id,
+        reliefFixedGuardMap
+    );
+
+    if (reliefCandidates.length > 0) {
+        reliefHtml += `<optgroup label="🛡️ Comodines / Relievistas Disponibles">`;
+        reliefCandidates.forEach(c => {
+            const isSelected = recommendedPartners.length === 0 && c.guard.id === reliefCandidates[0].guard.id;
+            reliefHtml += `<option value="${c.guard.id}" ${isSelected ? 'selected' : ''}>🛡️ ${c.guard.name} (${c.weeklyHours}h sem.)</option>`;
+        });
+        reliefHtml += `</optgroup>`;
+    }
+
+    reliefSel.innerHTML = reliefHtml;
+}
+
+export function populateDoubleShiftPanel(clickedGuardId, dateStr, doubleCode = 'D24') {
     const panel = document.getElementById('doubleShiftChainPanel');
+    const doublingSel = document.getElementById('doubleDoublingGuardSelect');
     const absentSel = document.getElementById('doubleAbsentGuardSelect');
     const noveltySel = document.getElementById('doubleAbsentNoveltySelect');
-    const reliefSel = document.getElementById('doubleReliefGuardSelect');
     const updateAllCheck = document.getElementById('doubleUpdateAllShiftsCheck');
 
-    if (!panel || !absentSel || !reliefSel) return;
+    if (!panel || !absentSel) return;
 
     const isDouble = (doubleCode === 'D24' || doubleCode === 'N24');
     if (!isDouble) {
@@ -1279,66 +1324,89 @@ export function populateDoubleShiftPanel(guardId, dateStr, doubleCode = 'D24') {
     }
 
     panel.style.display = 'block';
-    const ctx = analyzeDoubleShiftContext(guardId, dateStr, doubleCode);
-    if (!ctx) return;
 
-    // 1. Poblar selector del compañero ausente
+    const clickedGuard = guardsState.find(g => g.id === clickedGuardId);
+    if (!clickedGuard) return;
+
+    const samePostGuards = getSamePostGuards(clickedGuard);
+    const allPostGuards = [clickedGuard, ...samePostGuards];
+
+    // Lógica inteligente de detección de roles:
+    // Si el usuario abrió la celda de un vigilante que tenía 'N' (o novedad) y se va a doblar alguien que venía de 'D' (D24):
+    // El compañero que tenía 'D' hoy es el que TRABAJA 24h, y el de la celda abierta (que no llegó a relevar) es el AUSENTE.
+    const clickedShift = masterSchedule[clickedGuard.id]?.[dateStr] || 'D';
+
+    let defaultDoublingId = clickedGuard.id;
+    let defaultAbsentId = 'NONE';
+
+    // Buscar compañero que estaba en el turno anterior / opuesto hoy
+    const oppositeShiftNeeded = (doubleCode === 'D24') ? 'D' : 'N';
+    const missingShiftExpected = (doubleCode === 'D24') ? 'N' : 'D';
+
+    if (clickedShift === missingShiftExpected || NOVELTIES_CATALOG[clickedShift]) {
+        // La celda abierta corresponde al compañero que NO vino / faltó
+        defaultAbsentId = clickedGuard.id;
+        const workerInService = samePostGuards.find(g => masterSchedule[g.id]?.[dateStr] === oppositeShiftNeeded);
+        if (workerInService) {
+            defaultDoublingId = workerInService.id;
+        } else if (samePostGuards.length > 0) {
+            defaultDoublingId = samePostGuards[0].id;
+        }
+    } else {
+        // La celda abierta corresponde al vigilante que estaba trabajando y se queda (se dobla)
+        defaultDoublingId = clickedGuard.id;
+        const absentCandidate = samePostGuards.find(g => {
+            const s = masterSchedule[g.id]?.[dateStr];
+            return s === missingShiftExpected || Boolean(NOVELTIES_CATALOG[s]);
+        }) || samePostGuards[0];
+        if (absentCandidate) defaultAbsentId = absentCandidate.id;
+    }
+
+    // 1. Poblar selector del vigilante que se dobla (Trabaja 24 horas)
+    if (doublingSel) {
+        let doublingHtml = '';
+        allPostGuards.forEach(g => {
+            const s = masterSchedule[g.id]?.[dateStr] || 'X';
+            const isSelected = g.id === defaultDoublingId;
+            doublingHtml += `<option value="${g.id}" ${isSelected ? 'selected' : ''}>⚡ ${g.name} (Turno hoy: '${s}')</option>`;
+        });
+        doublingSel.innerHTML = doublingHtml;
+    }
+
+    // 2. Poblar selector del compañero ausente (que no llegó)
     let absentHtml = '';
-    ctx.samePostGuards.forEach(g => {
+    allPostGuards.forEach(g => {
         const s = masterSchedule[g.id]?.[dateStr] || 'X';
-        const isSelected = ctx.absentGuard && ctx.absentGuard.id === g.id;
-        absentHtml += `<option value="${g.id}" ${isSelected ? 'selected' : ''}>👤 ${g.name} (Tenía turno '${s}' hoy)</option>`;
+        const isSelected = g.id === defaultAbsentId;
+        absentHtml += `<option value="${g.id}" ${isSelected ? 'selected' : ''}>👤 ${g.name} (Turno hoy: '${s}')</option>`;
     });
-    absentHtml += `<option value="NONE" ${ctx.samePostGuards.length === 0 ? 'selected' : ''}>— Sin marcar falta a compañero —</option>`;
+    absentHtml += `<option value="NONE" ${defaultAbsentId === 'NONE' ? 'selected' : ''}>— Sin marcar falta a compañero —</option>`;
     absentSel.innerHTML = absentHtml;
 
-    if (noveltySel && ctx.absentGuard) {
-        const currentAbsentShift = masterSchedule[ctx.absentGuard.id]?.[dateStr];
-        if (NOVELTIES_CATALOG[currentAbsentShift]) {
-            noveltySel.value = currentAbsentShift;
+    if (noveltySel) {
+        if (defaultAbsentId !== 'NONE') {
+            const currentAbsentShift = masterSchedule[defaultAbsentId]?.[dateStr];
+            if (NOVELTIES_CATALOG[currentAbsentShift]) {
+                noveltySel.value = currentAbsentShift;
+            } else {
+                noveltySel.value = 'FAL';
+            }
         } else {
             noveltySel.value = 'FAL';
         }
     }
 
-    // 2. Poblar selector del compañero/comodín que lo reemplaza al día siguiente (nextDateStr)
-    let reliefHtml = '';
-    if (ctx.samePostGuards.length > 0) {
-        reliefHtml += `<optgroup label="👥 Compañeros Fijos del Puesto (Recomendado)">`;
-        ctx.samePostGuards.forEach(g => {
-            const nextS = masterSchedule[g.id]?.[ctx.nextDateStr] || 'X';
-            const isSelected = ctx.reliefPartner && ctx.reliefPartner.id === g.id;
-            reliefHtml += `<option value="${g.id}" ${isSelected ? 'selected' : ''}>🔄 ${g.name} (Estaba en '${nextS}' mañana ${ctx.nextDateStr})</option>`;
-        });
-        reliefHtml += `</optgroup>`;
-    }
+    // 3. Poblar selector de relevo para el día siguiente
+    repopulateReliefSelector(defaultDoublingId, dateStr, doubleCode);
 
-    const reliefCandidates = findBestReliefCandidates(
-        ctx.nextDateStr,
-        ctx.originalNextShift === 'N' ? 'N-REL' : 'D-REL',
-        guardsState,
-        masterSchedule,
-        guardId,
-        reliefFixedGuardMap
-    );
-
-    if (reliefCandidates.length > 0) {
-        reliefHtml += `<optgroup label="🛡️ Comodines / Relievistas Disponibles">`;
-        reliefCandidates.forEach(c => {
-            const isSelected = (!ctx.reliefPartner && c.guard.id === reliefCandidates[0].guard.id);
-            reliefHtml += `<option value="${c.guard.id}" ${isSelected ? 'selected' : ''}>🛡️ ${c.guard.name} (${c.weeklyHours}h sem.)</option>`;
-        });
-        reliefHtml += `</optgroup>`;
-    }
-
-    reliefSel.innerHTML = reliefHtml;
     if (updateAllCheck) updateAllCheck.checked = true;
 
-    updateDoubleShiftPreview(guardId, dateStr, doubleCode);
+    updateDoubleShiftPreview(dateStr, doubleCode);
 }
 
-export function updateDoubleShiftPreview(guardId, dateStr, doubleCode = 'D24') {
+export function updateDoubleShiftPreview(dateStr, doubleCode = 'D24') {
     const previewEl = document.getElementById('doubleChainPreviewSummary');
+    const doublingSel = document.getElementById('doubleDoublingGuardSelect');
     const absentSel = document.getElementById('doubleAbsentGuardSelect');
     const noveltySel = document.getElementById('doubleAbsentNoveltySelect');
     const reliefSel = document.getElementById('doubleReliefGuardSelect');
@@ -1346,7 +1414,8 @@ export function updateDoubleShiftPreview(guardId, dateStr, doubleCode = 'D24') {
 
     if (!previewEl) return;
 
-    const doublingGuard = guardsState.find(g => g.id === guardId);
+    const doublingId = doublingSel ? doublingSel.value : null;
+    const doublingGuard = doublingId ? guardsState.find(g => g.id === doublingId) : null;
     if (!doublingGuard) return;
 
     const nextDateStr = getNextDateStr(dateStr, 1);
@@ -1360,10 +1429,10 @@ export function updateDoubleShiftPreview(guardId, dateStr, doubleCode = 'D24') {
     const desc24 = doubleCode === 'D24' ? '06:00 AM a 06:00 AM (Día + Noche)' : '18:00 PM a 18:00 PM (Noche + Día)';
 
     previewEl.innerHTML = `
-        <div style="font-weight:800; color:#fde047; margin-bottom:0.25rem;">📋 Resumen de Ejecución Automática:</div>
-        <div>1️⃣ <strong>Hoy (${dateStr}):</strong> <strong>${doublingGuard.name}</strong> trabaja 24 horas (<strong>${doubleCode}</strong>: ${desc24})${absentGuard ? ` y <strong>${absentGuard.name}</strong> queda en <strong>${noveltyCode}</strong>.` : '.'}</div>
-        <div>2️⃣ <strong>Mañana (${nextDateStr}):</strong> <strong>${doublingGuard.name}</strong> sale a <strong>🛌 X-DOB</strong> (Descanso obligatorio post-24h).</div>
-        <div>3️⃣ <strong>Relevo (${nextDateStr}):</strong> ${reliefGuard ? `Lo reemplaza <strong>${reliefGuard.name}</strong>${updateAll ? ' y <strong>se actualizan en cadena todos los turnos futuros del puesto</strong> para mantener cobertura 24/7.' : ' (solo por ese día).'}` : 'Sin relevo seleccionado.'}</div>
+        <div style="font-weight:800; color:#fde047; margin-bottom:0.35rem; font-size:0.82rem;">📋 Resumen de Asignación y Relevo 24 Horas:</div>
+        <div style="margin-bottom:0.25rem;">1️⃣ <strong>Hoy (${dateStr}):</strong> <span style="color:#fde047; font-weight:700;">${doublingGuard.name}</span> asume las 24 horas continuas (<strong>${doubleCode}</strong>: ${desc24}).${absentGuard ? ` <span style="color:#fca5a5; font-weight:700;">${absentGuard.name}</span> queda registrado en <strong>${noveltyCode}</strong> por no haber llegado.` : ''}</div>
+        <div style="margin-bottom:0.25rem;">2️⃣ <strong>Mañana (${nextDateStr}):</strong> <span style="color:#67e8f9; font-weight:700;">${doublingGuard.name}</span> descansará obligatoriamente en <strong>🛌 X-DOB</strong> (Descanso compensatorio post-24h).</div>
+        <div>3️⃣ <strong>Relevo (${nextDateStr}):</strong> ${reliefGuard ? `Lo releva <span style="color:#6ee7b7; font-weight:700;">${reliefGuard.name}</span> a la hora del cambio${updateAll ? ' y <strong>se actualizan en cadena los turnos futuros del puesto</strong> para garantizar cobertura 24/7.' : ' (solo por ese día).'}` : 'Sin relevo seleccionado.'}</div>
     `;
 }
 

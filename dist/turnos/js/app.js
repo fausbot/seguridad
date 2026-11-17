@@ -74,6 +74,7 @@ import {
     openSubstituteFinderModal,
     populateDoubleShiftPanel,
     updateDoubleShiftPreview,
+    repopulateReliefSelector,
     closeModal
 } from './modalHandlers.js';
 
@@ -1031,17 +1032,56 @@ function setupEventListeners() {
         });
     }
 
+    // Botón para invertir quién se dobla y quién faltó
+    const btnSwapDoubleRoles = document.getElementById('btnSwapDoubleRoles');
+    if (btnSwapDoubleRoles) {
+        btnSwapDoubleRoles.addEventListener('click', () => {
+            const doublingSel = document.getElementById('doubleDoublingGuardSelect');
+            const absentSel = document.getElementById('doubleAbsentGuardSelect');
+            const shiftSelect = document.getElementById('modalShiftSelect');
+            const modal = document.getElementById('shiftEditModal');
+            const dateStr = modal?.dataset?.dateStr || activeModalCell?.dateStr;
+            const doubleCode = shiftSelect ? shiftSelect.value : 'D24';
+
+            if (doublingSel && absentSel) {
+                const currentDoubling = doublingSel.value;
+                const currentAbsent = absentSel.value;
+                if (currentAbsent && currentAbsent !== 'NONE') {
+                    doublingSel.value = currentAbsent;
+                    absentSel.value = currentDoubling;
+                }
+                if (dateStr) {
+                    repopulateReliefSelector(doublingSel.value, dateStr, doubleCode);
+                    updateDoubleShiftPreview(dateStr, doubleCode);
+                }
+            }
+        });
+    }
+
+    const doublingSelEl = document.getElementById('doubleDoublingGuardSelect');
+    if (doublingSelEl) {
+        doublingSelEl.addEventListener('change', () => {
+            const modal = document.getElementById('shiftEditModal');
+            const shiftSelect = document.getElementById('modalShiftSelect');
+            const dateStr = modal?.dataset?.dateStr || activeModalCell?.dateStr;
+            const doubleCode = shiftSelect ? shiftSelect.value : 'D24';
+            if (dateStr) {
+                repopulateReliefSelector(doublingSelEl.value, dateStr, doubleCode);
+                updateDoubleShiftPreview(dateStr, doubleCode);
+            }
+        });
+    }
+
     ['doubleAbsentGuardSelect', 'doubleAbsentNoveltySelect', 'doubleReliefGuardSelect', 'doubleUpdateAllShiftsCheck'].forEach(id => {
         const el = document.getElementById(id);
         if (el) {
             el.addEventListener('change', () => {
                 const modal = document.getElementById('shiftEditModal');
                 const shiftSelect = document.getElementById('modalShiftSelect');
-                const guardId = modal?.dataset?.guardId || activeModalCell?.guardId;
                 const dateStr = modal?.dataset?.dateStr || activeModalCell?.dateStr;
                 const doubleCode = shiftSelect ? shiftSelect.value : 'D24';
-                if (guardId && dateStr) {
-                    updateDoubleShiftPreview(guardId, dateStr, doubleCode);
+                if (dateStr) {
+                    updateDoubleShiftPreview(dateStr, doubleCode);
                 }
             });
         }
@@ -1069,13 +1109,14 @@ function setupEventListeners() {
             if (!guard) return;
 
             if (newShift === 'D24' || newShift === 'N24') {
+                const doublingId = document.getElementById('doubleDoublingGuardSelect')?.value || guardId;
                 const absentId = document.getElementById('doubleAbsentGuardSelect')?.value || 'NONE';
                 const absentNovelty = document.getElementById('doubleAbsentNoveltySelect')?.value || 'FAL';
                 const reliefId = document.getElementById('doubleReliefGuardSelect')?.value || null;
                 const updateAll = document.getElementById('doubleUpdateAllShiftsCheck')?.checked ?? true;
 
                 executeDoubleShiftChain({
-                    doublingGuardId: guardId,
+                    doublingGuardId: doublingId,
                     dateStr,
                     doubleCode: newShift,
                     absentGuardId: absentId,

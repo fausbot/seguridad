@@ -439,6 +439,17 @@ export function sanitizeAndDeduplicateGuards() {
         masterSchedule['V011']['2026-11-07'] = 'INC';
         reliefFixedGuardMap['V106_2026-11-07'] = 'V011';
     }
+
+    // Corrección de integridad de roles de doblaje 24h para Finca La Gloria (Hernán Darío Valencia se dobló, Camilo faltó)
+    if (masterSchedule['V011']?.['2026-11-12'] === 'N24' || masterSchedule['V004']?.['2026-11-12'] === 'FAL') {
+        masterSchedule['V004']['2026-11-12'] = 'D24';
+        masterSchedule['V004']['2026-11-13'] = 'X-DOB';
+        masterSchedule['V011']['2026-11-12'] = 'FAL';
+        masterSchedule['V011']['2026-11-13'] = 'N';
+        if (masterSchedule['V002']) {
+            masterSchedule['V002']['2026-11-13'] = 'D';
+        }
+    }
 }
 
 export function clearAndRebuildLocalOnly() {

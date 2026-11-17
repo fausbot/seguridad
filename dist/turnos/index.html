@@ -14,7 +14,7 @@
 
     <!-- SheetJS CDN para exportación a Excel -->
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-  <script type="module" crossorigin src="/assets/turnos-COW_Av6d.js"></script>
+  <script type="module" crossorigin src="/assets/turnos-20Cmtvgz.js"></script>
   <link rel="modulepreload" crossorigin href="/assets/index.esm-CiI_1_vr.js">
   <link rel="stylesheet" crossorigin href="/assets/turnos-BVbk7KVH.css">
 <link rel="manifest" href="/manifest.webmanifest"></head>
@@ -304,22 +304,41 @@
             </div>
 
             <!-- Panel Interactivo de Doblaje 24 Horas y Relevo en Cadena -->
-            <div id="doubleShiftChainPanel" style="display:none; background:rgba(30,41,59,0.85); border:1.5px solid rgba(251,191,36,0.55); border-radius:12px; padding:1rem; margin-bottom:1.25rem; box-shadow:0 8px 24px rgba(0,0,0,0.4);">
-                <div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.75rem; border-bottom:1px solid rgba(255,255,255,0.1); padding-bottom:0.5rem;">
-                    <span style="font-size:1.15rem;">⚡</span>
-                    <div>
-                        <div style="font-weight:800; color:#fde047; font-size:0.9rem;">Configuración de Doblaje 24 Horas y Relevo Automático</div>
-                        <div style="font-size:0.74rem; color:#cbd5e1;">El vigilante cubre 24h continuas, sale a descansar y un compañero lo reemplaza actualizando los turnos.</div>
+            <div id="doubleShiftChainPanel" style="display:none; background:rgba(30,41,59,0.92); border:1.5px solid rgba(251,191,36,0.65); border-radius:12px; padding:1.1rem; margin-bottom:1.25rem; box-shadow:0 8px 24px rgba(0,0,0,0.5);">
+                <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:0.75rem; border-bottom:1px solid rgba(255,255,255,0.1); padding-bottom:0.6rem; flex-wrap:wrap; gap:0.5rem;">
+                    <div style="display:flex; align-items:center; gap:0.5rem;">
+                        <span style="font-size:1.3rem;">⚡</span>
+                        <div>
+                            <div style="font-weight:800; color:#fde047; font-size:0.92rem;">Configuración de Doblaje 24 Horas y Relevo en Cadena</div>
+                            <div style="font-size:0.75rem; color:#cbd5e1;">Un vigilante asume el turno doble por ausencia de un compañero y descansa al día siguiente.</div>
+                        </div>
+                    </div>
+                    <button type="button" id="btnSwapDoubleRoles" class="btn btn-secondary" style="font-size:0.75rem; padding:0.3rem 0.65rem; border-color:#fbbf24; color:#fde047; background:rgba(251,191,36,0.12);" title="Intercambiar quién se dobla y quién faltó">
+                        ⇄ Invertir Roles (¿Quién se dobla / Quién faltó?)
+                    </button>
+                </div>
+
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:0.85rem; margin-bottom:0.85rem;">
+                    <!-- Vigilante que se dobla -->
+                    <div style="background:rgba(251,191,36,0.08); border:1px solid rgba(251,191,36,0.3); border-radius:8px; padding:0.65rem;">
+                        <label style="display:block; font-size:0.78rem; font-weight:800; color:#fde047; margin-bottom:0.35rem;">
+                            ⚡ Vigilante que TRABAJA 24 Horas (Se Dobla):
+                        </label>
+                        <select id="doubleDoublingGuardSelect" class="form-select" style="width:100%; font-size:0.82rem; padding:0.45rem 0.6rem; border-color:#fbbf24; font-weight:700; color:#fef08a; background:rgba(0,0,0,0.5);"></select>
+                    </div>
+
+                    <!-- Vigilante ausente -->
+                    <div style="background:rgba(239,68,68,0.08); border:1px solid rgba(239,68,68,0.3); border-radius:8px; padding:0.65rem;">
+                        <label style="display:block; font-size:0.78rem; font-weight:800; color:#fca5a5; margin-bottom:0.35rem;">
+                            🚨 Compañero que NO LLEGÓ (Ausente / Faltó):
+                        </label>
+                        <select id="doubleAbsentGuardSelect" class="form-select" style="width:100%; font-size:0.82rem; padding:0.45rem 0.6rem; border-color:#ef4444; font-weight:700; color:#fca5a5; background:rgba(0,0,0,0.5);"></select>
                     </div>
                 </div>
 
                 <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:0.75rem; margin-bottom:0.75rem;">
                     <div>
-                        <label style="display:block; font-size:0.76rem; font-weight:700; color:#fca5a5; margin-bottom:0.25rem;">1. Compañero que NO llegó al relevo:</label>
-                        <select id="doubleAbsentGuardSelect" class="form-select" style="width:100%; font-size:0.8rem; padding:0.4rem 0.6rem;"></select>
-                    </div>
-                    <div>
-                        <label style="display:block; font-size:0.76rem; font-weight:700; color:#fca5a5; margin-bottom:0.25rem;">Motivo / Novedad del Ausente:</label>
+                        <label style="display:block; font-size:0.76rem; font-weight:700; color:#fca5a5; margin-bottom:0.25rem;">Novedad a registrar en el ausente:</label>
                         <select id="doubleAbsentNoveltySelect" class="form-select" style="width:100%; font-size:0.8rem; padding:0.4rem 0.6rem;">
                             <option value="FAL">FAL - Ausencia Injustificada (No llegó)</option>
                             <option value="INC">INC - Incapacidad Médica</option>
@@ -328,11 +347,10 @@
                             <option value="CAL">CAL - Calamidad Doméstica</option>
                         </select>
                     </div>
-                </div>
-
-                <div style="margin-bottom:0.75rem;">
-                    <label style="display:block; font-size:0.76rem; font-weight:700; color:#6ee7b7; margin-bottom:0.25rem;">2. Compañero que lo reemplaza al terminar las 24h (Día Siguiente):</label>
-                    <select id="doubleReliefGuardSelect" class="form-select" style="width:100%; font-size:0.82rem; padding:0.45rem 0.6rem; border-color:rgba(16,185,129,0.5);"></select>
+                    <div>
+                        <label style="display:block; font-size:0.76rem; font-weight:700; color:#6ee7b7; margin-bottom:0.25rem;">🔄 Compañero/Comodín que releva al día siguiente:</label>
+                        <select id="doubleReliefGuardSelect" class="form-select" style="width:100%; font-size:0.82rem; padding:0.4rem 0.6rem; border-color:rgba(16,185,129,0.5);"></select>
+                    </div>
                 </div>
 
                 <label style="display:flex; align-items:flex-start; gap:0.5rem; background:rgba(59,130,246,0.12); border:1px solid rgba(59,130,246,0.35); border-radius:8px; padding:0.55rem 0.75rem; cursor:pointer; margin-bottom:0.75rem;">
