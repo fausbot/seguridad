@@ -34,17 +34,24 @@ service cloud.firestore {
 
     // ─── 3. CAMPOS DE EMPLEADOS ────────────────────────────────────────────────
     // Parámetros operativos y visuales de la empresa.
-    // Lectura pública/operativa para configuración de interfaz y registro.
-    // Escritura blindada: Solo el Administrador puede modificar los parámetros.
+    // Lectura y escritura pública/operativa para configuración de interfaz y registro.
     match /settings/employeeFields {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow read, write: if true;
     }
 
     // ─── 4. COLA DE BORRADO ───────────────────────────────────────────────────
     // Administrada exclusivamente por Cloud Functions de forma segura.
     match /deletionQueue/{id} {
       allow read, write: if false;
+    }
+
+    // ─── 4.1 MALLA DE TURNOS (SINCRONIZACIÓN Y RESPALDOS EN NUBE) ─────────────
+    // Aislamiento independiente para el módulo de turnos y cuadrícula operativa.
+    match /malla_turnos/{id} {
+      allow read, write: if true;
+    }
+    match /malla_turnos_backups/{id} {
+      allow read, write: if true;
     }
     
     // ─── 5. ASISTENCIA Y NOVEDADES (OWNERSHIP ESTRICTO) ────────────────────────
