@@ -11,7 +11,6 @@ import {
     reliefConflictMap,
     currentYear,
     currentMonth,
-    selectedContractFilter,
     activeTab,
     activeModalCell,
     pendingDisplacement,
@@ -28,26 +27,26 @@ import {
     saveAppState,
     loadAppState,
     initFirestoreSync,
-    clearAndRebuild,
     resetToDefaults,
     executeResetToDefaults,
     deleteGuard,
     ensureContractGuards,
     ensureScheduleForYear,
     getGuardsNeededForContract,
-    isContractSelected,
-    getDateRangeArray,
     parseUserDateInput,
-    syncDateRangeUI
+    syncDateRangeUI,
+    setCustomDateRange,
+    pushUndoSnapshot,
+    undoLastAction,
+    updateUndoButtonUI
 } from './stateManager.js';
 
 import {
-    isFixedGuardRestCovered,
-    getMissingReliefShiftForGuardRest,
     syncReliefShiftsForGuard,
     shiftGuardScheduleForward,
     recalculateGuardRotationFromDate,
-    applyShiftChange
+    applyShiftChange,
+    executeDoubleShiftChain
 } from './reliefEngine.js';
 
 import {
@@ -60,7 +59,6 @@ import {
 
 import {
     populateContractDropdowns,
-    updateMultiSelectLabel,
     createPostInputRow,
     getPostsFromContainer,
     updateCalcSummary,
@@ -69,18 +67,17 @@ import {
     setGuardModalMode,
     populateGuardSearchDropdown,
     loadGuardIntoForm,
-    populateSwapGuardsDropdowns,
     populateSwapGuardSearchList,
     updateSwapPreviewSummary,
     openSwapGuardsModal,
     openSubstituteFinderModal,
-    openShiftModal,
+    populateDoubleShiftPanel,
+    updateDoubleShiftPreview,
     closeModal
 } from './modalHandlers.js';
 
 import { exportToExcel } from './exportManager.js';
 import { generateRotationSchedule } from './scheduler.js';
-import { calculateGuardPayroll } from './payroll.js';
 
 // Re-exportar variables para compatibilidad global
 export {
@@ -162,9 +159,18 @@ function handleCellClick(e) {
     const guardId = e.currentTarget.dataset.guardId;
     const dateStr = e.currentTarget.dataset.date;
     const shiftCode = e.currentTarget.dataset.shift;
+    const isUncovered = e.currentTarget.dataset.isUncovered === 'true';
+    const hasConflict = e.currentTarget.dataset.hasConflict === 'true';
 
     const guard = guardsState.find(g => g.id === guardId);
     if (!guard) return;
+
+    // Si la celda muestra "⚠️ SIN REEMPLAZO" o "⚠️ CONFLICTO" (con la etiqueta "CLICK ASIGNAR"),
+    // abrir DIRECTAMENTE el modal de sugerencia y selección de relievistas/comodines.
+    if (isUncovered || hasConflict) {
+        openSubstituteFinderModal(guardId, dateStr, shiftCode || 'X', refreshAllViews);
+        return;
+    }
 
     setActiveModalCell({ guardId, dateStr, shiftCode });
 
@@ -183,6 +189,7 @@ function handleCellClick(e) {
     if (nameEl) nameEl.innerText = `${guard.name} (${guard.type})`;
     if (dateEl) dateEl.innerText = dateStr;
     if (shiftSelect) shiftSelect.value = shiftCode || 'D';
+    populateDoubleShiftPanel(guardId, dateStr, shiftCode || 'D');
 }
 
 /**
@@ -192,6 +199,8 @@ export function executeGuardSwap(guard1Id, guard2Id, startDay) {
     const g1 = guardsState.find(g => g.id === guard1Id);
     const g2 = guardsState.find(g => g.id === guard2Id);
     if (!g1 || !g2 || g1.id === g2.id) return;
+
+    pushUndoSnapshot(`Intercambio ${g1.name} <-> ${g2.name} (Día ${startDay})`);
 
     const contract1Id = g1.contractId;
     const contract2Id = g2.contractId;
@@ -284,6 +293,10 @@ function setupEventListeners() {
     }
 
     const datePickFrom = document.getElementById('datePickerFrom');
+    const datePickTo = document.getElementById('datePickerTo');
+    const dFromInput = document.getElementById('dateDisplayFrom');
+    const dToInput = document.getElementById('dateDisplayTo');
+
     if (datePickFrom) {
         datePickFrom.addEventListener('change', (e) => {
             const val = e.target.value;
@@ -292,19 +305,21 @@ function setupEventListeners() {
                 const y = parseInt(parts[0]);
                 const m = parseInt(parts[1]) - 1;
                 const d = parts[2];
-                const dFrom = document.getElementById('dateDisplayFrom');
-                if (dFrom) dFrom.value = `${d}/${parts[1]}/${y}`;
+                if (dFromInput) dFromInput.value = `${d}/${parts[1]}/${y}`;
                 if (y !== currentYear || m !== currentMonth) {
                     setCurrentYear(y);
                     setCurrentMonth(m);
                     ensureScheduleForYear(y);
+                }
+                const toVal = datePickTo ? datePickTo.value : null;
+                if (toVal && val <= toVal) {
+                    setCustomDateRange(val, toVal);
                 }
                 refreshAllViews();
             }
         });
     }
 
-    const datePickTo = document.getElementById('datePickerTo');
     if (datePickTo) {
         datePickTo.addEventListener('change', (e) => {
             const val = e.target.value;
@@ -313,12 +328,32 @@ function setupEventListeners() {
                 const y = parseInt(parts[0]);
                 const m = parts[1];
                 const d = parts[2];
-                const dTo = document.getElementById('dateDisplayTo');
-                if (dTo) dTo.value = `${d}/${m}/${y}`;
+                if (dToInput) dToInput.value = `${d}/${m}/${y}`;
+                const fromVal = datePickFrom ? datePickFrom.value : null;
+                if (fromVal && fromVal <= val) {
+                    setCustomDateRange(fromVal, val);
+                }
                 refreshAllViews();
             }
         });
     }
+
+    const handleManualDateTextChange = () => {
+        const parsedFrom = parseUserDateInput(dFromInput ? dFromInput.value : '');
+        const parsedTo = parseUserDateInput(dToInput ? dToInput.value : '');
+        if (parsedFrom && parsedTo && parsedFrom.iso <= parsedTo.iso) {
+            if (datePickFrom) datePickFrom.value = parsedFrom.iso;
+            if (datePickTo) datePickTo.value = parsedTo.iso;
+            setCurrentYear(parsedFrom.year);
+            setCurrentMonth(parsedFrom.month);
+            ensureScheduleForYear(parsedFrom.year);
+            setCustomDateRange(parsedFrom.iso, parsedTo.iso);
+            refreshAllViews();
+        }
+    };
+
+    if (dFromInput) dFromInput.addEventListener('change', handleManualDateTextChange);
+    if (dToInput) dToInput.addEventListener('change', handleManualDateTextChange);
 
     // 2. Filtro Multi-Sedes
     const btnMultiSelect = document.getElementById('btnMultiSelectSedes');
@@ -939,7 +974,76 @@ function setupEventListeners() {
         });
     }
 
-    // 6. Cambio puntual de turnos en celda
+    // 6. Cambio puntual de turnos en celda y Doblaje 24 Horas (D24 / N24)
+    const btnUndo = document.getElementById('btnUndoAction');
+    if (btnUndo) {
+        btnUndo.addEventListener('click', () => {
+            const restored = undoLastAction(refreshAllViews);
+            if (restored) {
+                populateContractDropdowns(refreshAllViews);
+            }
+        });
+    }
+
+    const modalShiftSelect = document.getElementById('modalShiftSelect');
+    if (modalShiftSelect) {
+        modalShiftSelect.addEventListener('change', (e) => {
+            const modal = document.getElementById('shiftEditModal');
+            const guardId = modal?.dataset?.guardId || activeModalCell?.guardId;
+            const dateStr = modal?.dataset?.dateStr || activeModalCell?.dateStr;
+            if (guardId && dateStr) {
+                populateDoubleShiftPanel(guardId, dateStr, e.target.value);
+            }
+        });
+    }
+
+    const btnQuickTriggerDouble24 = document.getElementById('btnQuickTriggerDouble24');
+    if (btnQuickTriggerDouble24) {
+        btnQuickTriggerDouble24.addEventListener('click', () => {
+            const modal = document.getElementById('shiftEditModal');
+            const shiftSelect = document.getElementById('modalShiftSelect');
+            const guardId = modal?.dataset?.guardId || activeModalCell?.guardId;
+            const dateStr = modal?.dataset?.dateStr || activeModalCell?.dateStr;
+            const currentCode = modal?.dataset?.shiftCode || activeModalCell?.shiftCode || 'D';
+            const targetDouble = (currentCode === 'N' || currentCode === 'N24' || currentCode === 'N-REL') ? 'N24' : 'D24';
+            if (shiftSelect) shiftSelect.value = targetDouble;
+            if (guardId && dateStr) {
+                populateDoubleShiftPanel(guardId, dateStr, targetDouble);
+            }
+        });
+    }
+
+    const btnOpenSubFromShiftModal = document.getElementById('btnOpenSubFromShiftModal');
+    if (btnOpenSubFromShiftModal) {
+        btnOpenSubFromShiftModal.addEventListener('click', () => {
+            const modal = document.getElementById('shiftEditModal');
+            const guardId = modal?.dataset?.guardId || activeModalCell?.guardId;
+            const dateStr = modal?.dataset?.dateStr || activeModalCell?.dateStr;
+            const shiftCode = modal?.dataset?.shiftCode || activeModalCell?.shiftCode;
+
+            if (guardId && dateStr) {
+                closeModal();
+                openSubstituteFinderModal(guardId, dateStr, shiftCode || 'X', refreshAllViews);
+            }
+        });
+    }
+
+    ['doubleAbsentGuardSelect', 'doubleAbsentNoveltySelect', 'doubleReliefGuardSelect', 'doubleUpdateAllShiftsCheck'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.addEventListener('change', () => {
+                const modal = document.getElementById('shiftEditModal');
+                const shiftSelect = document.getElementById('modalShiftSelect');
+                const guardId = modal?.dataset?.guardId || activeModalCell?.guardId;
+                const dateStr = modal?.dataset?.dateStr || activeModalCell?.dateStr;
+                const doubleCode = shiftSelect ? shiftSelect.value : 'D24';
+                if (guardId && dateStr) {
+                    updateDoubleShiftPreview(guardId, dateStr, doubleCode);
+                }
+            });
+        }
+    });
+
     const btnSaveShiftChange = document.getElementById('btnSaveShiftChange');
     if (btnSaveShiftChange) {
         btnSaveShiftChange.addEventListener('click', (e) => {
@@ -960,6 +1064,28 @@ function setupEventListeners() {
 
             const guard = guardsState.find(g => g.id === guardId);
             if (!guard) return;
+
+            if (newShift === 'D24' || newShift === 'N24') {
+                const absentId = document.getElementById('doubleAbsentGuardSelect')?.value || 'NONE';
+                const absentNovelty = document.getElementById('doubleAbsentNoveltySelect')?.value || 'FAL';
+                const reliefId = document.getElementById('doubleReliefGuardSelect')?.value || null;
+                const updateAll = document.getElementById('doubleUpdateAllShiftsCheck')?.checked ?? true;
+
+                executeDoubleShiftChain({
+                    doublingGuardId: guardId,
+                    dateStr,
+                    doubleCode: newShift,
+                    absentGuardId: absentId,
+                    absentNoveltyCode: absentNovelty,
+                    reliefGuardId: reliefId,
+                    updateAllFutureShifts: updateAll,
+                    callbacks: {
+                        closeModal,
+                        refreshAllViews
+                    }
+                });
+                return;
+            }
 
             closeModal();
 
@@ -1018,6 +1144,7 @@ function initApp() {
     loadAppState(refreshAllViews);
     populateContractDropdowns(refreshAllViews);
     setupEventListeners();
+    updateUndoButtonUI();
     refreshAllViews();
 
     setTimeout(() => {

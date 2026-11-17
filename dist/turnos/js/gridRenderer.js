@@ -335,9 +335,26 @@ export function renderRosterGrid(onCellClick) {
             }
 
             const hasConflict = reliefConflictMap[`${guard.id}_${dateStr}`];
-            const isUncoveredRest = (guard.type === 'FIJO' && shiftCode === 'X' && !isFixedGuardRestCovered(guard, dateStr));
+            const isUncoveredRest = (guard.type === 'FIJO' && (shiftCode === 'X' || shiftCode === 'X-DOB') && !isFixedGuardRestCovered(guard, dateStr));
 
-            if (guard.type === 'RELIEVISTA' && shiftCode === 'X') {
+            if (shiftCode === 'D24' || shiftCode === 'N24') {
+                const desc24 = shiftCode === 'D24' ? 'Día + Noche (06:00 a 06:00)' : 'Noche + Día (18:00 a 18:00)';
+                cellTitle = `⚡ ${guard.name} — DOBLAJE 24 HORAS (${desc24}) por ausencia de compañero`;
+                labelHTML = `
+                    <div style="line-height:1; padding:0.1rem 0;" title="${cellTitle}">
+                        <div style="font-size:0.62rem; font-weight:800; color:#fde047;">⚡${shiftCode}</div>
+                        <div style="font-size:0.5rem; font-weight:800; color:#fef08a; letter-spacing:0.03em; margin-top:1px;">24 HRS</div>
+                    </div>
+                `;
+            } else if (shiftCode === 'X-DOB' && !isUncoveredRest) {
+                cellTitle = `🛌 ${guard.name} — Descanso Compensatorio Post-Doblaje (tras trabajar 24 horas seguidas)`;
+                labelHTML = `
+                    <div style="line-height:1; padding:0.1rem 0;" title="${cellTitle}">
+                        <div style="font-size:0.56rem; font-weight:800; color:#38bdf8;">🛌 X-DOB</div>
+                        <div style="font-size:0.48rem; font-weight:700; color:#7dd3fc;">POST 24H</div>
+                    </div>
+                `;
+            } else if (guard.type === 'RELIEVISTA' && shiftCode === 'X') {
                 cellTitle = `${guard.name} — DISPONIBLE (Libre para asignación de reemplazo, vacaciones o incapacidad)`;
                 labelHTML = `<span style="font-weight:700; color:#10b981;" title="${cellTitle}">X</span>`;
             } else if (hasConflict) {
@@ -380,7 +397,9 @@ export function renderRosterGrid(onCellClick) {
                          title="${cellTitle}"
                          data-guard-id="${guard.id}" 
                          data-date="${dateStr}" 
-                         data-shift="${shiftCode}">
+                         data-shift="${shiftCode}"
+                         data-is-uncovered="${isUncoveredRest ? 'true' : 'false'}"
+                         data-has-conflict="${hasConflict ? 'true' : 'false'}">
                         ${labelHTML}
                     </div>
                 </td>
@@ -417,6 +436,7 @@ export function renderPayrollReport() {
             • <strong>Jornada Diurna:</strong> 06:00 - 19:00 (7:00 PM)<br>
             • <strong>Jornada Nocturna (Recargo 35%):</strong> 19:00 (7:00 PM) - 06:00 (6:00 AM)<br>
             • <strong>Turno Noche (12h de 18:00 a 06:00):</strong> 1 hora diurna (18:00 - 19:00) + 11 horas de Recargo Nocturno (19:00 - 06:00) evaluando el cambio de día a medianoche.<br>
+            • <strong>Doblaje 24 Horas (D24 / N24):</strong> Contabiliza 24 horas continuas (12h de turno base + 12h liquidadas al 100% como Horas Extras Diurnas/Nocturnas con sus recargos de ley).<br>
             • <strong>Domingos y Festivos:</strong> Diurno 06:00 - 19:00 (175%) y Nocturno 19:00 - 06:00 (210%).
         </div>
         <table class="roster-table" style="font-size:0.85rem;">
@@ -442,6 +462,9 @@ export function renderPayrollReport() {
         const contract = contractsState.find(c => c.id === guard.contractId) || { name: 'Sin Asignar' };
         const sch = masterSchedule[guard.id] || {};
         const p = calculateGuardPayroll(guard, sch, currentYear, currentMonth, dateRange);
+        const doubleBadge = p.doubleShiftsCount > 0
+            ? `<div style="font-size:0.65rem; color:#fbbf24; font-weight:700; margin-top:2px;">⚡ ${p.doubleShiftsCount} Doblaje(s) 24h</div>`
+            : '';
 
         html += `
             <tr>
@@ -451,7 +474,7 @@ export function renderPayrollReport() {
                 </td>
                 <td>${guard.type}</td>
                 <td>${contract.name}</td>
-                <td style="font-weight:700; color:#3b82f6;">${p.totalWorkedHours}h</td>
+                <td style="font-weight:700; color:#3b82f6;">${p.totalWorkedHours}h${doubleBadge}</td>
                 <td style="color:${p.totalRestDays >= 7 ? '#10b981' : '#f59e0b'}; font-weight:700;">${p.totalRestDays} días</td>
                 <td>${p.ordinarias}h</td>
                 <td style="color:#f59e0b; font-weight:600;">${p.hed}h</td>
@@ -698,16 +721,27 @@ export function renderCoverageAudit() {
 
             let dayShiftCount = 0;
             let nightShiftCount = 0;
+            let hasDouble24 = false;
 
             guardsState.forEach(g => {
                 const s = masterSchedule[g.id]?.[dateStr];
                 if (g.contractId === contract.id && g.type === 'FIJO') {
                     if (s === 'D') dayShiftCount++;
                     if (s === 'N') nightShiftCount++;
-                } else if (g.type === 'RELIEVISTA' && ['D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(s)) {
+                    if (s === 'D24' || s === 'N24') {
+                        dayShiftCount++;
+                        nightShiftCount++;
+                        hasDouble24 = true;
+                    }
+                } else if (g.type === 'RELIEVISTA' && ['D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL', 'D24', 'N24'].includes(s)) {
                     if (reliefContractMap[`${g.id}_${dateStr}`] === contract.id) {
                         if (s === 'D-REL' || s === 'IN-D-REL') dayShiftCount++;
                         if (s === 'N-REL' || s === 'IN-N-REL') nightShiftCount++;
+                        if (s === 'D24' || s === 'N24') {
+                            dayShiftCount++;
+                            nightShiftCount++;
+                            hasDouble24 = true;
+                        }
                     }
                 }
             });
@@ -719,7 +753,7 @@ export function renderCoverageAudit() {
             const isDeficit = (dayShiftCount < neededDay) || (!isDayOnly && nightShiftCount < neededNight);
 
             let statusColor = '#10b981';
-            let statusText = '✓ OK';
+            let statusText = hasDouble24 ? '⚡24h OK' : '✓ OK';
 
             if (isDeficit) {
                 statusColor = '#ef4444';

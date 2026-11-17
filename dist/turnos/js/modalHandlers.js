@@ -10,7 +10,6 @@ import {
     contractsState,
     masterSchedule,
     reliefContractMap,
-    guardDailyContractMap,
     guardReliefMap,
     contractReliefMap,
     reliefFixedGuardMap,
@@ -19,21 +18,23 @@ import {
     currentMonth,
     selectedContractFilter,
     activeModalCell,
-    pendingDisplacement,
-    currentGuardModalMode,
     currentEditingGuardId,
     setSelectedContractFilter,
     setActiveModalCell,
-    setPendingDisplacement,
     setCurrentGuardModalMode,
     setCurrentEditingGuardId,
+    pushUndoSnapshot,
     saveAppState,
     isContractSelected,
-    getGuardsNeededForContract,
-    ensureContractGuards,
-    deleteGuard
+    getGuardsNeededForContract
 } from './stateManager.js';
-import { syncReliefShiftsForGuard, applyShiftChange } from './reliefEngine.js';
+import {
+    syncReliefShiftsForGuard,
+    analyzeDoubleShiftContext,
+    executeDoubleShiftChain,
+    getSamePostGuards,
+    getNextDateStr
+} from './reliefEngine.js';
 
 export function closeModal() {
     document.querySelectorAll('.modal, .modal-overlay').forEach(m => m.classList.remove('active'));
@@ -830,7 +831,7 @@ export function updateSwapPreviewSummary() {
     `;
 }
 
-export function openSwapGuardsModal(preselectedGuardId, onRefresh) {
+export function openSwapGuardsModal(preselectedGuardId) {
     const modal = document.getElementById('addGuardModal');
     if (!modal) return;
     modal.classList.add('active');
@@ -854,15 +855,15 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
     } else if (originalShift === 'D') {
         targetReliefCode = 'D-REL';
     } else {
-        let postPattern = contract ? (contract.defaultRotationPattern || '2D-2N-2X') : '2D-2N-2X';
+        let postPattern = guard.rotationPattern || (contract ? (contract.defaultRotationPattern || '2D-2N-2X') : '2D-2N-2X');
         if (guard.postId && contract && contract.posts) {
             const foundP = contract.posts.find(p => typeof p === 'object' ? p.id === guard.postId : p === guard.postId);
             if (foundP && typeof foundP === 'object') postPattern = foundP.rotationPattern || postPattern;
         }
 
-        if (postPattern.startsWith('SOLO_NOCHE')) {
+        if (postPattern.startsWith('SOLO_NOCHE') || postPattern.includes('NOCHE')) {
             targetReliefCode = 'N-REL';
-        } else if (postPattern.startsWith('SOLO_DIA')) {
+        } else if (postPattern.startsWith('SOLO_DIA') || postPattern.includes('DIA')) {
             targetReliefCode = 'D-REL';
         } else {
             const otherGuards = guardsState.filter(g => g.contractId === guard.contractId && g.type === 'FIJO' && g.id !== guard.id && (g.postId === guard.postId || !guard.postId));
@@ -938,6 +939,67 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
         }
     }
 
+    // Opción rápida de Doblaje 24 Horas para cuando un compañero fijo no llega (Novedad)
+    const doubleQuickBox = document.getElementById('doublePartnerQuickBox');
+    if (doubleQuickBox) {
+        if (isNovelty && guard.type === 'FIJO') {
+            const samePost = getSamePostGuards(guard);
+            // Buscar al compañero del puesto que está en turno complementario ese día (ej. tenía D si este faltó a N, o tenía N si este faltó a D)
+            const expectedComplement = (targetReliefCode === 'N-REL') ? 'D' : 'N';
+            let doublingCandidate = samePost.find(g => masterSchedule[g.id]?.[dateStr] === expectedComplement);
+            if (!doublingCandidate && samePost.length > 0) {
+                doublingCandidate = samePost.find(g => ['D', 'N'].includes(masterSchedule[g.id]?.[dateStr])) || samePost[0];
+            }
+
+            if (doublingCandidate) {
+                const candShift = masterSchedule[doublingCandidate.id]?.[dateStr] || expectedComplement;
+                const doubleCode = (candShift === 'N') ? 'N24' : 'D24';
+                const nextDateStr = getNextDateStr(dateStr, 1);
+                const reliefPartner = samePost.find(g => g.id !== doublingCandidate.id) || guard;
+
+                doubleQuickBox.style.display = 'block';
+                doubleQuickBox.innerHTML = `
+                    <div style="background:linear-gradient(135deg, rgba(245,158,11,0.16), rgba(217,119,6,0.1)); border:1.5px solid rgba(251,191,36,0.6); border-radius:10px; padding:0.85rem 1rem; display:flex; align-items:center; justify-content:space-between; gap:0.85rem; flex-wrap:wrap;">
+                        <div style="flex:1; min-width:240px;">
+                            <div style="font-weight:800; color:#fde047; font-size:0.88rem; display:flex; align-items:center; gap:0.4rem; margin-bottom:0.25rem;">
+                                <span>⚡</span> Opción Doblaje de Turno (24 Horas) + Relevo en Cadena
+                            </div>
+                            <div style="font-size:0.76rem; color:#e2e8f0; line-height:1.4;">
+                                <strong>${doublingCandidate.name}</strong> se dobla trabajando 24h (<strong>${doubleCode}</strong>) hoy <strong>${dateStr}</strong>. Mañana (<strong>${nextDateStr}</strong>) pasa a descanso (<strong>🛌 X-DOB</strong>) y lo releva <strong>${reliefPartner.name}</strong> actualizando todos los turnos del puesto.
+                            </div>
+                        </div>
+                        <button type="button" id="btnExecuteQuickDoubleFromSubModal" class="btn btn-primary" style="background:linear-gradient(135deg, #d97706, #f59e0b); border-color:#fbbf24; color:#fff; font-weight:800; font-size:0.8rem; flex-shrink:0;">
+                            ⚡ Doblar 24h y Actualizar Turnos
+                        </button>
+                    </div>
+                `;
+
+                const btnQuickDouble = document.getElementById('btnExecuteQuickDoubleFromSubModal');
+                if (btnQuickDouble) {
+                    btnQuickDouble.addEventListener('click', () => {
+                        executeDoubleShiftChain({
+                            doublingGuardId: doublingCandidate.id,
+                            dateStr,
+                            doubleCode,
+                            absentGuardId: guard.id,
+                            absentNoveltyCode: noveltyCode || 'FAL',
+                            reliefGuardId: reliefPartner.id,
+                            updateAllFutureShifts: true,
+                            callbacks: {
+                                closeModal,
+                                refreshAllViews: onRefresh
+                            }
+                        });
+                    });
+                }
+            } else {
+                doubleQuickBox.style.display = 'none';
+            }
+        } else {
+            doubleQuickBox.style.display = 'none';
+        }
+    }
+
     const candidates = findBestReliefCandidates(dateStr, targetReliefCode, guardsState, masterSchedule, guardId, reliefFixedGuardMap);
     const container = document.getElementById('substitutesListContainer');
 
@@ -1005,6 +1067,9 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
 
                 const scopeMode = isNovelty ? 'SINGLE' : (document.querySelector('input[name="reliefScopeMode"]:checked')?.value || 'SINGLE');
 
+                const subGuardObj = guardsState.find(g => g.id === subId);
+                pushUndoSnapshot(`Asignar Comodín ${subGuardObj ? subGuardObj.name : subId} el ${date}`);
+
                 masterSchedule[subId] = masterSchedule[subId] || {};
 
                 if (scopeMode === 'ALL_RESTS' && targetGuardId) {
@@ -1045,6 +1110,110 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
     if (subModal) subModal.classList.add('active');
 }
 
+export function populateDoubleShiftPanel(guardId, dateStr, doubleCode = 'D24') {
+    const panel = document.getElementById('doubleShiftChainPanel');
+    const absentSel = document.getElementById('doubleAbsentGuardSelect');
+    const noveltySel = document.getElementById('doubleAbsentNoveltySelect');
+    const reliefSel = document.getElementById('doubleReliefGuardSelect');
+    const updateAllCheck = document.getElementById('doubleUpdateAllShiftsCheck');
+
+    if (!panel || !absentSel || !reliefSel) return;
+
+    const isDouble = (doubleCode === 'D24' || doubleCode === 'N24');
+    if (!isDouble) {
+        panel.style.display = 'none';
+        return;
+    }
+
+    panel.style.display = 'block';
+    const ctx = analyzeDoubleShiftContext(guardId, dateStr, doubleCode);
+    if (!ctx) return;
+
+    // 1. Poblar selector del compañero ausente
+    let absentHtml = '';
+    ctx.samePostGuards.forEach(g => {
+        const s = masterSchedule[g.id]?.[dateStr] || 'X';
+        const isSelected = ctx.absentGuard && ctx.absentGuard.id === g.id;
+        absentHtml += `<option value="${g.id}" ${isSelected ? 'selected' : ''}>👤 ${g.name} (Tenía turno '${s}' hoy)</option>`;
+    });
+    absentHtml += `<option value="NONE" ${ctx.samePostGuards.length === 0 ? 'selected' : ''}>— Sin marcar falta a compañero —</option>`;
+    absentSel.innerHTML = absentHtml;
+
+    if (noveltySel && ctx.absentGuard) {
+        const currentAbsentShift = masterSchedule[ctx.absentGuard.id]?.[dateStr];
+        if (NOVELTIES_CATALOG[currentAbsentShift]) {
+            noveltySel.value = currentAbsentShift;
+        } else {
+            noveltySel.value = 'FAL';
+        }
+    }
+
+    // 2. Poblar selector del compañero/comodín que lo reemplaza al día siguiente (nextDateStr)
+    let reliefHtml = '';
+    if (ctx.samePostGuards.length > 0) {
+        reliefHtml += `<optgroup label="👥 Compañeros Fijos del Puesto (Recomendado)">`;
+        ctx.samePostGuards.forEach(g => {
+            const nextS = masterSchedule[g.id]?.[ctx.nextDateStr] || 'X';
+            const isSelected = ctx.reliefPartner && ctx.reliefPartner.id === g.id;
+            reliefHtml += `<option value="${g.id}" ${isSelected ? 'selected' : ''}>🔄 ${g.name} (Estaba en '${nextS}' mañana ${ctx.nextDateStr})</option>`;
+        });
+        reliefHtml += `</optgroup>`;
+    }
+
+    const reliefCandidates = findBestReliefCandidates(
+        ctx.nextDateStr,
+        ctx.originalNextShift === 'N' ? 'N-REL' : 'D-REL',
+        guardsState,
+        masterSchedule,
+        guardId,
+        reliefFixedGuardMap
+    );
+
+    if (reliefCandidates.length > 0) {
+        reliefHtml += `<optgroup label="🛡️ Comodines / Relievistas Disponibles">`;
+        reliefCandidates.forEach(c => {
+            const isSelected = (!ctx.reliefPartner && c.guard.id === reliefCandidates[0].guard.id);
+            reliefHtml += `<option value="${c.guard.id}" ${isSelected ? 'selected' : ''}>🛡️ ${c.guard.name} (${c.weeklyHours}h sem.)</option>`;
+        });
+        reliefHtml += `</optgroup>`;
+    }
+
+    reliefSel.innerHTML = reliefHtml;
+    if (updateAllCheck) updateAllCheck.checked = true;
+
+    updateDoubleShiftPreview(guardId, dateStr, doubleCode);
+}
+
+export function updateDoubleShiftPreview(guardId, dateStr, doubleCode = 'D24') {
+    const previewEl = document.getElementById('doubleChainPreviewSummary');
+    const absentSel = document.getElementById('doubleAbsentGuardSelect');
+    const noveltySel = document.getElementById('doubleAbsentNoveltySelect');
+    const reliefSel = document.getElementById('doubleReliefGuardSelect');
+    const updateAllCheck = document.getElementById('doubleUpdateAllShiftsCheck');
+
+    if (!previewEl) return;
+
+    const doublingGuard = guardsState.find(g => g.id === guardId);
+    if (!doublingGuard) return;
+
+    const nextDateStr = getNextDateStr(dateStr, 1);
+    const absentId = absentSel ? absentSel.value : 'NONE';
+    const absentGuard = (absentId && absentId !== 'NONE') ? guardsState.find(g => g.id === absentId) : null;
+    const noveltyCode = noveltySel ? noveltySel.value : 'FAL';
+    const reliefId = reliefSel ? reliefSel.value : null;
+    const reliefGuard = reliefId ? guardsState.find(g => g.id === reliefId) : null;
+    const updateAll = updateAllCheck ? updateAllCheck.checked : true;
+
+    const desc24 = doubleCode === 'D24' ? '06:00 AM a 06:00 AM (Día + Noche)' : '18:00 PM a 18:00 PM (Noche + Día)';
+
+    previewEl.innerHTML = `
+        <div style="font-weight:800; color:#fde047; margin-bottom:0.25rem;">📋 Resumen de Ejecución Automática:</div>
+        <div>1️⃣ <strong>Hoy (${dateStr}):</strong> <strong>${doublingGuard.name}</strong> trabaja 24 horas (<strong>${doubleCode}</strong>: ${desc24})${absentGuard ? ` y <strong>${absentGuard.name}</strong> queda en <strong>${noveltyCode}</strong>.` : '.'}</div>
+        <div>2️⃣ <strong>Mañana (${nextDateStr}):</strong> <strong>${doublingGuard.name}</strong> sale a <strong>🛌 X-DOB</strong> (Descanso obligatorio post-24h).</div>
+        <div>3️⃣ <strong>Relevo (${nextDateStr}):</strong> ${reliefGuard ? `Lo reemplaza <strong>${reliefGuard.name}</strong>${updateAll ? ' y <strong>se actualizan en cadena todos los turnos futuros del puesto</strong> para mantener cobertura 24/7.' : ' (solo por ese día).'}` : 'Sin relevo seleccionado.'}</div>
+    `;
+}
+
 export function openShiftModal(guardId, dateStr) {
     const guard = guardsState.find(g => g.id === guardId);
     if (!guard) return;
@@ -1061,6 +1230,8 @@ export function openShiftModal(guardId, dateStr) {
     if (shiftSelect) {
         shiftSelect.value = shiftCode || 'D';
     }
+
+    populateDoubleShiftPanel(guardId, dateStr, shiftCode);
 
     const modal = document.getElementById('shiftEditModal');
     if (modal) modal.classList.add('active');

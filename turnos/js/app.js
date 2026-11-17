@@ -159,9 +159,18 @@ function handleCellClick(e) {
     const guardId = e.currentTarget.dataset.guardId;
     const dateStr = e.currentTarget.dataset.date;
     const shiftCode = e.currentTarget.dataset.shift;
+    const isUncovered = e.currentTarget.dataset.isUncovered === 'true';
+    const hasConflict = e.currentTarget.dataset.hasConflict === 'true';
 
     const guard = guardsState.find(g => g.id === guardId);
     if (!guard) return;
+
+    // Si la celda muestra "⚠️ SIN REEMPLAZO" o "⚠️ CONFLICTO" (con la etiqueta "CLICK ASIGNAR"),
+    // abrir DIRECTAMENTE el modal de sugerencia y selección de relievistas/comodines.
+    if (isUncovered || hasConflict) {
+        openSubstituteFinderModal(guardId, dateStr, shiftCode || 'X', refreshAllViews);
+        return;
+    }
 
     setActiveModalCell({ guardId, dateStr, shiftCode });
 
@@ -1000,6 +1009,21 @@ function setupEventListeners() {
             if (shiftSelect) shiftSelect.value = targetDouble;
             if (guardId && dateStr) {
                 populateDoubleShiftPanel(guardId, dateStr, targetDouble);
+            }
+        });
+    }
+
+    const btnOpenSubFromShiftModal = document.getElementById('btnOpenSubFromShiftModal');
+    if (btnOpenSubFromShiftModal) {
+        btnOpenSubFromShiftModal.addEventListener('click', () => {
+            const modal = document.getElementById('shiftEditModal');
+            const guardId = modal?.dataset?.guardId || activeModalCell?.guardId;
+            const dateStr = modal?.dataset?.dateStr || activeModalCell?.dateStr;
+            const shiftCode = modal?.dataset?.shiftCode || activeModalCell?.shiftCode;
+
+            if (guardId && dateStr) {
+                closeModal();
+                openSubstituteFinderModal(guardId, dateStr, shiftCode || 'X', refreshAllViews);
             }
         });
     }

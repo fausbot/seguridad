@@ -397,7 +397,9 @@ export function renderRosterGrid(onCellClick) {
                          title="${cellTitle}"
                          data-guard-id="${guard.id}" 
                          data-date="${dateStr}" 
-                         data-shift="${shiftCode}">
+                         data-shift="${shiftCode}"
+                         data-is-uncovered="${isUncoveredRest ? 'true' : 'false'}"
+                         data-has-conflict="${hasConflict ? 'true' : 'false'}">
                         ${labelHTML}
                     </div>
                 </td>

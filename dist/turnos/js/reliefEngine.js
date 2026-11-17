@@ -9,11 +9,29 @@ import {
     guardReliefMap,
     contractReliefMap,
     reliefConflictMap,
+    pushUndoSnapshot,
     saveAppState
 } from './stateManager.js';
 
+export function getNextDateStr(dateStr, daysToAdd = 1) {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dt = new Date(y, m - 1, d + daysToAdd);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+export function getSamePostGuards(guard) {
+    if (!guard || !guard.contractId || guard.contractId === 'RELIEVISTA') return [];
+    const targetPostId = getGuardPostId(guard);
+    const sameContract = guardsState.filter(g => g.id !== guard.id && g.type === 'FIJO' && g.contractId === guard.contractId);
+    const samePost = sameContract.filter(g => {
+        const pId = getGuardPostId(g);
+        return (!pId || !targetPostId || pId === targetPostId);
+    });
+    return samePost.length > 0 ? samePost : sameContract;
+}
+
 /**
- * Determina si el descanso 'X' de un vigilante fijo está cubierto.
+ * Determina si el descanso 'X' o 'X-DOB' de un vigilante fijo está cubierto.
  */
 export function isFixedGuardRestCovered(guard, dateStr) {
     if (!guard || guard.type !== 'FIJO') return true;
@@ -38,20 +56,28 @@ export function isFixedGuardRestCovered(guard, dateStr) {
         }
     }
 
+    const samePostFixed = getSamePostGuards(guard);
+    const activeShifts = samePostFixed.map(g => masterSchedule[g.id] ? masterSchedule[g.id][dateStr] : 'X');
+
+    // Si algún compañero del mismo puesto tiene doblaje 24h (D24 o N24) ese día, cubre Día y Noche
+    if (activeShifts.includes('D24') || activeShifts.includes('N24')) {
+        return true;
+    }
+
     // 2. Esquemas SOLO_DIA o SOLO_NOCHE (1 solo fijo por puesto): su descanso requiere comodín obligatoriamente
     if (postPattern.startsWith('SOLO_')) {
         return false;
     }
 
-    // 3. En 4D-4N-2X (4x4x2 con 2 fijos por puesto 24h): cada descanso requiere comodín obligatoriamente para cubrir el turno faltante
+    // 3. En 4D-4N-2X (4x4x2 con 2 fijos por puesto 24h): cada descanso requiere comodín salvo que haya D y N cubiertos
     if (postPattern === '4D-4N-2X') {
-        return false;
+        const hasDay = activeShifts.includes('D');
+        const hasNight = activeShifts.includes('N');
+        return (hasDay && hasNight);
     }
 
     // 4. En 2D-2N-2X (3 fijos por puesto 24h): el puesto está cubierto si los otros fijos del puesto cubren D y N
     if (postPattern === '2D-2N-2X') {
-        const samePostFixed = guardsState.filter(g => g.contractId === guard.contractId && g.type === 'FIJO' && g.id !== guard.id && (g.postId === guard.postId || !guard.postId));
-        const activeShifts = samePostFixed.map(g => masterSchedule[g.id] ? masterSchedule[g.id][dateStr] : 'X');
         const hasDay = activeShifts.includes('D');
         const hasNight = activeShifts.includes('N');
         if (hasDay && hasNight) return true;
@@ -246,8 +272,198 @@ export function recalculateGuardRotationFromDate(guard, fromDateStr) {
     syncReliefShiftsForGuard(guard.id);
 }
 
+export function analyzeDoubleShiftContext(guardId, dateStr, doubleCode = 'D24') {
+    const doublingGuard = guardsState.find(g => g.id === guardId);
+    if (!doublingGuard) return null;
+
+    const samePostGuards = getSamePostGuards(doublingGuard);
+    const nextDateStr = getNextDateStr(dateStr, 1);
+
+    // Determinar qué turno tenía el vigilante que se dobla el día siguiente (donde ahora deberá descansar X-DOB)
+    const rawNextShift = masterSchedule[doublingGuard.id]?.[nextDateStr] || 'D';
+    const originalNextShift = (rawNextShift === 'N' || rawNextShift === 'N-REL') ? 'N' : 'D';
+
+    // Identificar al compañero que NO llegó en dateStr:
+    // Si es D24 (estaba en Día y dobla la Noche), el que no llegó es el compañero que tenía Noche ('N' o novedad) hoy.
+    // Si es N24 (estaba en Noche y dobla el Día), el que no llegó es el compañero que tenía Día ('D' o novedad).
+    const missingShiftExpected = (doubleCode === 'D24') ? 'N' : 'D';
+
+    let absentGuard = samePostGuards.find(g => {
+        const s = masterSchedule[g.id]?.[dateStr];
+        return s === missingShiftExpected || Boolean(NOVELTIES_CATALOG[s]);
+    });
+    if (!absentGuard && samePostGuards.length > 0) {
+        absentGuard = samePostGuards[0];
+    }
+
+    // Identificar al compañero de relevo que entrará a reemplazar al vigilante doblado el día siguiente (nextDateStr)
+    // Priorizar al compañero del puesto que estaba descansando ('X') hoy o que no es el ausente
+    let reliefPartner = samePostGuards.find(g => g.id !== (absentGuard ? absentGuard.id : '') && (masterSchedule[g.id]?.[dateStr] === 'X' || masterSchedule[g.id]?.[nextDateStr] === 'X'));
+    if (!reliefPartner) {
+        reliefPartner = samePostGuards.find(g => g.id !== (absentGuard ? absentGuard.id : '')) || absentGuard || null;
+    }
+
+    return {
+        doublingGuard,
+        samePostGuards,
+        absentGuard,
+        reliefPartner,
+        nextDateStr,
+        originalNextShift,
+        missingShiftExpected
+    };
+}
+
+/**
+ * Ejecuta el Doblaje de Turno (24 Horas: D24 o N24), asigna la novedad al compañero que no llegó,
+ * otorga descanso post-doblaje (X-DOB) al vigilante que trabajó 24h y lo reemplaza con el compañero
+ * seleccionado actualizando toda la rotación futura del puesto para mantener cobertura 24/7.
+ */
+export function executeDoubleShiftChain({
+    doublingGuardId,
+    dateStr,
+    doubleCode = 'D24',
+    absentGuardId = 'NONE',
+    absentNoveltyCode = 'FAL',
+    reliefGuardId = null,
+    updateAllFutureShifts = true,
+    callbacks = {}
+}) {
+    const doublingGuard = guardsState.find(g => g.id === doublingGuardId);
+    if (!doublingGuard) return null;
+
+    pushUndoSnapshot(`Doblaje 24h (${doubleCode}) de ${doublingGuard.name} el ${dateStr}`);
+
+    const nextDateStr = getNextDateStr(dateStr, 1);
+    const samePostGuards = getSamePostGuards(doublingGuard);
+    const rawNextShift = masterSchedule[doublingGuard.id]?.[nextDateStr] || 'D';
+    const shiftToReplaceOnNextDay = (rawNextShift === 'N' || rawNextShift === 'N-REL') ? 'N' : 'D';
+
+    // 1. Marcar el turno de 24 horas (D24 o N24) en el vigilante que se dobla
+    masterSchedule[doublingGuard.id] = masterSchedule[doublingGuard.id] || {};
+    masterSchedule[doublingGuard.id][dateStr] = doubleCode;
+
+    // 2. Si hay un compañero que no llegó, marcar su novedad (FAL, INC, PRM, etc.) en dateStr
+    let absentGuard = null;
+    if (absentGuardId && absentGuardId !== 'NONE') {
+        absentGuard = guardsState.find(g => g.id === absentGuardId);
+        if (absentGuard) {
+            masterSchedule[absentGuard.id] = masterSchedule[absentGuard.id] || {};
+            masterSchedule[absentGuard.id][dateStr] = absentNoveltyCode || 'FAL';
+        }
+    }
+
+    // 3. Asignar Descanso Post-Doblaje (X-DOB) al vigilante que trabajó 24h en la fecha siguiente
+    masterSchedule[doublingGuard.id][nextDateStr] = 'X-DOB';
+
+    // 4. Reemplazo a la hora en que debía entrar (nextDateStr) y actualización de todos los turnos futuros
+    const reliefGuard = reliefGuardId ? guardsState.find(g => g.id === reliefGuardId) : null;
+
+    if (reliefGuard && reliefGuard.type === 'RELIEVISTA') {
+        // Si el reemplazo es un Comodín:
+        masterSchedule[reliefGuard.id] = masterSchedule[reliefGuard.id] || {};
+        const relCode = (shiftToReplaceOnNextDay === 'N') ? 'N-REL' : 'D-REL';
+        masterSchedule[reliefGuard.id][nextDateStr] = relCode;
+        reliefFixedGuardMap[`${reliefGuard.id}_${nextDateStr}`] = doublingGuard.id;
+        reliefContractMap[`${reliefGuard.id}_${nextDateStr}`] = doublingGuard.contractId;
+        delete reliefConflictMap[`${doublingGuard.id}_${nextDateStr}`];
+
+        if (updateAllFutureShifts && doublingGuard.type === 'FIJO') {
+            // El vigilante que se dobló descansa X-DOB en nextDateStr y retoma su ciclo después del descanso
+            const afterRestDateStr = getNextDateStr(nextDateStr, 1);
+            recalculateGuardRotationFromDate(doublingGuard, afterRestDateStr);
+            masterSchedule[doublingGuard.id][nextDateStr] = 'X-DOB';
+        }
+    } else if (reliefGuard && reliefGuard.type === 'FIJO') {
+        // Reemplazo con compañero del puesto y actualización en cadena de todos los turnos
+        if (updateAllFutureShifts) {
+            const pattern = doublingGuard.rotationPattern || '2D-2N-2X';
+            const fromDateObj = new Date(nextDateStr + 'T00:00:00');
+            const targetYear = fromDateObj.getFullYear();
+
+            if (pattern === '4D-4N-2X') {
+                // Ciclo de 10 días: 4D-4N-2X
+                const seqDoubled = ['X-DOB', 'X', 'D', 'D', 'D', 'D', 'N', 'N', 'N', 'N'];
+                const seqRelief = shiftToReplaceOnNextDay === 'N'
+                    ? ['N', 'N', 'N', 'N', 'X', 'X', 'D', 'D', 'D', 'D']
+                    : ['D', 'D', 'D', 'D', 'N', 'N', 'N', 'N', 'X', 'X'];
+
+                let curr = new Date(fromDateObj);
+                let idx = 0;
+                while (curr.getFullYear() === targetYear) {
+                    const dKey = `${curr.getFullYear()}-${String(curr.getMonth() + 1).padStart(2, '0')}-${String(curr.getDate()).padStart(2, '0')}`;
+                    masterSchedule[doublingGuard.id][dKey] = idx === 0 ? 'X-DOB' : seqDoubled[idx % 10];
+                    masterSchedule[reliefGuard.id] = masterSchedule[reliefGuard.id] || {};
+                    masterSchedule[reliefGuard.id][dKey] = seqRelief[idx % 10];
+                    idx++;
+                    curr.setDate(curr.getDate() + 1);
+                }
+                syncReliefShiftsForGuard(doublingGuard.id);
+                syncReliefShiftsForGuard(reliefGuard.id);
+            } else {
+                // Ciclo estándar 2D-2N-2X (3 vigilantes fijos en el puesto):
+                // - doublingGuard: Descansa 2 días empezando con X-DOB -> ['X', 'X', 'D', 'D', 'N', 'N']
+                // - reliefGuard: Entra al turno que debía hacer el doblado -> ['D', 'D', 'N', 'N', 'X', 'X'] (o ['N', 'N', 'X', 'X', 'D', 'D'])
+                // - thirdGuard (el tercer compañero del puesto): Toma la fase complementaria para cobertura 24/7 perfecta
+                const seqDoubled = ['X', 'X', 'D', 'D', 'N', 'N'];
+                const seqRelief = shiftToReplaceOnNextDay === 'N'
+                    ? ['N', 'N', 'X', 'X', 'D', 'D']
+                    : ['D', 'D', 'N', 'N', 'X', 'X'];
+                const seqThird = shiftToReplaceOnNextDay === 'N'
+                    ? ['D', 'D', 'N', 'N', 'X', 'X']
+                    : ['N', 'N', 'X', 'X', 'D', 'D'];
+
+                const thirdGuards = samePostGuards.filter(g => g.id !== reliefGuard.id);
+
+                let curr = new Date(fromDateObj);
+                let idx = 0;
+                while (curr.getFullYear() === targetYear) {
+                    const dKey = `${curr.getFullYear()}-${String(curr.getMonth() + 1).padStart(2, '0')}-${String(curr.getDate()).padStart(2, '0')}`;
+                    masterSchedule[doublingGuard.id][dKey] = idx === 0 ? 'X-DOB' : seqDoubled[idx % 6];
+
+                    masterSchedule[reliefGuard.id] = masterSchedule[reliefGuard.id] || {};
+                    masterSchedule[reliefGuard.id][dKey] = seqRelief[idx % 6];
+
+                    thirdGuards.forEach(tg => {
+                        masterSchedule[tg.id] = masterSchedule[tg.id] || {};
+                        masterSchedule[tg.id][dKey] = seqThird[idx % 6];
+                    });
+
+                    idx++;
+                    curr.setDate(curr.getDate() + 1);
+                }
+
+                syncReliefShiftsForGuard(doublingGuard.id);
+                syncReliefShiftsForGuard(reliefGuard.id);
+                thirdGuards.forEach(tg => syncReliefShiftsForGuard(tg.id));
+            }
+        } else {
+            // Solo cubrir el día siguiente puntualmente sin rotar el resto del mes
+            masterSchedule[reliefGuard.id] = masterSchedule[reliefGuard.id] || {};
+            masterSchedule[reliefGuard.id][nextDateStr] = shiftToReplaceOnNextDay;
+        }
+    }
+
+    saveAppState();
+    if (typeof callbacks.closeModal === 'function') callbacks.closeModal();
+    if (typeof callbacks.refreshAllViews === 'function') callbacks.refreshAllViews();
+
+    return {
+        doublingGuard,
+        absentGuard,
+        reliefGuard,
+        dateStr,
+        nextDateStr,
+        doubleCode,
+        shiftToReplaceOnNextDay
+    };
+}
+
 export function applyShiftChange(guardId, dateStr, newShift, applyDisplacement = false, callbacks = {}) {
     const guard = guardsState.find(g => g.id === guardId);
+    if (guard) {
+        pushUndoSnapshot(`Cambio de turno (${newShift}) - ${guard.name} el ${dateStr}`);
+    }
     const isReliefOption = ['D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(newShift);
 
     if (isReliefOption && guard && guard.type === 'FIJO') {

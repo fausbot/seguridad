@@ -253,9 +253,14 @@
             <div style="margin-bottom:1.1rem;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem; flex-wrap:wrap; gap:0.5rem;">
                     <label style="font-weight:600; color:#fff;">Seleccionar Turno o Novedad:</label>
-                    <button type="button" id="btnQuickTriggerDouble24" class="btn btn-secondary" style="padding:0.25rem 0.65rem; font-size:0.76rem; background:linear-gradient(135deg, rgba(245,158,11,0.28), rgba(217,119,6,0.22)); border:1px solid rgba(251,191,36,0.7); color:#fef08a; font-weight:700;">
-                        ⚡ Doblar 24h (Compañero no llegó)
-                    </button>
+                    <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+                        <button type="button" id="btnOpenSubFromShiftModal" class="btn btn-secondary" style="padding:0.25rem 0.65rem; font-size:0.76rem; background:linear-gradient(135deg, rgba(16,185,129,0.25), rgba(5,150,105,0.2)); border:1px solid rgba(52,211,153,0.7); color:#6ee7b7; font-weight:700;">
+                            🛡️ Asignar Comodín / Reemplazo
+                        </button>
+                        <button type="button" id="btnQuickTriggerDouble24" class="btn btn-secondary" style="padding:0.25rem 0.65rem; font-size:0.76rem; background:linear-gradient(135deg, rgba(245,158,11,0.28), rgba(217,119,6,0.22)); border:1px solid rgba(251,191,36,0.7); color:#fef08a; font-weight:700;">
+                            ⚡ Doblar 24h (Compañero no llegó)
+                        </button>
+                    </div>
                 </div>
                 <select id="modalShiftSelect" class="form-select" style="width:100%;">
                     <optgroup label="Turnos Estándar">

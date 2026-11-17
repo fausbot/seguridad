@@ -855,15 +855,15 @@ export function openSubstituteFinderModal(guardId, dateStr, noveltyCode, onRefre
     } else if (originalShift === 'D') {
         targetReliefCode = 'D-REL';
     } else {
-        let postPattern = contract ? (contract.defaultRotationPattern || '2D-2N-2X') : '2D-2N-2X';
+        let postPattern = guard.rotationPattern || (contract ? (contract.defaultRotationPattern || '2D-2N-2X') : '2D-2N-2X');
         if (guard.postId && contract && contract.posts) {
             const foundP = contract.posts.find(p => typeof p === 'object' ? p.id === guard.postId : p === guard.postId);
             if (foundP && typeof foundP === 'object') postPattern = foundP.rotationPattern || postPattern;
         }
 
-        if (postPattern.startsWith('SOLO_NOCHE')) {
+        if (postPattern.startsWith('SOLO_NOCHE') || postPattern.includes('NOCHE')) {
             targetReliefCode = 'N-REL';
-        } else if (postPattern.startsWith('SOLO_DIA')) {
+        } else if (postPattern.startsWith('SOLO_DIA') || postPattern.includes('DIA')) {
             targetReliefCode = 'D-REL';
         } else {
             const otherGuards = guardsState.filter(g => g.contractId === guard.contractId && g.type === 'FIJO' && g.id !== guard.id && (g.postId === guard.postId || !guard.postId));
