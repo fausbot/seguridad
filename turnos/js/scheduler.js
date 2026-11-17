@@ -107,8 +107,8 @@ export function findBestReliefCandidates(targetDate, targetShiftType, allGuards,
         }
 
         const prevShift = guardSchedule[prevDateStr] || 'X';
-        if (typeof prevShift === 'string' && prevShift.includes('N') && !isTargetNight) {
-            continue; // Violaría la regla de 48h de descanso post-noche
+        if (typeof prevShift === 'string' && (prevShift.includes('N') || prevShift === 'D24') && !isTargetNight) {
+            continue; // Violaría la regla de 48h de descanso post-noche o post-doblaje 24h
         }
 
         let weeklyHours = 0;
@@ -119,10 +119,14 @@ export function findBestReliefCandidates(targetDate, targetShiftType, allGuards,
             const tempDate = new Date(y, m - 1, d - dayOfWeek + i);
             const tempStr = `${tempDate.getFullYear()}-${String(tempDate.getMonth() + 1).padStart(2, '0')}-${String(tempDate.getDate()).padStart(2, '0')}`;
             const s = guardSchedule[tempStr] || 'X';
-            if (['D', 'N', 'D-REL', 'N-REL'].includes(s)) {
+            if (['D', 'N', 'D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(s)) {
                 // Si es la misma celda de destino y ya estaba asignado, no inflar horas
                 if (!(tempStr === targetDate && isAssignedToThisTarget)) {
                     weeklyHours += 12;
+                }
+            } else if (s === 'D24' || s === 'N24') {
+                if (!(tempStr === targetDate && isAssignedToThisTarget)) {
+                    weeklyHours += 24;
                 }
             }
         }

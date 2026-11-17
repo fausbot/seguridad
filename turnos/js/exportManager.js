@@ -1,4 +1,5 @@
 // exportManager.js — Exportación a Excel y Reportes de la Malla
+/* global XLSX */
 import { calculateGuardPayroll } from './payroll.js';
 import {
     guardsState,

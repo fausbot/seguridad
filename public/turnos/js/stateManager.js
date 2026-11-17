@@ -1,5 +1,5 @@
 // stateManager.js — Gestor Centralizado de Estado, Persistencia y Sincronización
-import { COLOMBIA_HOLIDAYS, isHoliday, isSunday } from './holidays.js';
+import { COLOMBIA_HOLIDAYS } from './holidays.js';
 import {
     INITIAL_GUARDS,
     INITIAL_CONTRACTS,
@@ -40,6 +40,9 @@ export let desiredReliefPoolSize = 5;
 export let currentGuardModalMode = 'CREATE';
 export let currentEditingGuardId = null;
 export let directorySearchQuery = '';
+export let customRangeStart = null;
+export let customRangeEnd = null;
+export let undoStack = [];
 
 // IDs de fábrica para protección de datos
 const INITIAL_GUARD_IDS = new Set(INITIAL_GUARDS.map(g => g.id));
@@ -59,6 +62,88 @@ export function setDesiredReliefPoolSize(val) { desiredReliefPoolSize = Number(v
 export function setCurrentGuardModalMode(val) { currentGuardModalMode = val; }
 export function setCurrentEditingGuardId(val) { currentEditingGuardId = val; }
 export function setDirectorySearchQuery(val) { directorySearchQuery = val; }
+export function setCustomDateRange(startIso, endIso) {
+    customRangeStart = startIso || null;
+    customRangeEnd = endIso || null;
+}
+
+export function pushUndoSnapshot(actionLabel = 'Cambio de turno') {
+    try {
+        const snapshot = {
+            label: actionLabel,
+            timestamp: new Date().toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+            masterSchedule: JSON.parse(JSON.stringify(masterSchedule)),
+            guardsState: JSON.parse(JSON.stringify(guardsState)),
+            contractsState: JSON.parse(JSON.stringify(contractsState)),
+            reliefContractMap: JSON.parse(JSON.stringify(reliefContractMap)),
+            guardDailyContractMap: JSON.parse(JSON.stringify(guardDailyContractMap)),
+            guardReliefMap: JSON.parse(JSON.stringify(guardReliefMap)),
+            contractReliefMap: JSON.parse(JSON.stringify(contractReliefMap)),
+            reliefFixedGuardMap: JSON.parse(JSON.stringify(reliefFixedGuardMap)),
+            reliefConflictMap: JSON.parse(JSON.stringify(reliefConflictMap))
+        };
+        undoStack.push(snapshot);
+        if (undoStack.length > 15) {
+            undoStack.shift();
+        }
+        updateUndoButtonUI();
+    } catch (e) {
+        console.warn('No se pudo crear snapshot de deshacer:', e);
+    }
+}
+
+export function undoLastAction(onRefreshCallback) {
+    if (undoStack.length === 0) return null;
+    const prev = undoStack.pop();
+
+    masterSchedule = prev.masterSchedule;
+    guardsState = prev.guardsState;
+    contractsState = prev.contractsState;
+    reliefContractMap = prev.reliefContractMap;
+    guardDailyContractMap = prev.guardDailyContractMap;
+
+    for (let k in guardReliefMap) delete guardReliefMap[k];
+    Object.assign(guardReliefMap, prev.guardReliefMap || {});
+
+    for (let k in contractReliefMap) delete contractReliefMap[k];
+    Object.assign(contractReliefMap, prev.contractReliefMap || {});
+
+    for (let k in reliefFixedGuardMap) delete reliefFixedGuardMap[k];
+    Object.assign(reliefFixedGuardMap, prev.reliefFixedGuardMap || {});
+
+    for (let k in reliefConflictMap) delete reliefConflictMap[k];
+    Object.assign(reliefConflictMap, prev.reliefConflictMap || {});
+
+    saveAppState();
+    updateUndoButtonUI();
+    if (typeof onRefreshCallback === 'function') onRefreshCallback();
+    return prev;
+}
+
+export function updateUndoButtonUI() {
+    const btnUndo = document.getElementById('btnUndoAction');
+    const countSpan = document.getElementById('undoCountBadge');
+    if (!btnUndo) return;
+    if (undoStack.length > 0) {
+        const last = undoStack[undoStack.length - 1];
+        btnUndo.disabled = false;
+        btnUndo.style.opacity = '1';
+        btnUndo.style.cursor = 'pointer';
+        btnUndo.title = `Deshacer: ${last.label} (${last.timestamp})`;
+        if (countSpan) {
+            countSpan.textContent = String(undoStack.length);
+            countSpan.style.display = 'inline-block';
+        }
+    } else {
+        btnUndo.disabled = true;
+        btnUndo.style.opacity = '0.45';
+        btnUndo.style.cursor = 'not-allowed';
+        btnUndo.title = 'No hay cambios recientes para deshacer';
+        if (countSpan) {
+            countSpan.style.display = 'none';
+        }
+    }
+}
 
 export function setGuardsState(newGuards) { guardsState = newGuards; }
 export function setContractsState(newContracts) { contractsState = newContracts; }
@@ -130,7 +215,7 @@ export function saveAppState(forceOverwrite = false) {
     }
 }
 
-export function loadAppState(onRefresh) {
+export function loadAppState() {
     try {
         const savedContracts = localStorage.getItem('controlVigilantes_contracts');
         const savedGuards = localStorage.getItem('controlVigilantes_guards');
@@ -569,6 +654,32 @@ export function isContractSelected(contractId) {
 }
 
 export function getDateRangeArray() {
+    if (customRangeStart && customRangeEnd && customRangeStart <= customRangeEnd) {
+        const startParts = customRangeStart.split('-').map(Number);
+        const endParts = customRangeEnd.split('-').map(Number);
+        const startDate = new Date(startParts[0], startParts[1] - 1, startParts[2]);
+        const endDate = new Date(endParts[0], endParts[1] - 1, endParts[2]);
+        const result = [];
+        let curr = new Date(startDate);
+        let safetyCounter = 0;
+        while (curr <= endDate && safetyCounter < 62) {
+            const y = curr.getFullYear();
+            const m = curr.getMonth();
+            const d = curr.getDate();
+            const dateStr = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            result.push({
+                dateObj: new Date(y, m, d),
+                dateStr,
+                day: d,
+                month: m,
+                year: y
+            });
+            curr.setDate(curr.getDate() + 1);
+            safetyCounter++;
+        }
+        if (result.length > 0) return result;
+    }
+
     const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
     const result = [];
     for (let d = 1; d <= daysInMonth; d++) {
@@ -624,6 +735,8 @@ export function parseUserDateInput(str) {
 export function syncDateRangeUI(year, month) {
     currentYear = year;
     currentMonth = month;
+    customRangeStart = null;
+    customRangeEnd = null;
 
     const daysInM = new Date(year, month + 1, 0).getDate();
     const mm = String(month + 1).padStart(2, '0');

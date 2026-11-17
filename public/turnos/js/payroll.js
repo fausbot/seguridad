@@ -24,6 +24,7 @@ export function calculateGuardPayroll(guard, shiftsMap, year, month, dateRangeLi
     let rdfd = 0; // Recargo Dominical/Festivo Diurno (06:00 - 19:00)
     let rdfn = 0; // Recargo Dominical/Festivo Nocturno (19:00 - 06:00)
     let noveltiesCount = 0;
+    let doubleShiftsCount = 0;
 
     let currentWeekHours = 0;
 
@@ -41,8 +42,53 @@ export function calculateGuardPayroll(guard, shiftsMap, year, month, dateRangeLi
 
         const shiftCode = shiftsMap[dayStr] || 'X';
 
-        if (shiftCode === 'X') {
+        if (shiftCode === 'X' || shiftCode === 'X-DOB') {
             totalRestDays++;
+        } else if (shiftCode === 'D24' || shiftCode === 'N24') {
+            // Turno Doble de 24 Horas Continuas (Día + Noche o Noche + Día)
+            doubleShiftsCount++;
+            const shiftHours = 24;
+            totalWorkedHours += shiftHours;
+
+            // 1) Tramo Diurno (06:00 a 18:00 -> 12h)
+            if (isSunOrHol) {
+                rdfd += 12;
+            }
+            // 2) Tramo Nocturno (18:00 a 06:00 -> 1h diurna 18-19h + 5h nocturnas 19-24h + 6h nocturnas 00-06h)
+            if (isSunOrHol) {
+                rdfd += 1;
+                rdfn += 5;
+            } else {
+                rn += 5;
+            }
+            if (isNextSunOrHol) {
+                rdfn += 6;
+            } else {
+                rn += 6;
+            }
+
+            // Liquidación de ordinarias vs. extras para las primeras 12h (turno base)
+            currentWeekHours += 12;
+            if (currentWeekHours > 42) {
+                const extraBase = Math.min(12, currentWeekHours - 42);
+                const ordBase = 12 - extraBase;
+                ordinarias += ordBase;
+                if (shiftCode === 'D24') hed += extraBase;
+                else hen += extraBase;
+            } else {
+                ordinarias += 12;
+            }
+
+            // Las 12h adicionales del doblaje son 100% Horas Extras
+            currentWeekHours += 12;
+            if (shiftCode === 'D24') {
+                // Se dobló en la noche (18:00 a 06:00): 1h H.E. Diurna (18-19h) + 11h H.E. Nocturnas (19-06h)
+                hed += 1;
+                hen += 11;
+            } else {
+                // N24: Se dobló en el día (06:00 a 18:00): 12h H.E. Diurnas
+                hed += 12;
+            }
         } else if (['D', 'N', 'D-REL', 'N-REL', 'IN-D-REL', 'IN-N-REL'].includes(shiftCode)) {
             const isNight = shiftCode.includes('N');
             const shiftHours = 12;
@@ -110,6 +156,7 @@ export function calculateGuardPayroll(guard, shiftsMap, year, month, dateRangeLi
         rn,
         rdfd,
         rdfn,
-        noveltiesCount
+        noveltiesCount,
+        doubleShiftsCount
     };
 }

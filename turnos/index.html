@@ -170,6 +170,9 @@
             </div>
 
             <div class="toolbar-group">
+                <button class="btn btn-secondary" id="btnUndoAction" disabled style="border:1px solid rgba(56,189,248,0.4); color:#7dd3fc; opacity:0.45; cursor:not-allowed;" title="No hay cambios recientes para deshacer">
+                    <span>↩️</span> Deshacer <span id="undoCountBadge" style="display:none; background:rgba(56,189,248,0.25); color:#38bdf8; border-radius:999px; padding:0.05rem 0.4rem; font-size:0.7rem; font-weight:800;">0</span>
+                </button>
                 <button class="btn btn-primary" id="btnManageContracts" style="background:linear-gradient(135deg, #3b82f6, #6366f1); font-weight:700;">
                     <span>⚙️</span> Editar / Gestionar Sedes
                 </button>
@@ -198,6 +201,8 @@
             <div class="legend-item"><span class="shift-badge shift-D">D</span> Día (06:00 - 18:00)</div>
             <div class="legend-item"><span class="shift-badge shift-N">N</span> Noche (18:00 - 06:00 | <em>Recargo 19:00-06:00</em>)</div>
             <div class="legend-item"><span class="shift-badge shift-X">X</span> Descanso</div>
+            <div class="legend-item"><span class="shift-badge shift-D24" style="font-size:0.68rem; padding:0.15rem 0.45rem;">⚡D24 / N24</span> Doblaje 24 Horas</div>
+            <div class="legend-item"><span class="shift-badge shift-X-DOB" style="font-size:0.68rem; padding:0.15rem 0.45rem;">🛌 X-DOB</span> Descanso Post-24h</div>
             <div class="legend-item"><span class="shift-badge shift-D-REL">D-REL</span> Reemplazo Día</div>
             <div class="legend-item"><span class="shift-badge shift-N-REL">N-REL</span> Reemplazo Noche</div>
             <div class="legend-item"><span class="shift-badge shift-NOVELTY">INC / VAC / PRM</span> Novedades (Incapacidad, Permiso, etc.)</div>
@@ -245,13 +250,23 @@
                 <p style="font-size:0.85rem; color:var(--accent-blue);" id="modalDate">Fecha</p>
             </div>
 
-            <div style="margin-bottom:1.5rem;">
-                <label style="display:block; font-weight:600; margin-bottom:0.5rem; color:#fff;">Seleccionar Turno o Novedad:</label>
+            <div style="margin-bottom:1.1rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem; flex-wrap:wrap; gap:0.5rem;">
+                    <label style="font-weight:600; color:#fff;">Seleccionar Turno o Novedad:</label>
+                    <button type="button" id="btnQuickTriggerDouble24" class="btn btn-secondary" style="padding:0.25rem 0.65rem; font-size:0.76rem; background:linear-gradient(135deg, rgba(245,158,11,0.28), rgba(217,119,6,0.22)); border:1px solid rgba(251,191,36,0.7); color:#fef08a; font-weight:700;">
+                        ⚡ Doblar 24h (Compañero no llegó)
+                    </button>
+                </div>
                 <select id="modalShiftSelect" class="form-select" style="width:100%;">
                     <optgroup label="Turnos Estándar">
                         <option value="D">D - Turno Día (06:00 - 18:00)</option>
                         <option value="N">N - Turno Noche (18:00 - 06:00)</option>
                         <option value="X">X - Descanso Programado</option>
+                        <option value="X-DOB">🛌 X-DOB - Descanso Compensatorio Post-24h</option>
+                    </optgroup>
+                    <optgroup label="⚡ Doblaje de Turno 24 Horas (Compañero No Llegó)">
+                        <option value="D24">⚡ D24 - Doblaje 24h (Día + Noche: 06:00 a 06:00) + Relevo en Cadena</option>
+                        <option value="N24">⚡ N24 - Doblaje 24h (Noche + Día: 18:00 a 18:00) + Relevo en Cadena</option>
                     </optgroup>
                     <optgroup label="Reemplazos Comodín">
                         <option value="D-REL">D-REL - Reemplazo Día</option>
@@ -271,6 +286,50 @@
                         <option value="SUS">SUS - Suspensión Disciplinaria</option>
                     </optgroup>
                 </select>
+            </div>
+
+            <!-- Panel Interactivo de Doblaje 24 Horas y Relevo en Cadena -->
+            <div id="doubleShiftChainPanel" style="display:none; background:rgba(30,41,59,0.85); border:1.5px solid rgba(251,191,36,0.55); border-radius:12px; padding:1rem; margin-bottom:1.25rem; box-shadow:0 8px 24px rgba(0,0,0,0.4);">
+                <div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.75rem; border-bottom:1px solid rgba(255,255,255,0.1); padding-bottom:0.5rem;">
+                    <span style="font-size:1.15rem;">⚡</span>
+                    <div>
+                        <div style="font-weight:800; color:#fde047; font-size:0.9rem;">Configuración de Doblaje 24 Horas y Relevo Automático</div>
+                        <div style="font-size:0.74rem; color:#cbd5e1;">El vigilante cubre 24h continuas, sale a descansar y un compañero lo reemplaza actualizando los turnos.</div>
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:0.75rem; margin-bottom:0.75rem;">
+                    <div>
+                        <label style="display:block; font-size:0.76rem; font-weight:700; color:#fca5a5; margin-bottom:0.25rem;">1. Compañero que NO llegó al relevo:</label>
+                        <select id="doubleAbsentGuardSelect" class="form-select" style="width:100%; font-size:0.8rem; padding:0.4rem 0.6rem;"></select>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:0.76rem; font-weight:700; color:#fca5a5; margin-bottom:0.25rem;">Motivo / Novedad del Ausente:</label>
+                        <select id="doubleAbsentNoveltySelect" class="form-select" style="width:100%; font-size:0.8rem; padding:0.4rem 0.6rem;">
+                            <option value="FAL">FAL - Ausencia Injustificada (No llegó)</option>
+                            <option value="INC">INC - Incapacidad Médica</option>
+                            <option value="PRM">PRM - Permiso Remunerado</option>
+                            <option value="PNR">PNR - Permiso No Remunerado</option>
+                            <option value="CAL">CAL - Calamidad Doméstica</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div style="margin-bottom:0.75rem;">
+                    <label style="display:block; font-size:0.76rem; font-weight:700; color:#6ee7b7; margin-bottom:0.25rem;">2. Compañero que lo reemplaza al terminar las 24h (Día Siguiente):</label>
+                    <select id="doubleReliefGuardSelect" class="form-select" style="width:100%; font-size:0.82rem; padding:0.45rem 0.6rem; border-color:rgba(16,185,129,0.5);"></select>
+                </div>
+
+                <label style="display:flex; align-items:flex-start; gap:0.5rem; background:rgba(59,130,246,0.12); border:1px solid rgba(59,130,246,0.35); border-radius:8px; padding:0.55rem 0.75rem; cursor:pointer; margin-bottom:0.75rem;">
+                    <input type="checkbox" id="doubleUpdateAllShiftsCheck" checked style="margin-top:0.15rem; accent-color:#3b82f6; width:16px; height:16px;">
+                    <span style="font-size:0.78rem; color:#e2e8f0; line-height:1.35;">
+                        <strong style="color:#93c5fd;">Actualizar todos los turnos futuros del puesto en cadena:</strong> Reorganiza automáticamente los turnos de los compañeros del puesto desde mañana para mantener cobertura 24/7 perfecta el resto del mes.
+                    </span>
+                </label>
+
+                <div id="doubleChainPreviewSummary" style="background:rgba(15,23,42,0.9); border:1px solid rgba(251,191,36,0.3); border-radius:8px; padding:0.65rem 0.8rem; font-size:0.76rem; color:#fde68a; line-height:1.45;">
+                    <!-- Resumen dinámico de la cadena 24h -->
+                </div>
             </div>
 
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem;">
@@ -363,6 +422,9 @@
                     </label>
                 </div>
             </div>
+
+            <!-- Opción Rápida de Doblaje 24 Horas cuando un compañero falta -->
+            <div id="doublePartnerQuickBox" style="display:none; margin-bottom:1.1rem;"></div>
 
             <p id="substituteModalIntro" style="font-size:0.85rem; color:#9ca3af; margin-bottom:1rem;">
                 El motor analiza la disponibilidad de vigilantes <strong>Comodines/Relievistas</strong> descartando automáticamente quienes violen el descanso obligatorio de 48h post-noche y priorizando al de menor carga de horas semanales:
