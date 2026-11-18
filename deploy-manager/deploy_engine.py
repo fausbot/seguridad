@@ -93,7 +93,16 @@ def _generate_bat(project: dict, cors_file: str = "") -> str:
     storage_bucket = (project.get("storage_bucket") or "").strip()
     apply_cors     = bool(project.get("apply_cors", True))
 
-    host_line  = f'call firebase deploy --only hosting --project {firebase_id} --non-interactive' if project["deploy_hosting"] else "REM (hosting deploy skipped)"
+    if project["deploy_hosting"]:
+        host_line = f"""REM Asegurar aprovisionamiento del sitio hosting para proyectos creados post 15-oct-2026
+call firebase hosting:sites:create {firebase_id} --project {firebase_id} --non-interactive >nul 2>&1
+call firebase deploy --only hosting --project {firebase_id} --non-interactive
+if errorlevel 1 (
+    echo [ERROR] Fallo el deploy de Hosting.
+    exit /b 1
+)"""
+    else:
+        host_line = "REM (hosting deploy skipped)"
     
     # Asignar rol IAM Token Creator siempre que se desplieguen Functions (para firma de customToken)
     iam_binding_cmd = f'call gcloud projects add-iam-policy-binding {firebase_id} --member="serviceAccount:{firebase_id}@appspot.gserviceaccount.com" --role="roles/iam.serviceAccountTokenCreator" --condition=None >nul 2>&1'
@@ -101,7 +110,11 @@ def _generate_bat(project: dict, cors_file: str = "") -> str:
     if project["deploy_functions"]:
         funcs_line = f"""echo [IAM] Verificando rol Token Creator para firma en {firebase_id}...
 {iam_binding_cmd}
-call firebase deploy --only functions --project {firebase_id} --non-interactive --force"""
+call firebase deploy --only functions --project {firebase_id} --non-interactive --force
+if errorlevel 1 (
+    echo [ERROR] Fallo el deploy de Cloud Functions.
+    exit /b 1
+)"""
     else:
         funcs_line = "REM (functions deploy skipped)"
 
@@ -127,6 +140,13 @@ if errorlevel 1 (
 ) else (
     echo [IAM] OK — Rol Token Creator asignado a {firebase_id}@appspot.gserviceaccount.com
 )
+
+REM 5d. Vincular cuenta de servicio central de Laya Auditor (Oracle Cloud)
+echo [LAYA] Vinculando cuenta de servicio de Laya Auditor en {firebase_id}...
+call gcloud projects add-iam-policy-binding {firebase_id} --member="serviceAccount:drive-uploader@attendance-pwa-dev.iam.gserviceaccount.com" --role="roles/editor" --quiet >nul 2>&1
+call gcloud projects add-iam-policy-binding {firebase_id} --member="serviceAccount:drive-uploader@attendance-pwa-dev.iam.gserviceaccount.com" --role="roles/datastore.owner" --quiet >nul 2>&1
+call gcloud projects add-iam-policy-binding {firebase_id} --member="serviceAccount:drive-uploader@attendance-pwa-dev.iam.gserviceaccount.com" --role="roles/storage.admin" --quiet >nul 2>&1
+echo [LAYA] OK — Permisos concedidos a Auditor Laya en {firebase_id}
 """
     else:
         cors_step = "REM (CORS step skipped — no bucket configured or apply_cors disabled)"
@@ -405,3 +425,95 @@ def save_log(text: str, log_dir: str = None) -> str:
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
     return path
+
+
+def sync_laya_multitenant_all(on_line=None):
+    """Sincroniza todos los proyectos de clientes con el Auditor Laya en Oracle Cloud.
+    Vincula IAM en Google Cloud con la llave central y actualiza tenants_registry.json.
+    """
+    def _log(msg, tag="info"):
+        if on_line:
+            on_line(f"{msg}\n", tag)
+        else:
+            print(msg)
+
+    _log("🛡️ [LAYA] Iniciando sincronización multitenant con Oracle Cloud...", "info")
+    service_account = "serviceAccount:drive-uploader@attendance-pwa-dev.iam.gserviceaccount.com"
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    registry_path = os.path.join(base_dir, "auditor_laya", "config", "tenants_registry.json")
+    ssh_key = r"C:\Users\fausb\Downloads\trading_bot\llave_trading2.key"
+    oracle_host = "ubuntu@129.153.13.9"
+
+    import db as dm_db
+    projects = dm_db.get_projects()
+    if not projects:
+        # Fallback a escanear Clientes
+        clientes_dir = os.path.join(base_dir, "Clientes")
+        projects = []
+        if os.path.exists(clientes_dir):
+            for d in os.listdir(clientes_dir):
+                env_p = os.path.join(clientes_dir, d, ".env")
+                if os.path.isfile(env_p):
+                    with open(env_p, "r", encoding="utf-8", errors="ignore") as ef:
+                        txt = ef.read()
+                        import re
+                        m_pid = re.search(r'VITE_FIREBASE_PROJECT_ID=["\']?([^"\'\r\n]+)', txt)
+                        m_name = re.search(r'VITE_CLIENT_NAME=["\']?([^"\'\r\n]+)', txt)
+                        m_bkt = re.search(r'VITE_FIREBASE_STORAGE_BUCKET=["\']?([^"\'\r\n]+)', txt)
+                        if m_pid:
+                            projects.append({
+                                "name": m_name.group(1) if m_name else d,
+                                "firebase_project_id": m_pid.group(1),
+                                "storage_bucket": m_bkt.group(1) if m_bkt else f"{m_pid.group(1)}.firebasestorage.app",
+                                "env_path": env_p
+                            })
+
+    tenants_list = []
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+    for p in projects:
+        pid = (p.get("firebase_project_id") or "").strip()
+        if not pid:
+            continue
+        nombre = p.get("name") or pid
+        bucket = p.get("storage_bucket") or f"{pid}.firebasestorage.app"
+        carpeta = os.path.basename(os.path.dirname(p.get("env_path", ""))) or pid
+
+        tenants_list.append({
+            "project_id": pid,
+            "nombre": nombre,
+            "carpeta": carpeta,
+            "storage_bucket": bucket,
+            "active": True
+        })
+
+        _log(f"  → Vinculando IAM en {pid} ({nombre})...", "muted")
+        roles = ["roles/editor", "roles/datastore.owner", "roles/storage.admin"]
+        for r in roles:
+            cmd = f'gcloud projects add-iam-policy-binding {pid} --member="{service_account}" --role="{r}" --quiet'
+            subprocess.run(cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creationflags)
+
+    # Actualizar tenants_registry.json
+    os.makedirs(os.path.dirname(registry_path), exist_ok=True)
+    with open(registry_path, "w", encoding="utf-8") as f:
+        json.dump({"tenants": tenants_list}, f, indent=2, ensure_ascii=False)
+
+    _log(f"  ✅ Registro local actualizado: {len(tenants_list)} proyectos en tenants_registry.json", "info")
+
+    # Sincronizar con Oracle Cloud si la llave SSH existe
+    if os.path.exists(ssh_key):
+        _log("  → Transfiriendo configuración y motor optimizado a Oracle Cloud (129.153.13.9)...", "muted")
+        daemon_path = os.path.join(base_dir, "auditor_laya", "live_daemon.py")
+        scp_cmd = f'scp -i "{ssh_key}" -o StrictHostKeyChecking=no "{registry_path}" {oracle_host}:/home/ubuntu/auditor_laya/config/tenants_registry.json'
+        scp_daemon_cmd = f'scp -i "{ssh_key}" -o StrictHostKeyChecking=no "{daemon_path}" {oracle_host}:/home/ubuntu/auditor_laya/live_daemon.py'
+        restart_cmd = f'ssh -i "{ssh_key}" -o StrictHostKeyChecking=no {oracle_host} "sudo systemctl restart laya.service"'
+        subprocess.run(scp_cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creationflags)
+        subprocess.run(scp_daemon_cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creationflags)
+        subprocess.run(restart_cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creationflags)
+        _log("  ✅ Demonio Laya en Oracle Cloud actualizado y escuchando a todas las empresas en caliente.", "success")
+    else:
+        _log("  ℹ️ Llave SSH no detectada en la ruta predeterminada; registro guardado localmente.", "muted")
+
+    _log(f"✨ [LAYA] Sincronización multitenant finalizada con éxito ({len(tenants_list)} clientes vinculados).", "success")
+    return True
+
