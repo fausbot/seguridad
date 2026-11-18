@@ -141,12 +141,11 @@ if errorlevel 1 (
     echo [IAM] OK — Rol Token Creator asignado a {firebase_id}@appspot.gserviceaccount.com
 )
 
-REM 5d. Vincular cuenta de servicio central de Laya Auditor (Oracle Cloud)
+REM 5d. Vincular cuenta de servicio central de Laya Auditor (Oracle Cloud) con mínimo privilegio
 echo [LAYA] Vinculando cuenta de servicio de Laya Auditor en {firebase_id}...
-call gcloud projects add-iam-policy-binding {firebase_id} --member="serviceAccount:drive-uploader@attendance-pwa-dev.iam.gserviceaccount.com" --role="roles/editor" --quiet >nul 2>&1
-call gcloud projects add-iam-policy-binding {firebase_id} --member="serviceAccount:drive-uploader@attendance-pwa-dev.iam.gserviceaccount.com" --role="roles/datastore.owner" --quiet >nul 2>&1
-call gcloud projects add-iam-policy-binding {firebase_id} --member="serviceAccount:drive-uploader@attendance-pwa-dev.iam.gserviceaccount.com" --role="roles/storage.admin" --quiet >nul 2>&1
-echo [LAYA] OK — Permisos concedidos a Auditor Laya en {firebase_id}
+call gcloud projects add-iam-policy-binding {firebase_id} --member="serviceAccount:drive-uploader@attendance-pwa-dev.iam.gserviceaccount.com" --role="roles/datastore.user" --quiet >nul 2>&1
+call gcloud projects add-iam-policy-binding {firebase_id} --member="serviceAccount:drive-uploader@attendance-pwa-dev.iam.gserviceaccount.com" --role="roles/storage.objectViewer" --quiet >nul 2>&1
+echo [LAYA] OK — Permisos mínimos concedidos a Auditor Laya en {firebase_id}
 """
     else:
         cors_step = "REM (CORS step skipped — no bucket configured or apply_cors disabled)"
@@ -487,8 +486,8 @@ def sync_laya_multitenant_all(on_line=None):
             "active": True
         })
 
-        _log(f"  → Vinculando IAM en {pid} ({nombre})...", "muted")
-        roles = ["roles/editor", "roles/datastore.owner", "roles/storage.admin"]
+        _log(f"  → Vinculando IAM mínimo necesario en {pid} ({nombre})...", "muted")
+        roles = ["roles/datastore.user", "roles/storage.objectViewer"]
         for r in roles:
             cmd = f'gcloud projects add-iam-policy-binding {pid} --member="{service_account}" --role="{r}" --quiet'
             subprocess.run(cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creationflags)
