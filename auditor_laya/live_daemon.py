@@ -2,9 +2,11 @@ import os
 import sys
 import time
 import json
+import queue
+import threading
 import requests
 import traceback
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 # Forzar UTF-8
 if sys.platform == "win32":
@@ -28,16 +30,27 @@ from google.oauth2 import service_account
 CLIENTES_FIRESTORE = {}
 CRED_OBJ = None
 
-# Cursores en memoria para consulta incremental (evita releer los mismos 15 documentos cada ciclo)
-# Formato: {(project_id, col_name): datetime_or_timestamp}
-ULTIMO_TIMESTAMP = {}
-# Documentos recién creados (<30s) diferidos esperando que termine de subir su foto a Storage
-# Formato: {(project_id, col_name): {doc_id: first_seen_epoch}}
-DOCUMENTOS_DIFERIDOS = {}
-# Seguimiento de colecciones sin actividad reciente para espaciar su sondeo
-COLECCION_INACTIVA = {}
+# ─── MODO LISTENER EN TIEMPO REAL (on_snapshot) ──────────────────────────────
+# Firestore solo cobra los documentos que entran o cambian dentro de la ventana escuchada,
+# no hay sondeo repetitivo. La ventana se basa en 'timestamp' (hora de captura), por eso
+# es amplia (48h): así se capturan marcaciones hechas sin conexión y sincronizadas tarde.
+VENTANA_HORAS = 48
+REINICIO_LISTENERS_SEG = 24 * 3600   # Re-anclar la ventana móvil una vez al día
+RECARGA_TENANTS_SEG = 600            # Revisar si hay clientes nuevos cada 10 min
+CICLO_MANTENIMIENTO_SEG = 15         # Revisión de diferidos y salud de listeners
+COLECCIONES_ESCUCHADAS = ['attendance', 'visitas']
 
-POLL_INTERVAL_SECONDS = 45  # Intervalo optimizado para mantenerse 100% dentro de la capa gratuita de Firestore
+# Cola única de trabajo: los callbacks de Firestore solo encolan; un hilo trabajador audita.
+COLA_AUDITORIA = queue.Queue()
+# Documentos recién creados sin foto (<25s), reintentados por el mantenimiento.
+# Formato: {(project_id, col_name, doc_id): epoch_primera_vez}
+DOCUMENTOS_DIFERIDOS = {}
+LOCK_DIFERIDOS = threading.Lock()
+# Límite de re-auditorías por documento (evita bucles si la foto no se puede descargar)
+REAUDITORIAS = {}
+MAX_REAUDITORIAS = 2
+# Listeners activos: {(project_id, col_name): watch}
+LISTENERS = {}
 
 def get_credentials():
     """Obtiene la credencial de Service Account central con scopes globales."""
@@ -142,6 +155,10 @@ def auditar_documento(db, doc_ref, doc_data, project_id, tenant_nombre, collecti
     if existente and existente.get('auditado_por') == 'ORACLE_CLOUD_OCI':
         es_incompleta = existente.get('codigo_unico') == 'OBS_EVIDENCIA_INCOMPLETA' or 'SIN_FOTO' in existente.get('evidencia_faltante', [])
         if es_incompleta and foto_existente:
+            clave_re = (project_id, collection_name, doc_id)
+            if REAUDITORIAS.get(clave_re, 0) >= MAX_REAUDITORIAS:
+                return False
+            REAUDITORIAS[clave_re] = REAUDITORIAS.get(clave_re, 0) + 1
             print(f"[ORACLE LAYA] [{tenant_nombre}] Re-auditando {doc_id}: foto subida posteriormente a Storage...")
         else:
             return False
@@ -197,10 +214,8 @@ def auditar_documento(db, doc_ref, doc_data, project_id, tenant_nombre, collecti
         if t_ref:
             edad_seg = time.time() - t_ref
             if 0 <= edad_seg < 25.0:
-                key_def = (project_id, collection_name)
-                if key_def not in DOCUMENTOS_DIFERIDOS:
-                    DOCUMENTOS_DIFERIDOS[key_def] = {}
-                DOCUMENTOS_DIFERIDOS[key_def][doc_id] = time.time()
+                with LOCK_DIFERIDOS:
+                    DOCUMENTOS_DIFERIDOS.setdefault((project_id, collection_name, doc_id), time.time())
                 return False
 
     raw_bytes = descargar_imagen(foto_url) if foto_url else None
@@ -301,156 +316,189 @@ def auditar_documento(db, doc_ref, doc_data, project_id, tenant_nombre, collecti
     print(f"[{datetime.now().strftime('%H:%M:%S')}] ✅ [ORACLE LAYA] [{tenant_nombre}] {doc_id} ({email}) -> {res['veredicto_definitivo']} ({res['score_riesgo']}%) | {res['codigo_unico']}")
     return True
 
-def _procesar_diferidos(db, pid, nombre, col_name):
-    """Reintenta auditar documentos que fueron diferidos esperando la subida de su foto."""
-    key = (pid, col_name)
-    diferidos = DOCUMENTOS_DIFERIDOS.get(key)
-    if not diferidos:
-        return
+def _log(msg):
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}")
 
-    for doc_id in list(diferidos.keys()):
-        try:
-            snap = db.collection(col_name).document(doc_id).get()
-            if not snap.exists:
-                diferidos.pop(doc_id, None)
-                continue
-            data = snap.to_dict() or {}
-            # Si ya fue auditado o auditar_documento lo procesa (o si pasaron >60s), sacarlo de diferidos
-            if auditar_documento(db, snap.reference, data, pid, nombre, col_name):
-                diferidos.pop(doc_id, None)
-            elif (time.time() - diferidos.get(doc_id, 0)) > 60.0:
-                diferidos.pop(doc_id, None)
-        except Exception:
-            diferidos.pop(doc_id, None)
 
-def procesar_pendientes_multitenant(tenants):
-    """Barre marcaciones recientes al arrancar e inicializa el cursor incremental ULTIMO_TIMESTAMP."""
-    print("🔍 [ORACLE LAYA] Inicializando cursores y verificando marcaciones recientes...")
-    total_auditados = 0
-    
-    colecciones = ['attendance', 'visitas']
-    for t in tenants:
-        pid = t["project_id"]
-        nombre = t.get("nombre", pid)
-        db = obtener_db_tenant(pid)
-        if not db:
-            continue
+def _necesita_auditoria(data):
+    """Pre-filtro barato (sin lecturas): descarta documentos ya auditados y completos."""
+    existente = data.get('audit_laya') or (data.get('metadata') or {}).get('audit_laya')
+    if not existente or existente.get('auditado_por') != 'ORACLE_CLOUD_OCI':
+        return True
+    es_incompleta = existente.get('codigo_unico') == 'OBS_EVIDENCIA_INCOMPLETA' or \
+        'SIN_FOTO' in (existente.get('evidencia_faltante') or [])
+    if not es_incompleta:
+        return False
+    meta = data.get('metadata') or {}
+    tiene_foto = data.get('fotoURL') or data.get('imageUrl') or data.get('foto_url') or \
+        meta.get('imageUrl') or meta.get('fotoURL')
+    return bool(tiene_foto)
 
-        for col_name in colecciones:
-            key = (pid, col_name)
+
+def _crear_callback(pid, col_name):
+    """Callback de on_snapshot: corre en un hilo de Firestore, solo encola (nunca bloquea)."""
+    def _callback(col_snapshot, changes, read_time):
+        for change in changes:
             try:
-                docs_list = list(
-                    db.collection(col_name)
-                    .order_by('timestamp', direction=firestore.Query.DESCENDING)
-                    .limit(5)
-                    .stream()
-                )
-
-                if not docs_list:
-                    ULTIMO_TIMESTAMP[key] = datetime.now(timezone.utc)
-                    COLECCION_INACTIVA[key] = True
+                if change.type.name == 'REMOVED':
                     continue
+                data = change.document.to_dict() or {}
+                if _necesita_auditoria(data):
+                    COLA_AUDITORIA.put((pid, col_name, change.document.reference, data))
+            except Exception as e:
+                _log(f"[ORACLE LAYA] Error en callback {pid}/{col_name}: {e}")
+    return _callback
 
-                COLECCION_INACTIVA[key] = False
-                max_ts = None
 
-                for d in docs_list:
-                    data = d.to_dict() or {}
-                    ts = data.get('timestamp')
-                    if ts is not None and (max_ts is None or ts > max_ts):
-                        max_ts = ts
+def _iniciar_listener(tenant, col_name):
+    pid = tenant["project_id"]
+    db = obtener_db_tenant(pid)
+    if not db:
+        return None
+    desde = datetime.now(timezone.utc) - timedelta(hours=VENTANA_HORAS)
+    consulta = db.collection(col_name).where('timestamp', '>=', desde)
+    return consulta.on_snapshot(_crear_callback(pid, col_name))
 
-                    if not data.get('audit_laya') or (data.get('audit_laya') or {}).get('auditado_por') != 'ORACLE_CLOUD_OCI':
-                        if auditar_documento(db, d.reference, data, pid, nombre, col_name):
-                            total_auditados += 1
 
-                ULTIMO_TIMESTAMP[key] = max_ts if max_ts is not None else datetime.now(timezone.utc)
-            except Exception:
-                ULTIMO_TIMESTAMP[key] = datetime.now(timezone.utc)
+def _detener_listener(key):
+    watch = LISTENERS.pop(key, None)
+    if watch is not None:
+        try:
+            watch.unsubscribe()
+        except Exception:
+            pass
 
-    print(f"✨ [ORACLE LAYA] Inicialización completada: {total_auditados} marcaciones pendientes auditadas.")
+
+def _listener_activo(watch):
+    """Verifica (de forma defensiva) si el stream del listener sigue vivo."""
+    try:
+        if getattr(watch, '_closed', False):
+            return False
+        consumer = getattr(watch, '_consumer', None)
+        if consumer is not None and hasattr(consumer, 'is_active'):
+            return bool(consumer.is_active)
+    except Exception:
+        pass
+    return True
+
+
+def sincronizar_listeners(tenants, forzar_reinicio=False):
+    """Crea listeners para tenants nuevos, elimina los de tenants retirados y revive los caídos."""
+    claves_deseadas = set()
+    for t in tenants:
+        for col_name in COLECCIONES_ESCUCHADAS:
+            claves_deseadas.add((t["project_id"], col_name))
+
+    for key in list(LISTENERS.keys()):
+        if key not in claves_deseadas or forzar_reinicio:
+            _detener_listener(key)
+
+    por_pid = {t["project_id"]: t for t in tenants}
+    for key in claves_deseadas:
+        watch = LISTENERS.get(key)
+        if watch is not None and _listener_activo(watch):
+            continue
+        if watch is not None:
+            _log(f"[ORACLE LAYA] ♻️ Listener caído en {key[0]}/{key[1]}, reconectando...")
+            _detener_listener(key)
+        try:
+            nuevo = _iniciar_listener(por_pid[key[0]], key[1])
+            if nuevo is not None:
+                LISTENERS[key] = nuevo
+        except Exception as e:
+            _log(f"[ORACLE LAYA] No se pudo escuchar {key[0]}/{key[1]}: {e}")
+
+
+def _trabajador_auditoria(nombres):
+    """Hilo único que consume la cola y audita (serializado: sin carreras en Firestore)."""
+    while True:
+        item = COLA_AUDITORIA.get()
+        try:
+            pid, col_name, doc_ref, data = item
+            db = obtener_db_tenant(pid)
+            if db is None:
+                continue
+            if data is None:
+                snap = doc_ref.get()          # Solo para diferidos: 1 lectura puntual
+                if not snap.exists:
+                    continue
+                data = snap.to_dict() or {}
+                if not _necesita_auditoria(data):
+                    continue
+            auditar_documento(db, doc_ref, data, pid, nombres.get(pid, pid), col_name)
+        except Exception as e:
+            _log(f"[ORACLE LAYA] Error auditando documento: {e}")
+        finally:
+            COLA_AUDITORIA.task_done()
+
+
+def _procesar_diferidos():
+    """Re-encola documentos que esperaban su foto (creados hace <25s cuando se vieron)."""
+    ahora = time.time()
+    with LOCK_DIFERIDOS:
+        vencidos = [(k, t0) for k, t0 in DOCUMENTOS_DIFERIDOS.items() if ahora - t0 >= 20.0]
+        for k, _ in vencidos:
+            DOCUMENTOS_DIFERIDOS.pop(k, None)
+    for (pid, col_name, doc_id), _ in vencidos:
+        db = obtener_db_tenant(pid)
+        if db is not None:
+            COLA_AUDITORIA.put((pid, col_name, db.collection(col_name).document(doc_id), None))
+
 
 def iniciar_daemon():
-    """Inicia el demonio de auditoría Multitenant en Oracle Cloud con cursor incremental."""
+    """Inicia el auditor multitenant con listeners en tiempo real (on_snapshot)."""
     print("=" * 75)
-    print("🚀 MOTOR AUDITOR LAYA v2 - DAEMON MULTITENANT OPTIMIZADO (ORACLE CLOUD)")
+    print("🚀 MOTOR AUDITOR LAYA v2 - LISTENERS EN TIEMPO REAL (ORACLE CLOUD)")
     nodename = os.uname().nodename if hasattr(os, "uname") else "local"
-    print(f"Servidor: {nodename} | Intervalo: {POLL_INTERVAL_SECONDS}s | Modo: Cursor Incremental (Capa Gratuita)")
+    print(f"Servidor: {nodename} | Modo: on_snapshot | Ventana: {VENTANA_HORAS}h | Re-anclaje: 24h")
     print("=" * 75)
 
     tenants = cargar_tenants_registry()
+    nombres = {t["project_id"]: t.get("nombre", t["project_id"]) for t in tenants}
     print(f"📋 Clientes registrados activos ({len(tenants)}):")
     for t in tenants:
         print(f"   • {t.get('nombre')} ({t['project_id']})")
     print("=" * 75)
 
-    # 1. Barrido inicial e inicialización de cursores en todos los proyectos
-    procesar_pendientes_multitenant(tenants)
+    hilo = threading.Thread(target=_trabajador_auditoria, args=(nombres,), daemon=True)
+    hilo.start()
 
-    # 2. Bucle continuo incremental multitenant
-    print(f"👀 [ORACLE LAYA] Escuchando marcaciones nuevas (sondeo incremental cada {POLL_INTERVAL_SECONDS}s)...")
-    contador_ciclos = 0
+    sincronizar_listeners(tenants)
+    _log(f"👀 [ORACLE LAYA] {len(LISTENERS)} listeners activos. Auditando en tiempo real...")
+
+    ultimo_reinicio = time.time()
+    ultima_recarga = time.time()
 
     while True:
         try:
-            time.sleep(POLL_INTERVAL_SECONDS)
-            contador_ciclos += 1
+            time.sleep(CICLO_MANTENIMIENTO_SEG)
+            ahora = time.time()
 
-            # Cada 10 ciclos (~7.5 min), recargar el registro de clientes por si se añadió uno nuevo
-            if contador_ciclos % 10 == 0:
+            _procesar_diferidos()
+
+            if ahora - ultima_recarga >= RECARGA_TENANTS_SEG:
+                ultima_recarga = ahora
                 tenants = cargar_tenants_registry()
+                nombres.clear()
+                nombres.update({t["project_id"]: t.get("nombre", t["project_id"]) for t in tenants})
 
-            for t in tenants:
-                pid = t["project_id"]
-                nombre = t.get("nombre", pid)
-                db = obtener_db_tenant(pid)
-                if not db:
-                    continue
-
-                for col_name in ['attendance', 'visitas']:
-                    key = (pid, col_name)
-
-                    # 1. Procesar documentos diferidos que estaban esperando foto
-                    _procesar_diferidos(db, pid, nombre, col_name)
-
-                    # 2. Si es una colección secundaria ('visitas') marcada como inactiva,
-                    # solo consultarla cada 6 ciclos (~4.5 min) para ahorrar lecturas
-                    if col_name == 'visitas' and COLECCION_INACTIVA.get(key, False) and (contador_ciclos % 6 != 0):
-                        continue
-
-                    try:
-                        last_ts = ULTIMO_TIMESTAMP.get(key)
-                        if last_ts is None:
-                            # Si un nuevo tenant fue agregado en caliente, inicializar su cursor
-                            ULTIMO_TIMESTAMP[key] = datetime.now(timezone.utc)
-                            last_ts = ULTIMO_TIMESTAMP[key]
-
-                        # Consulta incremental: SOLO trae documentos con timestamp posterior al último visto
-                        docs = (
-                            db.collection(col_name)
-                            .where('timestamp', '>', last_ts)
-                            .order_by('timestamp', direction=firestore.Query.ASCENDING)
-                            .limit(15)
-                            .stream()
-                        )
-
-                        for d in docs:
-                            data = d.to_dict() or {}
-                            COLECCION_INACTIVA[key] = False
-                            doc_ts = data.get('timestamp')
-                            if doc_ts is not None and doc_ts > ULTIMO_TIMESTAMP[key]:
-                                ULTIMO_TIMESTAMP[key] = doc_ts
-
-                            if not data.get('audit_laya') or (data.get('audit_laya') or {}).get('auditado_por') != 'ORACLE_CLOUD_OCI':
-                                auditar_documento(db, d.reference, data, pid, nombre, col_name)
-                    except Exception:
-                        pass
+            if ahora - ultimo_reinicio >= REINICIO_LISTENERS_SEG:
+                ultimo_reinicio = ahora
+                REAUDITORIAS.clear()
+                _log("[ORACLE LAYA] 🔄 Re-anclando ventana de 48h de todos los listeners...")
+                sincronizar_listeners(tenants, forzar_reinicio=True)
+            else:
+                sincronizar_listeners(tenants)
         except KeyboardInterrupt:
             print("Daemon detenido por el operador.")
             break
         except Exception as e:
-            print(f"[ORACLE LAYA] Error en ciclo multitenant: {e}")
+            _log(f"[ORACLE LAYA] Error en mantenimiento: {e}")
             time.sleep(10)
+
+    for key in list(LISTENERS.keys()):
+        _detener_listener(key)
+
 
 if __name__ == "__main__":
     iniciar_daemon()

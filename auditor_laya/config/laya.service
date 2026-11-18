@@ -1,12 +1,12 @@
 [Unit]
-Description=Laya Biometric Auditor Daemon - ControlFace
+Description=Laya Engine v2 - Auditor Antifraude en Tiempo Real (Oracle Cloud)
 After=network.target
 
 [Service]
 Type=simple
 User=ubuntu
 WorkingDirectory=/home/ubuntu/auditor_laya
-ExecStart=/usr/bin/python3 /home/ubuntu/auditor_laya/dispatcher_daemon.py
+ExecStart=/usr/bin/python3 -u /home/ubuntu/auditor_laya/live_daemon.py
 Restart=always
 RestartSec=10
 Environment=PYTHONUNBUFFERED=1
