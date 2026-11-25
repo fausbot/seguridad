@@ -1,7 +1,7 @@
 // Import the functions you need from the SDKs you need
 import { initializeApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
-import { getFirestore, enableMultiTabIndexedDbPersistence } from "firebase/firestore";
+import { getFirestore } from "firebase/firestore";
 import { getStorage } from "firebase/storage";
 import { getFunctions } from "firebase/functions";
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "firebase/app-check";
@@ -43,11 +43,5 @@ if (typeof window !== 'undefined' && recaptchaSiteKey) {
     }
 }
 
-// Habilitar persistencia offline de Firestore
-enableMultiTabIndexedDbPersistence(db).catch((err) => {
-    if (err.code === 'failed-precondition') {
-        console.warn("Persistencia falló: Múltiples pestañas abiertas.");
-    } else if (err.code === 'unimplemented') {
-        console.warn("Persistencia no soportada por el navegador.");
-    }
-});
+// Nota arquitectónica: la cola offline móvil se gestiona en IndexedDB propio (offlineStorage.js)
+// y el acelerador de escritorio en reportVault.js, evitando sockets WebChannel zombi multi-pestaña.

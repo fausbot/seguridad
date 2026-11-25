@@ -1,14 +1,19 @@
-import { getDocs, collection } from 'firebase/firestore';
-import { db } from '../firebaseConfig';
 import { processDetailedDailyReport, parseStringDate } from './timeCalculator';
+import { getTodayColombiaISO } from './timezone';
 import { exportToExcelHTML } from './exportUtils';
 import { isSundayOrHoliday } from './colombiaHolidays';
+import { getAllVisitLogs } from '../services/attendanceService';
 
-export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFilter, timeConfig, exportFormatAttendance, rangeStart, rangeEnd) => {
+const dateToISO = (d) => (d instanceof Date && !isNaN(d.getTime()))
+    ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    : null;
+
+export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFilter, timeConfig, exportFormatAttendance, rangeStart, rangeEnd, preloadedVisitas = null) => {
     try {
-        // Iniciando exportación
-    const snapVisitas = await getDocs(collection(db, 'visitas'));
-    const allVisitas = snapVisitas.docs.map(d => ({ id: d.id, ...d.data() }));
+        // Iniciando exportación (reutilizando visitas precargadas en paralelo o consultando en el servidor)
+    const allVisitas = Array.isArray(preloadedVisitas)
+        ? preloadedVisitas
+        : await getAllVisitLogs({ startISO: dateToISO(rangeStart), endISO: dateToISO(rangeEnd) });
 
     const filteredShifts = csvUserFilter 
         ? shifts.filter(s => {
@@ -34,9 +39,9 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
 
     // Agrupar visitas en pares (Llegada Cliente / Salida Cliente)
     filteredVisitas.sort((a, b) => {
-        const dateA = parseStringDate(a.fecha, a.hora) || (a.timestamp && typeof a.timestamp.toDate === 'function' ? a.timestamp.toDate() : new Date(0));
-        const dateB = parseStringDate(b.fecha, b.hora) || (b.timestamp && typeof b.timestamp.toDate === 'function' ? b.timestamp.toDate() : new Date(0));
-        return dateA - dateB;
+        const msA = a._computedTime || parseStringDate(a.fecha, a.hora)?.getTime() || 0;
+        const msB = b._computedTime || parseStringDate(b.fecha, b.hora)?.getTime() || 0;
+        return msA - msB;
     });
 
     const byUserV = {};
@@ -191,14 +196,25 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
     const groupedDailyData = Array.from(groupedMap.values());
 
     // Ordenar los segmentos de cada día cronológicamente
+    const timeStrToSeconds = (t) => {
+        if (!t) return 999999;
+        const s = String(t).trim();
+        const isPM = /p\.?\s*m\.?|pm/i.test(s);
+        const isAM = /a\.?\s*m\.?|am/i.test(s);
+        const p = s.replace(/[^0-9:]/g, '').split(':');
+        if (p.length < 2) return 999999;
+        let h = parseInt(p[0], 10) || 0;
+        if (isPM && h < 12) h += 12;
+        else if (isAM && h === 12) h = 0;
+        const m = parseInt(p[1], 10) || 0;
+        const sec = parseInt(p[2], 10) || 0;
+        return h * 3600 + m * 60 + sec;
+    };
+
     groupedDailyData.forEach(group => {
         group.segmentosDato.sort((a, b) => a.start - b.start);
-        // También ordenar visitas del día cronológicamente
-        group.visitasExcel.sort((a, b) => {
-            const timeA = a.horaLlegada ? a.horaLlegada.replace(':','') : '9999';
-            const timeB = b.horaLlegada ? b.horaLlegada.replace(':','') : '9999';
-            return parseInt(timeA) - parseInt(timeB);
-        });
+        // También ordenar visitas del día cronológicamente (soportando HH:MM y HH:MM:SS)
+        group.visitasExcel.sort((a, b) => timeStrToSeconds(a.horaLlegada) - timeStrToSeconds(b.horaLlegada));
     });
 
     // 2. Calcular el máximo de visitas y segmentos para dimensionar las columnas
@@ -209,11 +225,18 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
         if (group.segmentosDato.length > maxSegments) maxSegments = group.segmentosDato.length;
     });
 
-    // 3. Construir Headers
+    // ⚡ ESTRUCTURA FIJA DE COLUMNAS A..M:
+    // Garantizar que SIEMPRE existan como mínimo 3 segmentos (Entrada/Salida/Tiempo Laborado 1, 2 y 3).
+    // Si ningún empleado hizo entrada 3, o si se filtra por empleados que no hicieron entrada 3,
+    // las columnas K, L y M se mantienen fijas con celdas en blanco para preservar
+    // la compatibilidad con las plantillas de nómina y fórmulas de Excel del cliente.
+    const effectiveSegments = Math.max(3, maxSegments);
+
+    // 3. Construir Headers (Columnas A a M fijas e inamovibles)
     const headers = [
         'NOMBRE DEL TÉCNICO', 'DÍA', 'FECHA', 'ALMUERZO'
     ];
-    for (let i = 1; i <= maxSegments; i++) {
+    for (let i = 1; i <= effectiveSegments; i++) {
         headers.push(`ENTRADA ${i}`, `SALIDA ${i}`, `TIEMPO LABORADO ${i}`);
     }
 
@@ -240,13 +263,24 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
 
         const formatDate       = (d) => `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`;
         const formatTime       = (d) => `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
-        const formatStringTime = (t) => { if (!t) return '00:00'; const p = t.split(':'); return p.length >= 2 ? `${p[0].padStart(2,'0')}:${p[1].padStart(2,'0')}` : t; };
+        const formatStringTime = (t) => {
+            if (!t) return '00:00';
+            const s = String(t).trim();
+            const isPM = /p\.?\s*m\.?|pm/i.test(s);
+            const isAM = /a\.?\s*m\.?|am/i.test(s);
+            const p = s.replace(/[^0-9:]/g, '').split(':');
+            if (p.length < 2) return t;
+            let h = parseInt(p[0], 10) || 0;
+            if (isPM && h < 12) h += 12;
+            else if (isAM && h === 12) h = 0;
+            return `${String(h).padStart(2, '0')}:${p[1].padStart(2, '0')}`;
+        };
 
         const displayDate = formatDate(group.dateObj);
 
-        // Celdas dinámicas de segmentos
+        // Celdas de segmentos (mínimo 3 segmentos para fijar columnas E a M)
         const segmentCells = [];
-        for (let i = 0; i < maxSegments; i++) {
+        for (let i = 0; i < effectiveSegments; i++) {
             const seg = group.segmentosDato[i];
             if (seg) {
                 segmentCells.push(formatTime(seg.start));
@@ -258,8 +292,6 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
                 segmentCells.push('');
             }
         }
-
-        const almuerzoCell = group.appliedLunch ? `${String(Math.floor(timeConfig.calc_lunchMins / 60)).padStart(2, '0')}:${String(timeConfig.calc_lunchMins % 60).padStart(2, '0')}` : '00:00';
 
         const visitasCells = [];
         for (let i = 0; i < maxVisits; i++) {
@@ -276,6 +308,8 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
         const totalServicio = formatNumber(group.totalServicioHHMM);
         const totalTraslado = formatNumber(group.totalTrasladoHHMM);
 
+        const rawLaboradoTotal = (group.rawBuckets?.diurnas || 0) + (group.rawBuckets?.nocturnas || 0) + (group.rawBuckets?.domDiurnas || 0) + (group.rawBuckets?.domNocturnas || 0);
+
         return [
             nombreCompleto,
             diaNombre,
@@ -286,7 +320,7 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
             totalServicio,
             totalTraslado,
             formatNumber(group.totalSinDescontarMinsTotal / 60),
-            formatNumber(group.bucketsTotalHHMM),
+            formatNumber(rawLaboradoTotal / 60),
             formatNumber(totalBaseHours), 
             formatNumber((group.rawBuckets?.diurnas || 0) / 60),
             formatNumber((group.rawBuckets?.nocturnas || 0) / 60),
@@ -321,14 +355,19 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
         }
     }
 
-    const ts = new Date().toISOString().slice(0, 10);
+    const ts = getTodayColombiaISO();
     if (exportFormatAttendance === 'xlsx') {
         exportToExcelHTML(`control_jornada_${ts}.xlsx`, headers, rows);
     } else {
-        const csvContent = '\ufeff' + [headers.join(';'), ...rows.map(r => r.map(cell => {
+        const escapeCell = (cell) => {
             if (typeof cell === 'number') return cell.toFixed(2).replace('.', ',');
-            return cell;
-        }).join(';'))].join('\n');
+            const str = String(cell ?? '');
+            if (str.includes(';') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
+                return `"${str.replace(/"/g, '""')}"`;
+            }
+            return str;
+        };
+        const csvContent = '\ufeff' + [headers.map(escapeCell).join(';'), ...rows.map(r => r.map(escapeCell).join(';'))].join('\n');
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
         const link = document.createElement('a');
         link.href = URL.createObjectURL(blob);

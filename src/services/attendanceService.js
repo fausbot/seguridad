@@ -20,7 +20,7 @@ import {
     Timestamp
 } from 'firebase/firestore';
 import { getMillisFromDateTime } from '../utils/timezone';
-import { markDocIdDeletedByAdmin } from './storageService';
+import { markDocIdDeletedByAdmin, markDocIdsDeletedInCloud } from './storageService';
 import {
     getLogsFromVault,
     peekLogsFromVault,
@@ -323,16 +323,21 @@ export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0) => {
                 const changes = snapshot.docChanges();
                 if (changes.length === 0) return;
 
+                let mutated = false;
                 for (let i = 0; i < changes.length; i++) {
                     const ch = changes[i];
                     const docSnap = ch.doc;
-                    if (ch.type === 'removed') {
-                        await deleteVaultRecords(COLLECTION, [docSnap.id], false);
-                    } else {
+                    // No borrar de la bóveda ante 'removed' de queries acotadas por ventana deslizante (timestamp/updatedAt >= liveTs):
+                    // editar la hora hacia atrás saca el doc de esa ventana temporal sin que haya sido eliminado.
+                    // Los borrados reales se sincronizan vía unsubSentinel y BroadcastChannel.
+                    if (ch.type !== 'removed') {
                         await upsertVaultRecord(COLLECTION, docSnap.id, docSnap.data());
+                        mutated = true;
                     }
                 }
-                await emitCurrentVaultSlice();
+                if (mutated) {
+                    await emitCurrentVaultSlice();
+                }
             };
 
             // Escucha en vivo de marcaciones nuevas (Fase 1 inmediata)
@@ -517,6 +522,7 @@ export const getAllAttendanceLogs = async (range = null) => {
 export const deleteAttendanceLog = async (id) => {
     markDocIdDeletedByAdmin(id);
     await deleteDoc(doc(db, COLLECTION, id));
+    markDocIdsDeletedInCloud([id]).catch(() => {});
     await deleteVaultRecords(COLLECTION, [id], true);
     await deleteVaultRecords('visitas', [id], false);
 };
@@ -577,8 +583,10 @@ export const bulkDeleteByDateRange = async (startDate, endDate) => {
 
     if (toDelete.length === 0) return 0;
 
+    const deletedIds = toDelete.map(docSnap => docSnap.id);
     await executeBatchDeletes(toDelete.map(docSnap => docSnap.ref));
-    await deleteVaultRecords(COLLECTION, toDelete.map(docSnap => docSnap.id));
+    markDocIdsDeletedInCloud(deletedIds).catch(() => {});
+    await deleteVaultRecords(COLLECTION, deletedIds);
 
     return toDelete.length;
 };
@@ -773,9 +781,13 @@ export const updateAttendanceTime = async ({ id, newTime, reason = '', adminEmai
     // Determinar la fecha para calcular timestamp y recordMs
     const fecha = currentData.fecha || log?.fecha;
     const computedMs = getMillisFromDateTime(fecha, newTime);
+    if (!computedMs || computedMs <= 0) {
+        throw new Error('Fecha u hora inválida para actualizar el registro.');
+    }
 
     // Preservar la hora original: si ya tenía horaOriginal previa, mantenerla intacta
     const prevOriginal = currentData.horaOriginal || originalTime || currentData.hora || log?.hora;
+    const localUpdatedTs = Timestamp.now();
 
     const updatePayload = {
         hora: newTime,
@@ -785,7 +797,7 @@ export const updateAttendanceTime = async ({ id, newTime, reason = '', adminEmai
         horaEditadaBy: adminEmail || 'admin',
         recordMs: computedMs,
         timestamp: new Date(computedMs),
-        updatedAt: Timestamp.now()
+        updatedAt: serverTimestamp()
     };
 
     if (reason && reason.trim()) {
@@ -793,20 +805,24 @@ export const updateAttendanceTime = async ({ id, newTime, reason = '', adminEmai
     }
 
     await setDoc(docRef, updatePayload, { merge: true });
-    await upsertVaultRecord(COLLECTION, id, { ...currentData, ...updatePayload });
+    const vaultPayload = { ...updatePayload, updatedAt: localUpdatedTs };
+    await upsertVaultRecord(COLLECTION, id, { ...currentData, ...vaultPayload });
 
-    // Si es modo visita, sincronizar también en la colección 'visitas'
+    // Si es modo visita, sincronizar también en la colección 'visitas' preservando el tipo original de visita
     const isVisita = currentData.tipo === 'En Cliente' || currentData.tipo === 'En Tránsito' || currentData.mode === 'visita' || log?.tipo === 'En Cliente' || log?.tipo === 'En Tránsito' || log?.mode === 'visita';
     if (isVisita) {
         try {
             await setDoc(doc(db, 'visitas', id), updatePayload, { merge: true });
-            await upsertVaultRecord('visitas', id, { ...currentData, ...updatePayload });
+            const visitaTipo = currentData.tipo === 'En Cliente'
+                ? 'Llegada Cliente'
+                : (currentData.tipo === 'En Tránsito' ? 'Salida Cliente' : currentData.tipo);
+            await upsertVaultRecord('visitas', id, { ...currentData, ...vaultPayload, tipo: visitaTipo });
         } catch (err) {
             console.warn('No se pudo actualizar registro espejo en visitas:', err);
         }
     }
 
-    return updatePayload;
+    return vaultPayload;
 };
 
 // ─────────────────────────────────────────────
@@ -844,7 +860,12 @@ export const refreshRecentAttendance = async (days = 3, periodOffset = 0, existi
         const snap = await getDocs(qRecent);
         const mergedMap = new Map();
         (existingLogs || []).forEach(item => {
-            if (item && item.id) mergedMap.set(item.id, item);
+            if (!item || !item.id) return;
+            // Excluir registros dentro de la ventana recién consultada para que borrados remotos se purguen al refrescar
+            const t = item._computedTime || getMillisFromDateTime(item.fecha, item.hora) || getMillis(item.timestamp);
+            if (t < recentStartMs || t > endMs) {
+                mergedMap.set(item.id, item);
+            }
         });
         snap.docs.forEach(docSnap => {
             const data = docSnap.data();

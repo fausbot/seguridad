@@ -1,7 +1,14 @@
 // src/utils/colombiaHolidays.js
 
-// Lista extraída de festivos_colombia_2026_2035.csv en formato YYYY-MM-DD
-const HOLIDAYS_COLOMBIA = new Set([
+// Lista oficial de festivos de Colombia (2025–2035) en formato YYYY-MM-DD.
+// Incluye el nuevo festivo establecido por la Ley 2578 del 1 de junio de 2026
+// (Día de Nuestra Señora del Rosario de Chiquinquirá).
+export const HOLIDAYS_COLOMBIA = new Set([
+    // 2025
+    "2025-01-01", "2025-01-06", "2025-03-24", "2025-04-17", "2025-04-18",
+    "2025-05-01", "2025-06-02", "2025-06-23", "2025-06-30", "2025-07-20",
+    "2025-08-07", "2025-08-18", "2025-10-13", "2025-11-03", "2025-11-17",
+    "2025-12-08", "2025-12-25",
     // 2026
     "2026-01-01", "2026-01-12", "2026-03-23", "2026-04-02", "2026-04-03",
     "2026-05-01", "2026-05-18", "2026-06-08", "2026-06-15", "2026-06-29",
@@ -54,21 +61,32 @@ const HOLIDAYS_COLOMBIA = new Set([
     "2035-11-12", "2035-12-08", "2035-12-25"
 ]);
 
+// Caché en memoria por clave numérica YYYYMMDD para evitar formateos repetitivos de strings
+const holidayCache = new Map();
+
 /**
  * Retorna true si el timestamp o la fecha cae en fin de semana (domingo) o festivo.
  * @param {Date|number} dateObj - Objeto Date o Timestamp (milisegundos)
  * @returns {boolean}
  */
 export const isSundayOrHoliday = (dateObj) => {
-    const d = new Date(dateObj);
+    const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
     // Verificar si es Domingo (0 en getDay)
     if (d.getDay() === 0) return true;
 
-    // Formatear a YYYY-MM-DD para verificar en el Set
     const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    const formattedDate = `${yyyy}-${mm}-${dd}`;
+    const m = d.getMonth() + 1;
+    const day = d.getDate();
+    const numKey = (yyyy * 10000) + (m * 100) + day;
 
-    return HOLIDAYS_COLOMBIA.has(formattedDate);
+    if (holidayCache.has(numKey)) {
+        return holidayCache.get(numKey);
+    }
+
+    // Formatear a YYYY-MM-DD para verificar en el Set
+    const mm = String(m).padStart(2, '0');
+    const dd = String(day).padStart(2, '0');
+    const isHol = HOLIDAYS_COLOMBIA.has(`${yyyy}-${mm}-${dd}`);
+    holidayCache.set(numKey, isHol);
+    return isHol;
 };

@@ -65,18 +65,21 @@ export const exportToExcelHTML = (filename, headers, rows) => {
                         val = val.replace(/""/g, '"');
                     }
 
-                    // ── CASO 2: Formato HH:MM o HH:MM:SS ──
-                    const timeMatch = val.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+                    // ── CASO 2: Formato HH:MM o HH:MM:SS (24h o 12h AM/PM / a. m. / p. m.) ──
+                    const timeMatch = val.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(a\.?\s*m\.?|p\.?\s*m\.?|am|pm))?$/i);
                     // ── CASO 3: Formato de Fecha DD/MM/YYYY o YYYY-MM-DD ──
-                    const dateMatchDMY = val.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
-                    const dateMatchYMD = val.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+                    const dateMatchDMY = val.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+                    const dateMatchYMD = val.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/);
                     // ── CASO 4: Columna con encabezado conocido de horas ──
                     const isNumericCol = /horas|total|diu|noc|dom\s*diu|dom\s*noc|diurnas|nocturnas|tiempo|clientes\s*visitados/i.test(headers[c] || '');
 
                     if (timeMatch) {
-                        const h = parseInt(timeMatch[1], 10);
+                        let h = parseInt(timeMatch[1], 10);
                         const m = parseInt(timeMatch[2], 10);
                         const s = parseInt(timeMatch[3] || '0', 10);
+                        const meridiem = (timeMatch[4] || '').toLowerCase();
+                        if (/p/.test(meridiem) && h < 12) h += 12;
+                        else if (/a/.test(meridiem) && h === 12) h = 0;
                         ws[cellRef].t = 'n';
                         ws[cellRef].v = (h * 3600 + m * 60 + s) / 86400;
                         ws[cellRef].z = timeMatch[3] ? 'hh:mm:ss' : 'hh:mm';
@@ -105,12 +108,16 @@ export const exportToExcelHTML = (filename, headers, rows) => {
                         ws[cellRef].t = 'n';
                         ws[cellRef].v = parseFloat(val);
                         ws[cellRef].z = '0.00';
-                    } else if (val.startsWith('http://') || val.startsWith('https://')) {
-                        const cleanUrl = val.replace(/"/g, '%22');
+                    } else if (/^https?:\/\//i.test(val.trim())) {
+                        // Hipervínculo nativo OOXML (.l) para evitar el límite de 255 caracteres de =HYPERLINK(...) en Excel
+                        const cleanUrl = val.trim().replace(/"/g, '%22').replace(/\s+/g, '%20');
                         ws[cellRef] = {
                             t: 's',
-                            f: `HYPERLINK("${cleanUrl}", "Ver evidencia")`,
-                            v: 'Ver evidencia'
+                            v: 'Ver evidencia',
+                            l: {
+                                Target: cleanUrl,
+                                Tooltip: 'Abrir evidencia en el navegador'
+                            }
                         };
                     } else {
                         // Default to string to protect user IDs from scientific format
@@ -123,10 +130,11 @@ export const exportToExcelHTML = (filename, headers, rows) => {
             }
 
             // Base style: just borders
+            const isTextWrapCol = /explicaci|hechos|observaci|diagnost/i.test(headers[c] || '');
             ws[cellRef].s = {
                 font: { name: "Calibri", sz: 11 },
                 border: defaultBorder,
-                alignment: { vertical: "center" }
+                alignment: { vertical: "center", wrapText: isTextWrapCol }
             };
 
             // First column styling (light green background and bold)
@@ -143,8 +151,19 @@ export const exportToExcelHTML = (filename, headers, rows) => {
         }
     }
 
-    // Set column widths (first column wider, others normal)
-    const colWidths = headers.map((_, i) => ({ wch: i === 0 ? 25 : 20 }));
+    // Set dynamic column widths according to content type
+    const colWidths = headers.map((h, i) => {
+        const headerStr = String(h || '').toLowerCase();
+        if (i === 0 || /empleado|usuario/i.test(headerStr)) return { wch: 32 };
+        if (/explicaci|hechos|diagnost/i.test(headerStr)) return { wch: 60 };
+        if (/ubicaci|localidad|direcci/i.test(headerStr)) return { wch: 32 };
+        if (/motivo/i.test(headerStr)) return { wch: 28 };
+        if (/dictamen|veredicto/i.test(headerStr)) return { wch: 22 };
+        if (/alerta|gravedad/i.test(headerStr)) return { wch: 16 };
+        if (/foto|evidencia/i.test(headerStr)) return { wch: 18 };
+        if (/fecha|hora/i.test(headerStr)) return { wch: 15 };
+        return { wch: 18 };
+    });
     ws['!cols'] = colWidths;
 
     // Create workbook and append worksheet

@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { db, auth } from '../firebaseConfig';
-import { collection, serverTimestamp, doc, getDoc, updateDoc, query, where, getDocs } from 'firebase/firestore';
+import { collection, serverTimestamp, doc, getDoc, query, where, getDocs } from 'firebase/firestore';
 import { Camera, MapPin, ArrowLeft, CheckCircle, Navigation, TriangleAlert } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { uploadPhoto } from '../services/storageService';
@@ -11,7 +11,7 @@ import { saveOfflineRecord, getPendingCount, deleteOfflineRecord, updateOfflineR
 import { acquireVariableCamera, releaseCamera, getCameraErrorInfo } from '../utils/cameraManager';
 import UpdateBadge from '../components/common/UpdateBadge';
 import { getReliableLocation, MAX_FEED_ARRIVAL_ACCURACY } from '../utils/getReliableLocation';
-import { resilientBatchSet } from '../services/resilientFirestore';
+import { resilientSetDoc, resilientBatchSet } from '../services/resilientFirestore';
 
 export default function RutaDashboard() {
     const { currentUser, isOfflineUser, attemptAutoOnlineAuth } = useAuth();
@@ -23,8 +23,12 @@ export default function RutaDashboard() {
     const latestGpsRef = useRef({ latitude: 0, longitude: 0, timestamp: 0 });
     const arrivalGpsRef = useRef(null);
     const watchPositionIdRef = useRef(null);
+    const bgWatchIdsRef = useRef(new Set());
     const modeRef = useRef(null);
     const handleStartActionRef = useRef(null);
+    const isSavingRef = useRef(false);
+    const isCapturingRef = useRef(false);
+    const isStartingCameraRef = useRef(false);
 
     const [allowedActions, setAllowedActions] = useState({ entry: true, exit: false });
     const [hasActiveShift, setHasActiveShift] = useState(false); // DEFAULT FALSE para evitar turnos huerfanos (loophole)
@@ -376,10 +380,17 @@ export default function RutaDashboard() {
         
         checkVisitStatus();
 
+        const bgWatchIds = bgWatchIdsRef.current;
         return () => {
             if (watchPositionIdRef.current !== null && navigator.geolocation) {
                 try { navigator.geolocation.clearWatch(watchPositionIdRef.current); } catch { /* ignore */ }
                 watchPositionIdRef.current = null;
+            }
+            if (bgWatchIds.size > 0 && navigator.geolocation) {
+                bgWatchIds.forEach((id) => {
+                    try { navigator.geolocation.clearWatch(id); } catch { /* ignore */ }
+                });
+                bgWatchIds.clear();
             }
         };
     }, [currentUser]);
@@ -456,18 +467,24 @@ export default function RutaDashboard() {
     }, [step, handleCancelCamera]);
 
     const handleStartAction = async (selectedMode) => {
+        if (isStartingCameraRef.current) return;
         if (!hasActiveShift) {
             alert('Acción denegada: No se ha detectado un turno de entrada activo.');
             return;
         }
-        // Esperar a que la cámara anterior se cierre por completo
-        await stopCamera();
+        isStartingCameraRef.current = true;
+        try {
+            // Esperar a que la cámara anterior se cierre por completo
+            await stopCamera();
 
-        setMode(selectedMode);
-        setPendingMode(selectedMode);
-        modeRef.current = selectedMode;
-        setObservacion('');
-        await startCamera(selectedMode);
+            setMode(selectedMode);
+            setPendingMode(selectedMode);
+            modeRef.current = selectedMode;
+            setObservacion('');
+            await startCamera(selectedMode);
+        } finally {
+            isStartingCameraRef.current = false;
+        }
     };
 
     useEffect(() => {
@@ -488,6 +505,8 @@ export default function RutaDashboard() {
     }, [hasActiveShift]);
 
     const capture = async () => {
+        if (isCapturingRef.current) return;
+        isCapturingRef.current = true;
         try {
             const video = videoRef.current;
             const canvas = canvasRef.current;
@@ -731,6 +750,8 @@ export default function RutaDashboard() {
             alert(`Error en captura: ${error.message}`);
             stopCamera();
             setStep('idle');
+        } finally {
+            isCapturingRef.current = false;
         }
     };
 
@@ -748,6 +769,7 @@ export default function RutaDashboard() {
             async (position) => {
                 if (Date.now() - startTime > MAX_TIME) {
                     navigator.geolocation.clearWatch(watchId);
+                    bgWatchIdsRef.current.delete(watchId);
                     return;
                 }
 
@@ -756,6 +778,7 @@ export default function RutaDashboard() {
                 if ((latitude !== 0 || longitude !== 0) && (accuracy < 150 || (Date.now() - startTime > 30000))) {
                     console.log(`📍 [GPS Ruta Latencia] ¡Señal GPS recuperada en segundo plano! Lat: ${latitude}, Lng: ${longitude}, Precisión: ${accuracy}m`);
                     navigator.geolocation.clearWatch(watchId);
+                    bgWatchIdsRef.current.delete(watchId);
 
                     // 1. Persistir como última posición válida
                     localStorage.setItem('lastKnownGps', JSON.stringify({
@@ -764,19 +787,19 @@ export default function RutaDashboard() {
                         timestamp: Date.now()
                     }));
 
-                    // 2. Si hay documentos Online en Firestore, resolver dirección y actualizar
+                    // 2. Si hay documentos Online en Firestore, resolver dirección y actualizar con fallback REST
                     if (onlineTargets.length > 0 && navigator.onLine) {
                         try {
                             const address = await fetchLocationName(latitude, longitude);
                             for (const target of onlineTargets) {
                                 if (target.docId && target.collection) {
-                                    await updateDoc(doc(db, target.collection, target.docId), {
+                                    await resilientSetDoc(target.collection, target.docId, {
                                         latitud: latitude,
                                         longitud: longitude,
                                         localidad: address,
                                         gpsStatus: 'recuperado_90s',
                                         updatedAt: serverTimestamp()
-                                    });
+                                    }, { merge: true, sdkTimeoutMs: 3000, restTimeoutMs: 5500, label: 'ruta-gps-90s' });
                                     console.log(`✅ [GPS Ruta Latencia Online] Doc ${target.docId} en ${target.collection} actualizado con: ${address} (recuperado_90s)`);
                                 }
                             }
@@ -800,21 +823,26 @@ export default function RutaDashboard() {
                 console.warn("📍 [GPS Ruta Latencia] Buscando señal satelital...", error.message);
                 if (Date.now() - startTime > MAX_TIME) {
                     navigator.geolocation.clearWatch(watchId);
+                    bgWatchIdsRef.current.delete(watchId);
                 }
             },
             { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
         );
 
+        bgWatchIdsRef.current.add(watchId);
         setTimeout(() => {
             navigator.geolocation.clearWatch(watchId);
+            bgWatchIdsRef.current.delete(watchId);
         }, MAX_TIME);
     };
 
     const handleSaveRecord = async () => {
-        if (!capturedData) return;
+        if (!capturedData || isSavingRef.current) return;
+        isSavingRef.current = true;
         setStep('processing');
         setStatusMessage('Guardando evidencia...');
         setSavedOffline(false);
+        let saveTimedOut = false;
 
         const saveRecordOnline = async () => {
             if (!navigator.onLine) {
@@ -824,24 +852,18 @@ export default function RutaDashboard() {
             // ── FASE 1: GUARDADO INMEDIATO DE DATOS EN FIRESTORE (< 200ms) ──
             setStatusMessage('Guardando registro...');
             
-            // Crear fecha local basada en la captura real (Firestore lo convertirá a Timestamp automáticamente)
+            // Crear timestamp en zona horaria Colombia UTC-5 para evitar desfases si el dispositivo cambia huso
             let localTimestamp = serverTimestamp();
             try {
-                const fStr = capturedData.metadata.fecha || '';
-                const separator = fStr.includes('/') ? '/' : '-';
-                const parts = fStr.split(separator);
-                const [hours, minutes, seconds] = (capturedData.metadata.hora || '').split(':');
-                if (parts.length === 3 && hours && minutes) {
-                    let d, m, y;
-                    if (parts[0].length === 4) {
-                        [y, m, d] = parts;
-                    } else {
-                        [d, m, y] = parts;
-                    }
-                    localTimestamp = new Date(parseInt(y), parseInt(m) - 1, parseInt(d), parseInt(hours), parseInt(minutes), parseInt(seconds || 0));
+                const ms = getMillisFromDateTime(capturedData.metadata.fecha, capturedData.metadata.hora);
+                if (ms > 0) {
+                    localTimestamp = new Date(ms);
+                } else if (capturedData.metadata?.capturedAt) {
+                    const parsed = new Date(capturedData.metadata.capturedAt);
+                    if (!isNaN(parsed.getTime())) localTimestamp = parsed;
                 }
             } catch (e) {
-                console.error("Error creando fecha local:", e);
+                console.error("Error creando fecha Colombia UTC-5:", e);
             }
 
             // Generar ID determinístico para evitar duplicados
@@ -869,6 +891,11 @@ export default function RutaDashboard() {
                 { collectionName: 'attendance', docId: deterministicDocId, data: attendanceData, merge: true }
             ], { sdkTimeoutMs: 2800, restTimeoutMs: 5500, label: 'ruta-fase1' });
             console.log("⚡ [Ruta Fase 1] Visita " + deterministicDocId + " guardada en Firestore en 0.2s!");
+
+            // Si ya expiró el timeout externo y cayó a offline, no duplicar WAL ni Fase 2
+            if (saveTimedOut) {
+                throw new Error("Firebase Timeout (ya delegado a cola offline)");
+            }
 
             // ── FASE 2: Write-Ahead Log en IndexedDB + Subida en Orden Estricto (FIFO) ──
             if (saveRuta) {
@@ -968,11 +995,7 @@ export default function RutaDashboard() {
                                         gpsStatus: bgMeta.gpsStatus,
                                         capturedAt: bgMeta.capturedAt,
                                         observacion: observacion.trim(),
-                                        ensureFirestoreRecord: true,
-                                        baseDocData: {
-                                            ...docData,
-                                            ...(resolvedNewAddr ? { localidad: resolvedNewAddr } : {})
-                                        }
+                                        ensureFirestoreRecord: false
                                     }
                                 ),
                                 photoTimeout
@@ -1049,12 +1072,17 @@ export default function RutaDashboard() {
 
             if (canSaveOnline) {
                 // Timeout con margen para SDK (2.8s) + Fallback HTTPS REST directo (~0.4s) si el socket WebChannel está zombie
-                const saveTimeout = new Promise((_, reject) => setTimeout(() => {
-                    reject(new Error("Firebase Timeout"));
-                }, 8500));
+                let saveTimerId = null;
+                const saveTimeout = new Promise((_, reject) => {
+                    saveTimerId = setTimeout(() => {
+                        saveTimedOut = true;
+                        reject(new Error("Firebase Timeout"));
+                    }, 13000);
+                });
                 
                 try {
                     const saveResult = await Promise.race([saveRecordOnline(), saveTimeout]);
+                    clearTimeout(saveTimerId);
 
                     // Si se guardó online pero sin GPS (0,0), recuperar satélites en segundo plano y actualizar Firestore
                     if (saveResult?.deterministicDocId && capturedData.metadata.latitud === 0 && capturedData.metadata.longitud === 0) {
@@ -1065,6 +1093,7 @@ export default function RutaDashboard() {
                         startBackgroundGPSRecovery({ onlineTargets });
                     }
                 } catch (err) {
+                    clearTimeout(saveTimerId);
                     // Si falla la red o se agota el tiempo, canalizar al guardado offline sin popups de error
                     await saveRecordOffline(err.message);
                 }
@@ -1114,6 +1143,8 @@ export default function RutaDashboard() {
                 alert("No se pudo completar el guardado en el teléfono. Por favor verifica el espacio de tu navegador.");
                 setStep('preview');
             }
+        } finally {
+            isSavingRef.current = false;
         }
     };
 
@@ -1225,13 +1256,16 @@ export default function RutaDashboard() {
                                 <div className="flex gap-3 mt-1">
                                     {cameraError.canRetry && (
                                         <button
-                                            onClick={() => {
-                                                if (cameraError?.type === 'busy') {
+                                            onClick={async () => {
+                                                if (cameraError?.type === 'busy' && navigator.onLine) {
                                                     if (pendingMode) sessionStorage.setItem('pendingRutaMode', pendingMode);
                                                     if ('serviceWorker' in navigator) {
-                                                        navigator.serviceWorker.getRegistrations().then(registrations => {
-                                                            for (let registration of registrations) registration.unregister();
-                                                        });
+                                                        try {
+                                                            const registrations = await navigator.serviceWorker.getRegistrations();
+                                                            for (let registration of registrations) {
+                                                                await registration.unregister();
+                                                            }
+                                                        } catch { /* ignore */ }
                                                     }
                                                     window.location.reload(true);
                                                 } else {

@@ -47,8 +47,8 @@ export async function releaseCamera(videoRef, streamRef) {
     if (streamRef?.current) {
         const tracks = streamRef.current.getTracks();
         tracks.forEach(track => {
-            try { track.stop(); } catch (e) { /* ignorar */ }
-            try { track.enabled = false; } catch (e) { /* ignorar */ }
+            try { track.stop(); } catch { /* ignorar */ }
+            try { track.enabled = false; } catch { /* ignorar */ }
         });
         streamRef.current = null;
     }
@@ -150,6 +150,9 @@ async function runCameraStrategies(strategies, label) {
         } catch (err) {
             lastErr = err;
             console.warn(`❌ [${label}] Estrategia ${i + 1} falló:`, err.name, err.message);
+            if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+                return { stream: null, error: err };
+            }
         }
     }
 
@@ -222,7 +225,7 @@ export async function acquireRearCamera(videoRef, streamRef, onStatusChange = ()
 
     await releaseCamera(videoRef, streamRef);
 
-    const { backDevices, allVideoDevices } = await enumerateVideoDevices();
+    const { backDevices } = await enumerateVideoDevices();
 
     const strategies = [];
 
@@ -280,8 +283,8 @@ export async function acquireVariableCamera(videoRef, streamRef, preferredFacing
     if (streamRef?.current) {
         const tracks = streamRef.current.getTracks();
         tracks.forEach(track => {
-            try { track.stop(); } catch (e) {}
-            try { track.enabled = false; } catch (e) {}
+            try { track.stop(); } catch { /* ignorar */ }
+            try { track.enabled = false; } catch { /* ignorar */ }
         });
         streamRef.current = null;
     }
@@ -307,9 +310,10 @@ export async function acquireVariableCamera(videoRef, streamRef, preferredFacing
         strategies.push(
             { video: { facingMode: { ideal: 'environment' } }, audio: false },
             { video: { facingMode: 'environment' }, audio: false },
-            { video: { facingMode: { exact: 'environment' } }, audio: false }
+            { video: { facingMode: { exact: 'environment' } }, audio: false },
+            // Fallback defensivo: cualquier cámara disponible antes de bloquear al operario en la calle
+            { video: true, audio: false }
         );
-        // Sin fallback ciego — si no hay cámara trasera, reportar error limpio
 
     } else {
         // ── MODO FRONTAL ──────────────────────────────────────────────────────

@@ -1,19 +1,24 @@
-import { getDocs, collection } from 'firebase/firestore';
-import { db } from '../firebaseConfig';
 import { processDetailedDailyReport, parseStringDate } from './timeCalculator';
+import { getTodayColombiaISO } from './timezone';
 import { exportToExcelHTML } from './exportUtils';
 import { isSundayOrHoliday } from './colombiaHolidays';
+import { getAllVisitLogs } from '../services/attendanceService';
+
+const dateToISO = (d) => (d instanceof Date && !isNaN(d.getTime()))
+    ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    : null;
 
 /**
  * Informe #8 — Control Consolidado por Jornada y Ruta (Por Empleado)
  * Comprime todos los días del periodo en UNA sola fila por empleado.
  * Ideal para liquidar nómina.
  */
-export const handleExportConsolidated = async (shifts, employeesMap, csvUserFilter, timeConfig, exportFormatAttendance, rangeStart, rangeEnd) => {
+export const handleExportConsolidated = async (shifts, employeesMap, csvUserFilter, timeConfig, exportFormatAttendance, rangeStart, rangeEnd, preloadedVisitas = null) => {
     try {
-        // ── 1. Cargar visitas ──────────────────────────────────────────────────────
-        const snapVisitas = await getDocs(collection(db, 'visitas'));
-        const allVisitas = snapVisitas.docs.map(d => ({ id: d.id, ...d.data() }));
+        // ── 1. Cargar visitas (reutilizando precarga paralela o filtradas en servidor) ─────
+        const allVisitas = Array.isArray(preloadedVisitas)
+            ? preloadedVisitas
+            : await getAllVisitLogs({ startISO: dateToISO(rangeStart), endISO: dateToISO(rangeEnd) });
 
         const filteredShifts = csvUserFilter
             ? shifts.filter(s => {
@@ -39,9 +44,9 @@ export const handleExportConsolidated = async (shifts, employeesMap, csvUserFilt
 
         // ── 2. Ordenar y emparejar visitas ─────────────────────────────────────────
         filteredVisitas.sort((a, b) => {
-            const dateA = parseStringDate(a.fecha, a.hora) || (a.timestamp && typeof a.timestamp.toDate === 'function' ? a.timestamp.toDate() : new Date(0));
-            const dateB = parseStringDate(b.fecha, b.hora) || (b.timestamp && typeof b.timestamp.toDate === 'function' ? b.timestamp.toDate() : new Date(0));
-            return dateA - dateB;
+            const msA = a._computedTime || parseStringDate(a.fecha, a.hora)?.getTime() || 0;
+            const msB = b._computedTime || parseStringDate(b.fecha, b.hora)?.getTime() || 0;
+            return msA - msB;
         });
 
         const byUserV = {};
@@ -167,19 +172,7 @@ export const handleExportConsolidated = async (shifts, employeesMap, csvUserFilt
             diasSet[email].add(day.fecha);
 
 
-            // totalServicioHHMM y totalTrasladoHHMM vienen como HORAS DECIMALES (ej: 5.25 = 5h 15min)
-            // hay que multiplicar × 60 para convertir a minutos antes de acumular.
-            const horasToMins = (horas) => {
-                if (!horas) return 0;
-                if (typeof horas === 'number') return horas * 60; // ← decimal hours → minutes
-                // Si por algún motivo llegara como "HH:MM"
-                const parts = String(horas).split(':');
-                if (parts.length >= 2) {
-                    return (parseInt(parts[0], 10) || 0) * 60 + (parseInt(parts[1], 10) || 0);
-                }
-                return parseFloat(horas) * 60 || 0;
-            };
-
+            
             // Servicio y Traslado vienen directamente del motor (mismos minutos que Laborado)
             acc.totalServicioMins += Math.max(0, day.rawBuckets?.servicioMins || 0);
             acc.totalTrasladoMins += Math.max(0, day.rawBuckets?.trasladoMins || 0);
@@ -279,14 +272,19 @@ export const handleExportConsolidated = async (shifts, employeesMap, csvUserFilt
             }
         }
 
-        const ts = new Date().toISOString().slice(0, 10);
+        const ts = getTodayColombiaISO();
         if (exportFormatAttendance === 'xlsx') {
             exportToExcelHTML(`control_consolidado_${ts}.xlsx`, headers, rows);
         } else {
-            const csvContent = '\ufeff' + [headers.join(';'), ...rows.map(r => r.map(cell => {
+            const escapeCell = (cell) => {
                 if (typeof cell === 'number') return cell.toFixed(2).replace('.', ',');
-                return cell;
-            }).join(';'))].join('\n');
+                const str = String(cell ?? '');
+                if (str.includes(';') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
+                    return `"${str.replace(/"/g, '""')}"`;
+                }
+                return str;
+            };
+            const csvContent = '\ufeff' + [headers.map(escapeCell).join(';'), ...rows.map(r => r.map(escapeCell).join(';'))].join('\n');
             const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
             const link = document.createElement('a');
             link.href = URL.createObjectURL(blob);

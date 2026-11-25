@@ -3,7 +3,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Trash2, ChevronLeft, ChevronRight, Loader2, FileText, CheckCircle, Search, X, ArrowLeft, Camera, Check, Calendar, Pencil, Clock, RefreshCw } from 'lucide-react';
 import { db } from '../firebaseConfig';
-import { collection, query, where, getDocs, doc, setDoc, getDoc, deleteField, Timestamp } from 'firebase/firestore';
+import { collection, query, where, getDocs, doc, setDoc, getDoc, deleteField, serverTimestamp, Timestamp } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import AdminPasswordModal from '../components/AdminPasswordModal';
 
@@ -19,6 +19,7 @@ import {
 import { getEmployeesMap, ensureEmployeesForLogs } from '../services/employeeService';
 import { resolveFreshPhotoUrl, reconcileStoragePhotosForLiveLogs } from '../services/storageService';
 import { getTimeZoneFromCoords, getMillisFromDateTime } from '../utils/timezone';
+import { parseStringDate, shouldApplyLunchForShift } from '../utils/timeCalculator';
 import { fetchLocationName } from '../utils/watermark';
 
 // Direcciones inválidas o provisionales que deben resolverse automáticamente con GPS en el Visor
@@ -150,6 +151,7 @@ export default function Datos() {
 
     const navigate = useNavigate();
     const { adminAccess, currentUser } = useAuth();
+    const hasDatosAccess = Boolean(adminAccess?.['/datos']);
 
     // Guardar cambio de rango en memoria persistente
     const handleRangeChange = (rangeKey) => {
@@ -233,7 +235,7 @@ export default function Datos() {
 
     // Cargar empleados y configuración del sistema una sola vez al montar la vista
     useEffect(() => {
-        if (!adminAccess?.['/datos']) return;
+        if (!hasDatosAccess) return;
         getEmployeesMap().then(map => setEmployeesMap(map)).catch(() => {});
         getDoc(doc(db, 'settings', 'employeeFields')).then(docSnap => {
             if (docSnap.exists()) {
@@ -243,11 +245,11 @@ export default function Datos() {
                 try { localStorage.setItem('controlface_system_config_cache', JSON.stringify(data)); } catch { /* ignore */ }
             }
         }).catch(err => console.warn("No se pudo cargar la configuración del sistema:", err));
-    }, [adminAccess]);
+    }, [hasDatosAccess]);
 
     useEffect(() => {
         // Validación de seguridad específica para esta página
-        if (!adminAccess?.['/datos']) {
+        if (!hasDatosAccess) {
             navigate('/login');
             return;
         }
@@ -312,7 +314,7 @@ export default function Datos() {
             unsubscribe();
             clearTimeout(timer);
         };
-    }, [adminAccess, navigate, selectedRange, periodOffset, refreshNonce]);
+    }, [hasDatosAccess, navigate, selectedRange, periodOffset, refreshNonce]);
 
     // 🌐 Auto-resolución en segundo plano de direcciones pendientes con coordenadas GPS
     useEffect(() => {
@@ -356,14 +358,14 @@ export default function Datos() {
                             updatedAt: nowTs
                         };
                         const docRef = doc(db, 'attendance', item.id);
-                        await setDoc(docRef, updateData, { merge: true });
+                        await setDoc(docRef, { ...updateData, updatedAt: serverTimestamp() }, { merge: true });
                         await upsertVaultRecord('attendance', item.id, { ...item, ...updateData });
 
-                        // Si es modo visita, sincronizar también en la colección 'visitas'
+                        // Si es modo visita, sincronizar también en 'visitas' sin pisar su 'tipo' ('Llegada Cliente'/'Salida Cliente')
                         if (item.tipo === 'En Cliente' || item.tipo === 'En Tránsito' || item.mode === 'visita') {
                             try {
-                                await setDoc(doc(db, 'visitas', item.id), updateData, { merge: true });
-                                await upsertVaultRecord('visitas', item.id, { ...item, ...updateData });
+                                await setDoc(doc(db, 'visitas', item.id), { ...updateData, updatedAt: serverTimestamp() }, { merge: true });
+                                await upsertVaultRecord('visitas', item.id, updateData);
                             } catch { /* ignore */ }
                         }
 
@@ -520,12 +522,12 @@ export default function Datos() {
         };
     }, [allLogs, todayColombia]);
 
-    // Mapa indexado O(1) de Entradas por usuario y fecha para evitar búsqueda O(N²) en la columna Almuerzo
-    const entriesByUserDateMap = React.useMemo(() => {
+    // Mapa indexado por usuario normalizado de Entradas para evaluar almuerzo incluso en turnos nocturnos (< 20h)
+    const entriesByUserMap = React.useMemo(() => {
         const map = new Map();
         for (const ent of allLogs) {
-            if (ent && ent.tipo === 'Entrada' && ent.usuario && ent.fecha) {
-                const key = `${ent.usuario}|${ent.fecha}`;
+            if (ent && ent.tipo === 'Entrada' && ent.usuario) {
+                const key = ent.usuario.trim().toLowerCase();
                 let arr = map.get(key);
                 if (!arr) {
                     arr = [];
@@ -568,7 +570,7 @@ export default function Datos() {
         if (searchTerm.trim() !== '') {
             const lowerSearch = searchTerm.toLowerCase().trim();
             filteredLogs = filteredLogs.filter(log => {
-                const emp = employeesMap[log.usuario] || { firstName: '', lastName: '' };
+                const emp = employeesMap[(log.usuario || '').trim().toLowerCase()] || { firstName: '', lastName: '' };
                 const fullName = `${emp.firstName || ''} ${emp.lastName || ''}`.toLowerCase();
                 const email = (log.usuario || '').toLowerCase();
                 return fullName.includes(lowerSearch) || email.includes(lowerSearch);
@@ -624,10 +626,13 @@ export default function Datos() {
             return;
         }
 
-        const safeEmail = mUser.toLowerCase().trim().replace(/[@.]/g, '-');
+        const userNorm = mUser.toLowerCase().trim();
+        const safeEmail = userNorm.replace(/[@.]/g, '-');
         const safeFecha = dateStr.replace(/\//g, '-');
         const safeHora = timeStr.replace(/:/g, '-').replace(/\s/g, '');
-        const deterministicDocId = `${safeEmail}_${safeFecha}_${safeHora}`;
+        let deterministicDocId = `${safeEmail}_${safeFecha}_${safeHora}`;
+        const paddedDateStr = `${pad(d)}/${pad(m)}/${y}`;
+        const dateVariants = dateStr === paddedDateStr ? [dateStr] : [dateStr, paddedDateStr];
 
         try {
             setMSaving(true);
@@ -635,15 +640,37 @@ export default function Datos() {
             
             // Para Entrada/Salida normales, validamos de forma inteligente para permitir múltiples turnos por día
             if (mType === 'Entrada' || mType === 'Salida') {
-                const q = query(
-                    collection(db, "attendance"),
-                    where("usuario", "==", mUser.toLowerCase().trim()),
-                    where("fecha", "==", dateStr)
+                const daySnaps = await Promise.all(
+                    dateVariants.map((fv) =>
+                        getDocs(query(
+                            collection(db, "attendance"),
+                            where("usuario", "==", userNorm),
+                            where("fecha", "==", fv)
+                        ))
+                    )
                 );
-                const snap = await getDocs(q);
+                const seenIds = new Set();
+                const existingDocs = [];
+                daySnaps.forEach((snap) => {
+                    snap.docs.forEach((dSnap) => {
+                        if (!seenIds.has(dSnap.id)) {
+                            seenIds.add(dSnap.id);
+                            existingDocs.push(dSnap);
+                        }
+                    });
+                });
 
-                if (!snap.empty) {
-                    const existingLogs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                // Evitar sobrescribir un registro existente con distinto tipo o que fue editado con lápiz desde esta misma hora original
+                const colSnap = await getDoc(doc(db, "attendance", deterministicDocId));
+                if (colSnap.exists()) {
+                    const colData = colSnap.data();
+                    if (colData.tipo !== mType || colData.hora !== timeStr) {
+                        deterministicDocId = `${deterministicDocId}_m_${mType.toLowerCase().replace(/\s+/g, '')}`;
+                    }
+                }
+
+                if (existingDocs.length > 0) {
+                    const existingLogs = existingDocs.map(dSnap => ({ id: dSnap.id, ...dSnap.data() }));
                     
                     // 1. Verificar coincidencia exacta de tipo e ID/Hora
                     const exactMatch = existingLogs.find(log => log.tipo === mType && log.hora === timeStr);
@@ -758,10 +785,8 @@ export default function Datos() {
                 }
             }
 
-            // Usando setDoc con ID determinístico para consistencia con app principal
-            // NOTA: Se corrige el timestamp utilizando h24 en lugar de mHour para evitar desfase de 12 horas.
-            const [y, m, d] = mDate.split('-');
-            const timestampDate = new Date(parseInt(y), parseInt(m) - 1, parseInt(d), h24, parseInt(mMinute), 0);
+            // Timestamp exacto en Colombia (UTC-5) independiente de la zona horaria del navegador
+            const timestampDate = new Date(recordIso);
 
             // Resolver nombre del empleado desde el mapa para que los motores de reporte lo incluyan
             const empData = employeesMap[mUser.toLowerCase().trim()] || {};
@@ -777,10 +802,11 @@ export default function Datos() {
                 localidad: "ENTRADA MANUAL DE DATOS",
                 observacion: mReason || "Añadido manualmente",
                 timestamp: timestampDate,
-                updatedAt: Timestamp.now()
+                updatedAt: serverTimestamp()
             };
             await setDoc(doc(db, "attendance", deterministicDocId), docData, { merge: true });
-            await upsertVaultRecord("attendance", deterministicDocId, docData);
+            const localVaultDoc = { ...docData, updatedAt: Timestamp.now() };
+            await upsertVaultRecord("attendance", deterministicDocId, localVaultDoc);
 
             // Si es modo visita, crear el registro espejo en 'visitas'
             if (mType === 'En Cliente' || mType === 'En Tránsito') {
@@ -791,7 +817,7 @@ export default function Datos() {
                     observacion: mReason || "Añadido manualmente",
                 };
                 await setDoc(doc(db, "visitas", deterministicDocId), visitaDocData, { merge: true });
-                await upsertVaultRecord("visitas", deterministicDocId, visitaDocData);
+                await upsertVaultRecord("visitas", deterministicDocId, { ...visitaDocData, updatedAt: Timestamp.now() });
             }
 
             alert('✅ Registro adicionado correctamente.');
@@ -844,7 +870,7 @@ export default function Datos() {
             //   - true  → Descuenta almuerzo sí o sí en Informes y Motores de Tiempo.
             //   - false → NO descuenta almuerzo sí o sí en Informes y Motores de Tiempo.
             const nowTs = Timestamp.now();
-            await setDoc(docRef, { applyLunch: newVal, updatedAt: nowTs }, { merge: true });
+            await setDoc(docRef, { applyLunch: newVal, updatedAt: serverTimestamp() }, { merge: true });
             await upsertVaultRecord("attendance", id, { applyLunch: newVal, updatedAt: nowTs });
 
             // Actualizar estado local inmediatamente para que la UI refleje el cambio al instante
@@ -871,10 +897,10 @@ export default function Datos() {
             const trimmedText = text.trim();
             const nowTs = Timestamp.now();
             if (trimmedText) {
-                await setDoc(docRef, { comentarioAdmin: trimmedText, updatedAt: nowTs }, { merge: true });
+                await setDoc(docRef, { comentarioAdmin: trimmedText, updatedAt: serverTimestamp() }, { merge: true });
                 await upsertVaultRecord("attendance", id, { comentarioAdmin: trimmedText, updatedAt: nowTs });
             } else {
-                await setDoc(docRef, { comentarioAdmin: deleteField(), updatedAt: nowTs }, { merge: true });
+                await setDoc(docRef, { comentarioAdmin: deleteField(), updatedAt: serverTimestamp() }, { merge: true });
                 await upsertVaultRecord("attendance", id, { comentarioAdmin: undefined, updatedAt: nowTs });
             }
             // Actualizar estado local inmediatamente
@@ -910,11 +936,16 @@ export default function Datos() {
         let ampm = 'AM';
 
         if (log.hora) {
-            const parts = log.hora.replace(/[^0-9:]/g, '').split(':');
+            const rawHora = String(log.hora).trim();
+            const isPM = /p\.?\s*m\.?|pm/i.test(rawHora);
+            const isAM = /a\.?\s*m\.?|am/i.test(rawHora);
+            const parts = rawHora.replace(/[^0-9:]/g, '').split(':');
             if (parts.length >= 2) {
                 let h24 = parseInt(parts[0], 10);
                 min = parseInt(parts[1], 10);
                 if (!isNaN(h24)) {
+                    if (isPM && h24 < 12) h24 += 12;
+                    else if (isAM && h24 === 12) h24 = 0;
                     ampm = h24 >= 12 ? 'PM' : 'AM';
                     h12 = h24 % 12 || 12;
                 }
@@ -1010,7 +1041,7 @@ export default function Datos() {
         if (searchTerm.trim() !== '') {
             const lower = searchTerm.toLowerCase().trim();
             list = list.filter(log => {
-                const emp = employeesMap[log.usuario] || { firstName: '', lastName: '' };
+                const emp = employeesMap[(log.usuario || '').trim().toLowerCase()] || { firstName: '', lastName: '' };
                 const fullName = `${emp.firstName || ''} ${emp.lastName || ''}`.toLowerCase();
                 const email = (log.usuario || '').toLowerCase();
                 return fullName.includes(lower) || email.includes(lower);
@@ -1254,8 +1285,8 @@ export default function Datos() {
                                 <p className="text-sm text-gray-500">
                                     Escriba el comentario para el registro de {commentModalLog.tipo} de{' '}
                                     <span className="font-bold text-gray-700">
-                                        {employeesMap[commentModalLog.usuario]
-                                            ? `${employeesMap[commentModalLog.usuario].firstName} ${employeesMap[commentModalLog.usuario].lastName}`
+                                        {employeesMap[(commentModalLog.usuario || '').trim().toLowerCase()]
+                                            ? `${employeesMap[(commentModalLog.usuario || '').trim().toLowerCase()].firstName} ${employeesMap[(commentModalLog.usuario || '').trim().toLowerCase()].lastName}`
                                             : commentModalLog.usuario}
                                     </span> del día {commentModalLog.fecha} a las {commentModalLog.hora}.
                                 </p>
@@ -1329,8 +1360,8 @@ export default function Datos() {
                                     <div className="flex justify-between items-center">
                                         <span className="font-semibold text-gray-500">Empleado:</span>
                                         <span className="font-bold text-gray-800">
-                                            {employeesMap[editTimeLog.usuario]
-                                                ? `${employeesMap[editTimeLog.usuario].firstName} ${employeesMap[editTimeLog.usuario].lastName}`
+                                            {employeesMap[(editTimeLog.usuario || '').trim().toLowerCase()]
+                                                ? `${employeesMap[(editTimeLog.usuario || '').trim().toLowerCase()].firstName} ${employeesMap[(editTimeLog.usuario || '').trim().toLowerCase()].lastName}`
                                                 : editTimeLog.usuario}
                                         </span>
                                     </div>
@@ -1477,7 +1508,7 @@ export default function Datos() {
                                         </td>
                                     </tr>
                                 ) : logs.slice(0, visibleLimit).map((log) => {
-                                    const emp = employeesMap[log.usuario] || { firstName: '-', lastName: '' };
+                                    const emp = employeesMap[(log.usuario || '').trim().toLowerCase()] || { firstName: '-', lastName: '' };
                                     const isAuto = log.isAutoExit || (log.observacion && typeof log.observacion === 'string' && log.observacion.toLowerCase().includes('auto-cerrada')) || (log.localidad && typeof log.localidad === 'string' && log.localidad.includes('(Auto-cierre)'));
                                     const isEdited = log.isHoraEditada || !!log.horaOriginal;
                                     return (
@@ -1584,43 +1615,13 @@ export default function Datos() {
                                             <td className="py-4 px-1 text-center w-20">
                                                 {log.tipo === 'Salida' ? (
                                                     (() => {
-                                                        // ─── Helpers ──────────────────────────────────────────────────────
-                                                        const parseLocalDateTime = (fStr, hStr) => {
-                                                             if (!fStr || !hStr) return null;
-                                                             try {
-                                                                 const separator = fStr.includes('/') ? '/' : '-';
-                                                                 const parts = fStr.split(separator);
-                                                                 if (parts.length !== 3) return null;
-
-                                                                 let d, m, y;
-                                                                 if (parts[0].length === 4) {
-                                                                     // Formato YYYY-MM-DD
-                                                                     [y, m, d] = parts;
-                                                                 } else {
-                                                                     // Formato DD/MM/YYYY o DD-MM-YYYY
-                                                                     [d, m, y] = parts;
-                                                                 }
-
-                                                                 const cleanHora = hStr.replace(/[^0-9:]/g, '');
-                                                                 const timeParts = cleanHora.split(':');
-                                                                 if (timeParts.length < 2) return null;
-
-                                                                 const h = timeParts[0];
-                                                                 const min = timeParts[1];
-                                                                 const s = timeParts[2] || '00';
-
-                                                                 const dObj = new Date(parseInt(y), parseInt(m) - 1, parseInt(d), parseInt(h), parseInt(min), parseInt(s));
-                                                                 return isNaN(dObj.getTime()) ? null : dObj;
-                                                             } catch { return null; }
-                                                         };
- 
                                                         if (!systemConfig?.calc_lunch) {
                                                             // Almuerzo desactivado globalmente → no mostrar nada
                                                             return <span className="text-gray-300 text-xs">-</span>;
                                                         }
- 
+
                                                         const lunchMode = systemConfig?.calc_lunchMode || 'general';
- 
+
                                                         if (lunchMode === 'empresa') {
                                                             // Modo Control Empresa: solo el admin puede marcar con contraseña desde En Vivo.
                                                             const isLunchApplied = log.applyLunch === true;
@@ -1640,7 +1641,7 @@ export default function Datos() {
                                                                 </button>
                                                             );
                                                         }
- 
+
                                                         if (lunchMode === 'individual') {
                                                             // Solo muestra verde si el empleado explícitamente marcó el descuento
                                                             const isLunchApplied = log.applyLunch === true;
@@ -1660,52 +1661,38 @@ export default function Datos() {
                                                                 </button>
                                                             );
                                                         }
- 
-                                                        // ─── Modo GENERAL (automático por umbral) ────────────────────────
+
+                                                        // ─── Modo GENERAL (automático por umbral, soporta turnos nocturnos hasta 20h) ───
                                                         const autoApplied = (() => {
                                                             try {
-                                                                const endObj = parseLocalDateTime(log.fecha, log.hora);
-                                                            if (!endObj) return false;
-                                                            const salidaTime = endObj.getTime();
- 
-                                                            // Buscar la entrada más cercana anterior a esta salida, mismo usuario y fecha
-                                                            let matchingEntry = null;
-                                                            let minDiff = Infinity;
-                                                            const userDayEntries = entriesByUserDateMap.get(`${log.usuario}|${log.fecha}`) || [];
-                                                            for (const ent of userDayEntries) {
-                                                                const entryObj = parseLocalDateTime(ent.fecha, ent.hora);
-                                                                if (entryObj) {
-                                                                    const diff = salidaTime - entryObj.getTime();
-                                                                    if (diff > 0 && diff < minDiff) {
-                                                                        minDiff = diff;
-                                                                        matchingEntry = ent;
+                                                                const endObj = parseStringDate(log.fecha, log.hora);
+                                                                if (!endObj) return false;
+                                                                const salidaTime = getMillisFromDateTime(log.fecha, log.hora) || endObj.getTime();
+
+                                                                let matchingEntry = null;
+                                                                let minDiff = Infinity;
+                                                                const MAX_SHIFT_WINDOW_MS = 20 * 60 * 60 * 1000;
+                                                                const userEntries = entriesByUserMap.get((log.usuario || '').trim().toLowerCase()) || [];
+                                                                for (const ent of userEntries) {
+                                                                    const entryTime = getMillisFromDateTime(ent.fecha, ent.hora);
+                                                                    if (entryTime > 0) {
+                                                                        const diff = salidaTime - entryTime;
+                                                                        if (diff > 0 && diff <= MAX_SHIFT_WINDOW_MS && diff < minDiff) {
+                                                                            minDiff = diff;
+                                                                            matchingEntry = ent;
+                                                                        }
                                                                     }
                                                                 }
-                                                            }
-                                                            if (!matchingEntry) return false;
- 
-                                                            const startObj = parseLocalDateTime(matchingEntry.fecha, matchingEntry.hora);
-                                                            if (!startObj) return false;
- 
-                                                            const totalMinutes = Math.floor((endObj.getTime() - startObj.getTime()) / 1000 / 60);
- 
-                                                            // Umbral = horas del turno del día + minutos de almuerzo configurados
-                                                            const dayNum = endObj.getDay() === 0 ? '7' : String(endObj.getDay());
-                                                            let dayConf = systemConfig.calc_dailyWorkdayConfig?.[dayNum] || { hours: 8, mins: 0 };
- 
-                                                            // Fallback: si es domingo (7) con 0 horas, usar la config del sábado (6)
-                                                            if (dayNum === '7' && (dayConf.hours || 0) === 0) {
-                                                                const satConf = systemConfig.calc_dailyWorkdayConfig?.['6'];
-                                                                if (satConf && (satConf.hours || 0) > 0) dayConf = satConf;
-                                                            }
- 
-                                                            const requiredThresholdMins = (dayConf.hours * 60) + (dayConf.mins || 0);
-                                                            const lunchMinsToDeduct = parseInt(systemConfig.calc_lunchMins, 10) || 60;
- 
-                                                            // Solo aplicar si el día tiene jornada laboral configurada (> 0 horas).
-                                                            const LUNCH_TOLERANCE_MINS = parseInt(import.meta.env.VITE_LUNCH_TOLERANCE_MINS, 10) || 0;
-                                                            return requiredThresholdMins > 0 &&
-                                                                totalMinutes >= (requiredThresholdMins + lunchMinsToDeduct - LUNCH_TOLERANCE_MINS);
+                                                                if (!matchingEntry) return false;
+
+                                                                const startObj = parseStringDate(matchingEntry.fecha, matchingEntry.hora);
+                                                                if (!startObj) return false;
+
+                                                                const totalMinutes = minDiff / 60000;
+                                                                return shouldApplyLunchForShift(totalMinutes, startObj, {
+                                                                    ...systemConfig,
+                                                                    applyLunchOverride: undefined
+                                                                });
                                                             } catch (err) {
                                                                 console.warn("Error en evaluación automática de almuerzo:", err);
                                                                 return false;

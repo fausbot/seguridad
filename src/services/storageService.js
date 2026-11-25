@@ -17,18 +17,32 @@ import {
 } from 'firebase/storage';
 import {
     collection,
+    doc,
+    getDoc,
     getDocs,
     query,
+    setDoc,
     where,
     serverTimestamp,
     Timestamp,
-    deleteDoc,
-    doc
+    deleteDoc
 } from 'firebase/firestore';
 import JSZip from 'jszip';
 import { resilientSetDoc, resilientBatchSet } from './resilientFirestore';
-import { getMillisFromDateTime } from '../utils/timezone';
 import { upsertVaultRecord } from './reportVault';
+import {
+    normalizeEmailKey,
+    normalizeDateKey,
+    formatDateNoPad,
+    parseStoragePhotoFileName
+} from '../utils/storagePathHelpers';
+
+export {
+    normalizeEmailKey,
+    normalizeDateKey,
+    formatDateNoPad,
+    parseStoragePhotoFileName
+};
 
 // ─── Configuración (ajustable desde .env) ────────────────────────────────────
 const MAX_PHOTO_WIDTH = parseInt(import.meta.env.VITE_PHOTO_MAX_WIDTH || '640');
@@ -289,7 +303,7 @@ export const uploadPhoto = async (imageDataUrl, tipo, email, fecha, hora, extraC
     return await uploadPromise;
 };
 
-// ─── Registro local de IDs eliminados explícitamente por el Admin ─────────────
+// ─── Helpers de normalización compartidos y Registro de borrados Multi-PC ─────
 const ADMIN_DELETED_IDS_KEY = 'cf_admin_deleted_doc_ids';
 
 export const markDocIdDeletedByAdmin = (docId) => {
@@ -304,15 +318,35 @@ export const markDocIdDeletedByAdmin = (docId) => {
     } catch { /* ignorar */ }
 };
 
-export const isDocIdDeletedByAdmin = (docId) => {
-    if (!docId) return false;
+export const getLocalDeletedDocIds = () => {
     try {
         const raw = localStorage.getItem(ADMIN_DELETED_IDS_KEY);
-        if (!raw) return false;
-        const list = JSON.parse(raw);
-        return Array.isArray(list) && list.includes(docId);
+        const list = raw ? JSON.parse(raw) : [];
+        return Array.isArray(list) ? list : [];
     } catch {
-        return false;
+        return [];
+    }
+};
+
+export const isDocIdDeletedByAdmin = (docId) => {
+    if (!docId) return false;
+    return getLocalDeletedDocIds().includes(docId);
+};
+
+export const markDocIdsDeletedInCloud = async (docIds = []) => {
+    const cleanIds = Array.isArray(docIds) ? docIds.filter(Boolean) : [];
+    if (cleanIds.length === 0) return;
+    cleanIds.forEach(markDocIdDeletedByAdmin);
+    try {
+        const cfgRef = doc(db, 'settings', 'employeeFields');
+        const snap = await getDoc(cfgRef);
+        const prev = snap.exists() && Array.isArray(snap.data()?._recentDeletedIds)
+            ? snap.data()._recentDeletedIds
+            : [];
+        const merged = [...new Set([...cleanIds, ...prev])].slice(0, 200);
+        await setDoc(cfgRef, { _recentDeletedIds: merged }, { merge: true });
+    } catch {
+        // Silencioso si está offline momentáneamente
     }
 };
 
@@ -322,54 +356,12 @@ const STORAGE_LIST_CACHE_TTL_MS = 35000;
 let _isReconcilingStorage = false;
 
 /**
- * Parsea un nombre de archivo de Storage como:
- *   "Entrada_stiwarrodriguez_tkc-com_24-11-2026_13-40-40.jpg"
- *   "Visita_stiwarrodriguez_tkc-com_23-11-2026_07-49-10.jpg"
- */
-const parseStoragePhotoFileName = (fileName) => {
-    if (!fileName || !fileName.toLowerCase().endsWith('.jpg')) return null;
-    const base = fileName.slice(0, -4);
-    const match = base.match(/^(Entrada|Salida|Visita|asistencia)_(.+)_(\d{1,2}-\d{1,2}-\d{4})_(\d{1,2}-\d{2}(?:-\d{2})?)$/i);
-    if (!match) return null;
-
-    const rawPrefix = match[1];
-    const safeEmailStorage = match[2]; // ej: stiwarrodriguez_tkc-com
-    const safeDate = match[3];         // ej: 24-11-2026
-    const safeTime = match[4];         // ej: 13-40-40
-
-    const safeEmailDoc = safeEmailStorage.replace(/_/g, '-').toLowerCase();
-    const deterministicDocId = `${safeEmailDoc}_${safeDate}_${safeTime}`;
-
-    const [dStr, mStr, yStr] = safeDate.split('-');
-    const fecha = `${String(parseInt(dStr, 10)).padStart(2, '0')}/${String(parseInt(mStr, 10)).padStart(2, '0')}/${yStr}`;
-    const timeParts = safeTime.split('-');
-    const hora = timeParts.length === 3
-        ? `${timeParts[0].padStart(2, '0')}:${timeParts[1].padStart(2, '0')}:${timeParts[2].padStart(2, '0')}`
-        : `${timeParts[0].padStart(2, '0')}:${timeParts[1].padStart(2, '0')}:00`;
-
-    const recordMs = getMillisFromDateTime(fecha, hora);
-    const normPrefix = rawPrefix.charAt(0).toUpperCase() + rawPrefix.slice(1).toLowerCase();
-
-    return {
-        prefix: normPrefix, // 'Entrada' | 'Salida' | 'Visita' | 'Asistencia'
-        safeEmailDoc,
-        safeDate,
-        safeTime,
-        fecha,
-        hora,
-        recordMs,
-        deterministicDocId
-    };
-};
-
-/**
  * Reconciliador silencioso para el computador en el Visor "En Vivo" (/datos):
  * 1. Si una fila existente en `attendance` no tiene `fotoURL` (o quedó en `photoPending: true` / "CARGANDO..."),
  *    o es un registro manual (`ENTRADA MANUAL DE DATOS`) del mismo empleado, fecha y tipo para el cual sí subió
  *    la foto real a Storage, le vincula automáticamente la `fotoURL` desde Storage.
- * 2. Si existe una foto reciente en Storage con `autoRecoverable === 'true'` (o una foto huérfana de los últimos
- *    5 días sin ningún registro de ese tipo en ese día para ese empleado) y no fue borrada por el admin,
- *    reconstruye automáticamente la fila en `attendance` para que aparezca en el En Vivo.
+ * 2. Si existe una foto reciente en Storage con `autoRecoverable === 'true'` sin ningún registro de ese tipo
+ *    en ese día para ese empleado y no fue borrada por el admin en ningún PC, reconstruye la fila en `attendance`.
  */
 export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, windowEndMs, employeesMap = {}, forceRefresh = false } = {}) => {
     if (_isReconcilingStorage || !Array.isArray(logs)) return { updatedCount: 0, recoveredLogs: [] };
@@ -382,6 +374,17 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
         const now = new Date();
         const startD = windowStartMs ? new Date(windowStartMs) : new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
         const endD = windowEndMs ? new Date(windowEndMs) : now;
+
+        // Consultar lista de IDs borrados en nube + localStorage para no resucitar borrados entre distintos PCs
+        const deletedIdsSet = new Set(getLocalDeletedDocIds().map(id => String(id).toLowerCase()));
+        try {
+            const cfgSnap = await getDoc(doc(db, 'settings', 'employeeFields'));
+            if (cfgSnap.exists() && Array.isArray(cfgSnap.data()?._recentDeletedIds)) {
+                cfgSnap.data()._recentDeletedIds.forEach(id => deletedIdsSet.add(String(id).toLowerCase()));
+            }
+        } catch {
+            // Continuar con caché local
+        }
 
         // Determinar meses a inspeccionar en Storage (usualmente 1 solo mes, máx 2 en cambio de mes)
         const monthFolders = [];
@@ -422,15 +425,16 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
             return { updatedCount: 0, recoveredLogs: [] };
         }
 
-        // Indexar los logs actuales por ID y por (safeEmailDoc + fecha + tipo)
+        // Indexar los logs actuales por ID y por (emailKey + dateKey + tipo)
         const logsById = new Map();
         const logsByUserDateType = new Map();
 
         for (const log of logs) {
             if (!log || !log.id) continue;
             logsById.set(log.id.toLowerCase(), log);
-            const safeUser = (log.usuario || '').trim().toLowerCase().replace(/[@.]/g, '-');
-            const key = `${safeUser}|${log.fecha || ''}|${(log.tipo || '').toLowerCase()}`;
+            const emailKey = normalizeEmailKey(log.usuario);
+            const dateKey = normalizeDateKey(log.fecha);
+            const key = `${emailKey}|${dateKey}|${(log.tipo || '').toLowerCase()}`;
             if (!logsByUserDateType.has(key)) {
                 logsByUserDateType.set(key, []);
             }
@@ -444,9 +448,10 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
         for (const item of storageItems) {
             if (item.recordMs < minWindowMs || item.recordMs > maxWindowMs) continue;
             const docIdLow = item.deterministicDocId.toLowerCase();
+            const docIdNormLow = item.docIdNormalized.toLowerCase();
 
             // 1. Coincidencia exacta de ID determinístico que aún no tiene fotoURL (ej: quedó en CARGANDO...)
-            const existingExactLog = logsById.get(docIdLow);
+            const existingExactLog = logsById.get(docIdLow) || logsById.get(docIdNormLow);
             if (existingExactLog) {
                 if (!existingExactLog.fotoURL) {
                     try {
@@ -455,18 +460,18 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
                             const updates = {
                                 fotoURL: url,
                                 photoPending: false,
-                                updatedAt: Timestamp.now()
+                                updatedAt: serverTimestamp()
                             };
                             if (item.prefix === 'Visita') {
                                 await resilientBatchSet([
                                     { collectionName: 'visitas', docId: existingExactLog.id, data: updates, merge: true },
                                     { collectionName: 'attendance', docId: existingExactLog.id, data: updates, merge: true }
                                 ], { sdkTimeoutMs: 3500, label: 'reconcile-visita-photo' });
-                                await upsertVaultRecord('visitas', existingExactLog.id, updates);
+                                await upsertVaultRecord('visitas', existingExactLog.id, { ...updates, updatedAt: Timestamp.now() });
                             } else {
                                 await resilientSetDoc('attendance', existingExactLog.id, updates, { merge: true, sdkTimeoutMs: 3500, label: 'reconcile-exact-photo' });
                             }
-                            await upsertVaultRecord('attendance', existingExactLog.id, updates);
+                            await upsertVaultRecord('attendance', existingExactLog.id, { ...updates, updatedAt: Timestamp.now() });
                             existingExactLog.fotoURL = url;
                             existingExactLog.photoPending = false;
                             updatedCount++;
@@ -479,15 +484,14 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
                 continue;
             }
 
-            // 2. La foto está en Storage pero NO existe el documento exacto `deterministicDocId` en `attendance`
-            if (isDocIdDeletedByAdmin(item.deterministicDocId)) continue;
+            // 2. La foto está en Storage pero NO existe el documento exacto en `attendance`
+            if (deletedIdsSet.has(docIdLow) || deletedIdsSet.has(docIdNormLow)) continue;
             if (item.prefix !== 'Entrada' && item.prefix !== 'Salida') continue;
 
-            const userDateTypeKey = `${item.safeEmailDoc}|${item.fecha}|${item.prefix.toLowerCase()}`;
+            const userDateTypeKey = `${item.emailKey}|${item.dateKey}|${item.prefix.toLowerCase()}`;
             const sameDayTypeLogs = logsByUserDateType.get(userDateTypeKey) || [];
 
-            // 2A. Si el administrador ya creó un registro manual ("ENTRADA MANUAL DE DATOS") para ese mismo día y tipo
-            // (como el caso de Stiwar el 24/11/2026) y ese registro manual no tiene fotoURL, vincularle la foto real de Storage.
+            // 2A. Si existe un registro manual ("ENTRADA MANUAL DE DATOS") sin foto para ese mismo empleado/día/tipo, vincularle la foto real.
             const manualLogWithoutPhoto = sameDayTypeLogs.find(
                 l => (l.localidad || '') === 'ENTRADA MANUAL DE DATOS' && !l.fotoURL
             );
@@ -499,14 +503,14 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
                             fotoURL: url,
                             photoPending: false,
                             fotoRealHora: item.hora,
-                            updatedAt: Timestamp.now()
+                            updatedAt: serverTimestamp()
                         };
                         await resilientSetDoc('attendance', manualLogWithoutPhoto.id, updates, {
                             merge: true,
                             sdkTimeoutMs: 3500,
                             label: 'reconcile-manual-photo'
                         });
-                        await upsertVaultRecord('attendance', manualLogWithoutPhoto.id, updates);
+                        await upsertVaultRecord('attendance', manualLogWithoutPhoto.id, { ...updates, updatedAt: Timestamp.now() });
                         manualLogWithoutPhoto.fotoURL = url;
                         manualLogWithoutPhoto.photoPending = false;
                         updatedCount++;
@@ -518,8 +522,8 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
                 continue;
             }
 
-            // 2B. Si NO existe ningún registro de ese tipo en ese día para ese empleado y la foto es reciente (<= 5 días),
-            // rescatar automáticamente la fila completa desde los metadatos de Storage para que aparezca en el En Vivo.
+            // 2B. Si NO existe ningún registro de ese tipo en ese día para ese empleado, la foto es reciente (<= 5 días)
+            // y está marcada explícitamente como autoRecoverable === 'true', rescatar la fila completa desde Storage.
             if (sameDayTypeLogs.length === 0 && item.recordMs >= recentRescueCutoffMs) {
                 try {
                     const [meta, url] = await Promise.all([
@@ -527,8 +531,12 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
                         getDownloadURL(item.itemRef)
                     ]);
                     const cm = meta?.customMetadata || {};
+                    if (cm.autoRecoverable !== 'true') continue;
                     const emailReal = (cm.email || '').trim().toLowerCase();
                     if (!emailReal || !url) continue;
+
+                    const targetDocId = cm.deterministicDocId || item.deterministicDocId;
+                    if (deletedIdsSet.has(String(targetDocId).toLowerCase())) continue;
 
                     const emp = employeesMap[emailReal] || {};
                     const nombreCompleto = `${emp.nombre || emp.firstName || ''} ${emp.apellido || emp.lastName || ''}`.trim() || emailReal;
@@ -549,19 +557,21 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
                         metodo: 'storage-auto-recovery',
                         syncStatus: 'completado',
                         timestamp: Timestamp.fromDate(tsDate),
-                        sincronizadoAt: Timestamp.now(),
-                        updatedAt: Timestamp.now()
+                        sincronizadoAt: serverTimestamp(),
+                        updatedAt: serverTimestamp()
                     };
 
-                    await resilientSetDoc('attendance', item.deterministicDocId, rescuedDoc, {
+                    await resilientSetDoc('attendance', targetDocId, rescuedDoc, {
                         merge: true,
                         sdkTimeoutMs: 3500,
                         label: 'reconcile-rescue-orphan'
                     });
-                    await upsertVaultRecord('attendance', item.deterministicDocId, rescuedDoc);
-                    recoveredLogs.push({ id: item.deterministicDocId, ...rescuedDoc, _computedTime: item.recordMs });
+                    const localNow = Timestamp.now();
+                    const localRescuedDoc = { ...rescuedDoc, sincronizadoAt: localNow, updatedAt: localNow };
+                    await upsertVaultRecord('attendance', targetDocId, localRescuedDoc);
+                    recoveredLogs.push({ id: targetDocId, ...localRescuedDoc, _computedTime: item.recordMs });
                     updatedCount++;
-                    console.log(`🛟 [En Vivo Auto-Rescate] Foto huérfana rescatada de Storage e insertada en En Vivo: ${item.deterministicDocId}`);
+                    console.log(`🛟 [En Vivo Auto-Rescate] Foto huérfana rescatada de Storage e insertada en En Vivo: ${targetDocId}`);
                 } catch (rescueErr) {
                     console.warn(`⚠️ [En Vivo Auto-Rescate] No se pudo rescatar foto huérfana ${item.deterministicDocId}:`, rescueErr.message);
                 }

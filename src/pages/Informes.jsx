@@ -8,26 +8,35 @@ import { listPhotosByFilter, downloadPhotosAsZip, cleanOldPhotos } from '../serv
 import { httpsCallable } from 'firebase/functions';
 import { functions, db } from '../firebaseConfig';
 import { exportToExcelHTML } from '../utils/exportUtils';
-import { calculateLaborHours, parseStringDate, processDetailedDailyReport } from '../utils/timeCalculator';
+import {
+    calculateLaborHours,
+    parseStringDate,
+    pairAttendanceShifts,
+    clipShiftToDateRange,
+    shouldApplyLunchForShift
+} from '../utils/timeCalculator';
+import { getTodayColombiaISO } from '../utils/timezone';
 import { handleExportDetailedDaily } from '../utils/detailedReportExporter';
 import { handleExportConsolidated } from '../utils/consolidatedReportExporter';
 import { useAuth } from '../contexts/AuthContext';
 
-import { collection, getDocs, query, orderBy, getDoc, doc, where } from 'firebase/firestore';
+import { collection, getDocs, query, getDoc, doc, where } from 'firebase/firestore';
 
 // ✅ Importamos desde los servicios
 import {
     bulkDeleteByDateRange,
     bulkDeleteIncidentsByDateRange,
     bulkDeleteVisitasByDateRange,
-    filterLogsByDateRange,
     parseSpanishDate,
     getAllAttendanceLogs,
     getAllVisitLogs,
-    getMillisFromDateTime
+    getAllIncidentLogs,
+    getDocsInTimestampRange,
+    getMillisFromDateTime,
+    syncVaultCollection
 } from '../services/attendanceService';
 
-import { getEmployeesMap } from '../services/employeeService';
+import { getEmployeesMap, ensureEmployeesForLogs } from '../services/employeeService';
 
 const FIELD_DEFS = [
     { key: 'documentoIdentidad', label: 'Documento de identidad', type: 'text', group: 'Identificación' },
@@ -48,12 +57,15 @@ const FIELD_DEFS = [
     { key: 'correoPersonal', label: 'Correo electrónico personal', type: 'email', group: 'Contacto' },
     { key: 'contactoEmergenciaNombre', label: 'Contacto emergencia (Nombre)', type: 'text', group: 'Contacto' },
     { key: 'contactoEmergenciaTelefono', label: 'Contacto emergencia (Tel.)', type: 'text', group: 'Contacto' },
+    { key: 'contactoEmergencia', label: 'Contacto de emergencia', type: 'text', group: 'Contacto' },
     { key: 'cargo', label: 'Cargo o posición', type: 'text', group: 'Laboral' },
     { key: 'departamento', label: 'Departamento / Área', type: 'text', group: 'Laboral' },
     { key: 'tipoContrato', label: 'Tipo de contrato', type: 'text', group: 'Laboral' },
     { key: 'salario', label: 'Salario / Remuneración', type: 'text', group: 'Laboral' },
     { key: 'horario', label: 'Horario de trabajo', type: 'text', group: 'Laboral' },
     { key: 'nivelEstudios', label: 'Nivel educativo', type: 'text', group: 'Otros' },
+    { key: 'nivelEducativo', label: 'Nivel educativo', type: 'text', group: 'Formación' },
+    { key: 'idiomas', label: 'Idiomas y nivel', type: 'text', group: 'Formación' },
     { key: 'certificaciones', label: 'Certificaciones relevantes', type: 'text', group: 'Otros' },
     { key: 'tallaCamisa', label: 'Talla de camisa/polo', type: 'text', group: 'Otros' },
     { key: 'tallaPantalon', label: 'Talla de pantalón', type: 'text', group: 'Otros' }
@@ -83,9 +95,39 @@ const normalizarCodigo = (c) => {
 const getLaya = (log) =>
     log.audit_laya || log.audit_sombra || log.auditVerdict || log.metadata?.audit_laya || null;
 
+const formatExportError = (prefix, error) => {
+    const msg = error?.message || (typeof error === 'string' ? error : 'Error desconocido');
+    const code = error?.code ? ` [Código: ${error.code}]` : '';
+    let hint = '';
+    const lower = (msg + ' ' + (error?.code || '')).toLowerCase();
+    if (lower.includes('permission') || lower.includes('insufficient')) {
+        hint = '\n\n💡 Causa probable: La sesión de administrador ha expirado o no tiene permisos suficientes en Firebase. Por favor recarga la página o reingresa la clave de administrador.';
+    } else if (lower.includes('network') || lower.includes('unavailable') || lower.includes('failed to fetch')) {
+        hint = '\n\n💡 Causa probable: Falla de conexión a internet o red inestable.';
+    }
+    return `⚠️ ${prefix}${code}:\n\n${msg}${hint}`;
+};
+
+// Helper para pre-cargar los últimos 30 días continuos por defecto
+const getDefault30DaysRange = () => {
+    try {
+        const now = new Date();
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        const formatYMD = (d) => {
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${y}-${m}-${day}`;
+        };
+        return { start: formatYMD(thirtyDaysAgo), end: formatYMD(now) };
+    } catch {
+        return { start: '', end: '' };
+    }
+};
+
 export default function Informes() {
     // 🔐 BLOQUEADOR DE ACCESO TEMPORAL (Solo para pruebas en Firebase)
-    const [modoGerencialActivo, setModoGerencialActivo] = useState(() => {
+    const [modoGerencialActivo] = useState(() => {
         try {
             const params = new URLSearchParams(window.location.search);
             if (params.get('beta') === 'activar') {
@@ -116,20 +158,22 @@ export default function Informes() {
         setPestanaActiva(p);
         try {
             localStorage.setItem('CF_PESTANA_INFORMES', p);
-        } catch (_) {}
+        } catch {
+            // Ignorar error de almacenamiento local
+        }
     };
 
-    const [allLogs, setAllLogs] = useState([]);
     const [loading, setLoading] = useState(true);
     const [exporting, setExporting] = useState(false);
     const [deleting, setDeleting] = useState(false);
-    const [startDate, setStartDate] = useState('');
-    const [endDate, setEndDate] = useState('');
+    const defaultDateRange = React.useMemo(() => getDefault30DaysRange(), []);
+    const [startDate, setStartDate] = useState(defaultDateRange.start);
+    const [endDate, setEndDate] = useState(defaultDateRange.end);
 
     // Incidentes export
     const [exportingIncidents, setExportingIncidents] = useState(false);
-    const [incidentStartDate, setIncidentStartDate] = useState('');
-    const [incidentEndDate, setIncidentEndDate] = useState('');
+    const [incidentStartDate, setIncidentStartDate] = useState(defaultDateRange.start);
+    const [incidentEndDate, setIncidentEndDate] = useState(defaultDateRange.end);
     const [incidentCsvUserFilter, setIncidentCsvUserFilter] = useState('');
     const [deletingIncidents, setDeletingIncidents] = useState(false);
 
@@ -146,10 +190,10 @@ export default function Informes() {
     const [exportFormatEmployees, setExportFormatEmployees] = useState('csv');
     const [exportFormatIncidents, setExportFormatIncidents] = useState('csv');
 
-    // Descargador de fotos
+    // Descargador de fotos (pre-cargado con el rango de 30 días por defecto para evitar escanear histórico completo)
     const [photoTipo, setPhotoTipo] = useState('ambos');
-    const [photoDesde, setPhotoDesde] = useState('');
-    const [photoHasta, setPhotoHasta] = useState('');
+    const [photoDesde, setPhotoDesde] = useState(defaultDateRange.start);
+    const [photoHasta, setPhotoHasta] = useState(defaultDateRange.end);
     const [photoFiltroUser, setPhotoFiltroUser] = useState('');
     const [photoSearching, setPhotoSearching] = useState(false);
     const [photoProgress, setPhotoProgress] = useState({ current: 0, total: 0 });
@@ -158,16 +202,16 @@ export default function Informes() {
     const [storageConfig, setStorageConfig] = useState(null);
 
     // Visitas export
-    const [visitStartDate, setVisitStartDate] = useState('');
-    const [visitEndDate, setVisitEndDate] = useState('');
+    const [visitStartDate, setVisitStartDate] = useState(defaultDateRange.start);
+    const [visitEndDate, setVisitEndDate] = useState(defaultDateRange.end);
     const [visitCsvUserFilter, setVisitCsvUserFilter] = useState('');
     const [exportingVisits, setExportingVisits] = useState(false);
     const [deletingVisits, setDeletingVisits] = useState(false);
     const [exportFormatVisits, setExportFormatVisits] = useState('csv');
 
     // Inconsistencias (Seguridad GPS) export
-    const [incStartDate, setIncStartDate] = useState('');
-    const [incEndDate, setIncEndDate] = useState('');
+    const [incStartDate, setIncStartDate] = useState(defaultDateRange.start);
+    const [incEndDate, setIncEndDate] = useState(defaultDateRange.end);
     const [incCsvUserFilter, setIncCsvUserFilter] = useState('');
     const [exportingInc, setExportingInc] = useState(false);
     const [exportFormatInc, setExportFormatInc] = useState('csv');
@@ -176,17 +220,14 @@ export default function Informes() {
     const { adminAccess } = useAuth();
 
     const loadInitialData = async () => {
-        setLoading(true);
-        
         // Timeout de seguridad para no bloquearse offline
         const timer = setTimeout(() => {
             setLoading(false);
         }, 5000);
 
         try {
-            // Cargar logs para exportación
-            const logs = await getAllAttendanceLogs();
-            setAllLogs(logs);
+            // ⚡ Ya no se descarga toda la colección 'attendance' al abrir la página:
+            // cada exportación consulta solo el rango de fechas elegido.
 
             // Cargar config
             const snap = await getDoc(doc(db, 'settings', 'employeeFields'));
@@ -202,6 +243,13 @@ export default function Informes() {
                     ruta_active: d.ruta_active === true
                 });
                 setTimeConfig(d);
+                // Pre-calentamiento silencioso en segundo plano de la bóveda oculta (60 días) y directorio de empleados
+                syncVaultCollection('attendance').catch(() => {});
+                syncVaultCollection('incidents').catch(() => {});
+                getEmployeesMap().catch(() => {});
+                if (d.ruta_active === true) {
+                    syncVaultCollection('visitas').catch(() => {});
+                }
             }
         } catch (err) {
             console.error(err);
@@ -217,7 +265,9 @@ export default function Informes() {
             window.location.href = '/login';
             return;
         }
-        loadInitialData();
+        Promise.resolve().then(() => {
+            loadInitialData();
+        });
     }, [adminAccess]);
 
     const handleManualCleanup = async () => {
@@ -299,70 +349,34 @@ export default function Informes() {
     const handleExportVisitas = async () => {
         setExportingVisits(true);
         try {
-            const rawVisits = await getAllVisitLogs();
-            const employeesMap = await getEmployeesMap();
+            const [rawVisits, initialEmpMap] = await Promise.all([
+                getAllVisitLogs({ startISO: visitStartDate || null, endISO: visitEndDate || null }),
+                getEmployeesMap()
+            ]);
+            const employeesMap = await ensureEmployeesForLogs(rawVisits, initialEmpMap);
 
-            let filteredUser = rawVisits;
-            if (visitStartDate || visitEndDate) {
-                const parseISOToLocalStart = (isoStr) => {
-                    if (!isoStr) return null;
-                    const [y, m, d] = isoStr.split('-').map(Number);
-                    return new Date(y, m - 1, d, 0, 0, 0, 0);
-                };
-                const parseISOToLocalEnd = (isoStr) => {
-                    if (!isoStr) return null;
-                    const [y, m, d] = isoStr.split('-').map(Number);
-                    return new Date(y, m - 1, d, 23, 59, 59, 999);
-                };
-                const start = visitStartDate ? parseISOToLocalStart(visitStartDate) : null;
-                const end = visitEndDate ? parseISOToLocalEnd(visitEndDate) : null;
-
-                filteredUser = rawVisits.filter(v => {
-                    const d = parseSpanishDate(v.fecha);
-                    if (!d) return false;
-                    if (start && d < start) return false;
-                    if (end && d > end) return false;
-                    return true;
-                });
-            }
-
-            if (visitCsvUserFilter && visitCsvUserFilter.trim()) {
-                const term = visitCsvUserFilter.trim().toLowerCase();
-                filteredUser = filteredUser.filter(v => {
-                    const email = (v.usuario || '').toLowerCase();
-                    const emp = employeesMap[email] || {};
-                    const fullName = `${emp.nombre || emp.firstName || ''} ${emp.apellido || emp.lastName || ''}`.toLowerCase();
-                    return email.includes(term) || fullName.includes(term);
-                });
-            }
-
-            if (filteredUser.length === 0) {
-                alert('No se encontraron registros de visitas con los filtros seleccionados.');
-                setExportingVisits(false);
-                return;
-            }
-
-            // Emparejar registros
-            const sortedAsc = [...filteredUser].sort((a,b) => {
-                const tA = getMillisFromDateTime(a.fecha, a.hora);
-                const tB = getMillisFromDateTime(b.fecha, b.hora);
+            // Emparejar primero cronológicamente para soportar visitas nocturnas sin quedar "Pendiente" al filtrar por fecha
+            const sortedAsc = [...rawVisits].sort((a, b) => {
+                const tA = a._computedTime || getMillisFromDateTime(a.fecha, a.hora);
+                const tB = b._computedTime || getMillisFromDateTime(b.fecha, b.hora);
                 return tA - tB;
             });
             
             const paired = [];
             const userState = {};
+            const MAX_VISIT_PAIR_MS = 16 * 60 * 60 * 1000;
 
             sortedAsc.forEach(v => {
-                const email = v.usuario;
+                const email = (v.usuario || '').trim().toLowerCase();
+                if (!email) return;
                 const emp = employeesMap[email] || {};
-                const visitMode = v.tipo || v.mode; // Fallback por si acaso
+                const visitMode = v.tipo || v.mode;
                 
                 if (visitMode === 'Llegada Cliente') {
-                    // Si ya existía una llegada previa sin salida para este usuario, salvarla como pendiente antes de sobrescribir
                     if (userState[email]) {
                         const prev = userState[email];
                         paired.push({
-                            usuario: prev.usuario,
+                            usuario: email,
                             nombre: emp.nombre || emp.firstName || '',
                             apellido: emp.apellido || emp.lastName || '',
                             fecha: prev.fecha,
@@ -376,7 +390,27 @@ export default function Informes() {
                     userState[email] = v;
                 } else if (visitMode === 'Salida Cliente') {
                     const llegada = userState[email];
-                    const locLlegada = (llegada && llegada.localidad && llegada.localidad !== 'Cliente') ? llegada.localidad : null;
+                    let validPair = Boolean(llegada);
+                    if (llegada) {
+                        const tL = llegada._computedTime || getMillisFromDateTime(llegada.fecha, llegada.hora);
+                        const tS = v._computedTime || getMillisFromDateTime(v.fecha, v.hora);
+                        if (tL && tS && (tS - tL < 0 || (tS - tL) > MAX_VISIT_PAIR_MS)) {
+                            validPair = false;
+                            paired.push({
+                                usuario: email,
+                                nombre: emp.nombre || emp.firstName || '',
+                                apellido: emp.apellido || emp.lastName || '',
+                                fecha: llegada.fecha,
+                                llegada: llegada.hora,
+                                salida: 'Pendiente',
+                                ubicacion: llegada.localidad || (llegada.latitud ? `${llegada.latitud}, ${llegada.longitud}` : '---'),
+                                obsEntrada: llegada.observacion || '',
+                                obsSalida: ''
+                            });
+                        }
+                    }
+                    const refLlegada = validPair ? llegada : null;
+                    const locLlegada = (refLlegada && refLlegada.localidad && refLlegada.localidad !== 'Cliente') ? refLlegada.localidad : null;
                     const locSalida = (v.localidad && v.localidad !== 'Cliente' && !v.localidad.includes('Auto-cierre')) ? v.localidad : null;
                     const resolvedLocation = locLlegada || locSalida || v.localidad || (v.latitud ? `${v.latitud}, ${v.longitud}` : '---');
 
@@ -384,21 +418,21 @@ export default function Informes() {
                         usuario: email,
                         nombre: emp.nombre || emp.firstName || '',
                         apellido: emp.apellido || emp.lastName || '',
-                        fecha: llegada ? llegada.fecha : v.fecha,
-                        llegada: llegada ? llegada.hora : '---',
+                        fecha: refLlegada ? refLlegada.fecha : v.fecha,
+                        llegada: refLlegada ? refLlegada.hora : '---',
                         salida: v.hora,
                         ubicacion: resolvedLocation,
-                        obsEntrada: llegada?.observacion || '',
+                        obsEntrada: refLlegada?.observacion || '',
                         obsSalida: v.observacion || ''
                     });
                     delete userState[email];
                 }
             });
 
-            Object.values(userState).forEach(v => {
-                const emp = employeesMap[v.usuario] || {};
+            Object.entries(userState).forEach(([email, v]) => {
+                const emp = employeesMap[email] || {};
                 paired.push({
-                    usuario: v.usuario,
+                    usuario: email,
                     nombre: emp.nombre || emp.firstName || '',
                     apellido: emp.apellido || emp.lastName || '',
                     fecha: v.fecha,
@@ -410,8 +444,15 @@ export default function Informes() {
                 });
             });
 
-            // 3. AHORA filtrar el array 'paired' por el rango de fechas seleccionado
+            // 3. AHORA filtrar el array 'paired' por el rango de fechas y usuario seleccionados
             let finalPaired = paired;
+            if (visitCsvUserFilter && visitCsvUserFilter.trim()) {
+                const term = visitCsvUserFilter.trim().toLowerCase();
+                finalPaired = finalPaired.filter(p => {
+                    const fullName = `${p.nombre || ''} ${p.apellido || ''}`.toLowerCase();
+                    return (p.usuario || '').toLowerCase().includes(term) || fullName.includes(term);
+                });
+            }
             if (visitStartDate || visitEndDate) {
                 const parseISOToLocal = (isoStr) => {
                     if (!isoStr) return null;
@@ -455,18 +496,18 @@ export default function Informes() {
                 const url = URL.createObjectURL(blob);
                 const link = document.createElement('a');
                 link.href = url;
-                link.download = `reporte_visitas_${new Date().toISOString().split('T')[0]}.csv`;
+                link.download = `reporte_visitas_${getTodayColombiaISO()}.csv`;
                 link.click();
             } else {
                 const headers = ['Usuario', 'Nombre', 'Apellido', 'Fecha', 'Hora Entrada', 'Hora Salida', 'Ubicación', 'Observaciones Entrada', 'Observaciones Salida'];
                 const rows = finalPaired.map(p => [
                     p.usuario, p.nombre, p.apellido, p.fecha, p.llegada, p.salida, p.ubicacion, p.obsEntrada, p.obsSalida
                 ]);
-                exportToExcelHTML(`reporte_visitas_${new Date().toISOString().split('T')[0]}.xlsx`, headers, rows);
+                exportToExcelHTML(`reporte_visitas_${getTodayColombiaISO()}.xlsx`, headers, rows);
             }
         } catch (err) {
-            console.error(err);
-            alert('Error exportando visitas.');
+            console.error('Error detallado exportando visitas:', err);
+            alert(formatExportError('Error exportando visitas', err));
         } finally {
             setExportingVisits(false);
         }
@@ -475,16 +516,15 @@ export default function Informes() {
     const handleExportInconsistencias = async () => {
         setExportingInc(true);
         try {
-            // Recolectar asistencias y novedades
-            const freshLogs = await getAllAttendanceLogs();
-            setAllLogs(freshLogs);
-            let combinedLogs = [...freshLogs];
-
-            // Si el bloque de visitas está activo, traer visitas
-            if (storageConfig?.ruta_active) {
-                const rawVisits = await getAllVisitLogs();
-                combinedLogs = [...combinedLogs, ...rawVisits];
-            }
+            // Recolectar asistencias, visitas (si aplica) y mapa de empleados en PARALELO
+            const incRange = { startISO: incStartDate || null, endISO: incEndDate || null };
+            const [freshLogs, rawVisits, initialEmpMap] = await Promise.all([
+                getAllAttendanceLogs(incRange),
+                storageConfig?.ruta_active ? getAllVisitLogs(incRange) : Promise.resolve([]),
+                getEmployeesMap()
+            ]);
+            const combinedLogs = storageConfig?.ruta_active ? [...freshLogs, ...rawVisits] : [...freshLogs];
+            const employeesMap = await ensureEmployeesForLogs(combinedLogs, initialEmpMap);
 
             // Incluye todo lo que Laya marque distinto de AUTENTICO + el flag legado
             let suspiciousLogs = combinedLogs.filter(log => {
@@ -501,7 +541,7 @@ export default function Informes() {
                 suspiciousLogs = suspiciousLogs.filter(log => {
                     let d = parseSpanishDate(log.fecha);
                     if (!d && log.timestamp) {
-                        try { d = log.timestamp.toDate(); } catch (e) { /* noop */ }
+                        try { d = log.timestamp.toDate(); } catch { /* noop */ }
                     }
                     if (!d) return false;
                     if (start && d < start) return false;
@@ -509,8 +549,6 @@ export default function Informes() {
                     return true;
                 });
             }
-
-            const employeesMap = await getEmployeesMap();
 
             // Filtro por usuario
             if (incCsvUserFilter && incCsvUserFilter.trim()) {
@@ -531,12 +569,16 @@ export default function Informes() {
 
             // Evidencia fotográfica emparejada por email_fecha_hora
             try {
-                const [snapA, snapI] = await Promise.all([
-                    getDocs(query(collection(db, 'fotos'), where('tipo', '==', 'asistencia'))),
-                    getDocs(query(collection(db, 'fotos'), where('tipo', '==', 'incidente')))
-                ]);
+                // Con rango de fechas: solo fotos subidas en ese rango (margen de 7 días por sincronización offline)
+                const fotosDocs = (incStartDate || incEndDate)
+                    ? (await getDocsInTimestampRange('fotos', { startISO: incStartDate || null, endISO: incEndDate || null, bufferBeforeDays: 2, bufferAfterDays: 7 }))
+                        .docs.filter(d => ['asistencia', 'incidente'].includes(d.data().tipo))
+                    : await Promise.all([
+                        getDocs(query(collection(db, 'fotos'), where('tipo', '==', 'asistencia'))),
+                        getDocs(query(collection(db, 'fotos'), where('tipo', '==', 'incidente')))
+                    ]).then(([snapA, snapI]) => [...snapA.docs, ...snapI.docs]);
                 const photoMap = new Map();
-                [...snapA.docs, ...snapI.docs].forEach(d => {
+                fotosDocs.forEach(d => {
                     const data = d.data();
                     if (data.email && data.fecha && data.hora && data.url) {
                         photoMap.set(`${data.email.trim().toLowerCase()}_${data.fecha.trim()}_${data.hora.trim()}`, data.url);
@@ -545,8 +587,14 @@ export default function Informes() {
                 suspiciousLogs.forEach(log => {
                     if (!log.fotoURL && !log.imageUrl && !log.foto_url && !log.image_url) {
                         const logEmail = (log.usuario || log.email || '').trim().toLowerCase();
-                        const key = `${logEmail}_${(log.fecha || '').trim()}_${(log.hora || '').trim()}`;
-                        if (photoMap.has(key)) log.fotoURL = photoMap.get(key);
+                        const fechaClean = (log.fecha || '').trim();
+                        const key = `${logEmail}_${fechaClean}_${(log.hora || '').trim()}`;
+                        if (photoMap.has(key)) {
+                            log.fotoURL = photoMap.get(key);
+                        } else if (log.horaOriginal) {
+                            const keyOrig = `${logEmail}_${fechaClean}_${String(log.horaOriginal).trim()}`;
+                            if (photoMap.has(keyOrig)) log.fotoURL = photoMap.get(keyOrig);
+                        }
                     }
                 });
             } catch (photoErr) {
@@ -679,7 +727,7 @@ export default function Informes() {
                 ];
             });
 
-            const timestampStr = new Date().toISOString().split('T')[0];
+            const timestampStr = getTodayColombiaISO();
 
             if (exportFormatInc === 'csv') {
                 const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
@@ -695,8 +743,8 @@ export default function Informes() {
             }
 
         } catch (err) {
-            console.error(err);
-            alert('Error exportando inconsistencias.');
+            console.error('Error detallado exportando inconsistencias:', err);
+            alert(formatExportError('Error exportando inconsistencias', err));
         } finally {
             setExportingInc(false);
         }
@@ -707,7 +755,7 @@ export default function Informes() {
         try {
             const getUsersListFn = httpsCallable(functions, 'getUsersList');
             const result = await getUsersListFn();
-            let authUsers = result.data.users;
+            let authUsers = (result.data.users || []).filter(u => u.uid !== 'admin_session_user' && u.email !== 'admin@controlface.internal');
             if (!authUsers || authUsers.length === 0) { alert('No hay empleados para exportar.'); return; }
 
             if (filterEmail.trim()) {
@@ -716,12 +764,7 @@ export default function Informes() {
                 if (authUsers.length === 0) { alert(`No se encontró ningún empleado con el correo "${filterEmail.trim()}".`); return; }
             }
 
-            const fsSnap = await getDocs(collection(db, 'employees'));
-            const fsMap = {};
-            fsSnap.forEach(d => {
-                const data = d.data();
-                if (data.email) fsMap[data.email.toLowerCase()] = data;
-            });
+            const fsMap = await getEmployeesMap(true);
 
             const activeOptionalKeys = FIELD_DEFS
                 .filter(({ key }) => authUsers.some(u => {
@@ -753,7 +796,7 @@ export default function Informes() {
                 ];
             });
 
-            const ts = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+            const ts = `${getTodayColombiaISO().replace(/-/g, '')}_${String(new Date().getHours()).padStart(2, '0')}${String(new Date().getMinutes()).padStart(2, '0')}`;
             if (exportFormatEmployees === 'xlsx') {
                 exportToExcelHTML(`empleados_${ts}.xlsx`, headers, rows);
             } else {
@@ -765,8 +808,8 @@ export default function Informes() {
                 link.click();
             }
         } catch (err) {
-            console.error(err);
-            alert('Error al exportar empleados.');
+            console.error('Error detallado exportando empleados:', err);
+            alert(formatExportError('Error al exportar empleados', err));
         } finally {
             setExportingEmployees(false);
         }
@@ -776,12 +819,34 @@ export default function Informes() {
         setExporting(true);
         try {
 
-            // Recargar datos para que siempre esté actualizado antes de generar el informe
-            const freshLogs = await getAllAttendanceLogs();
-            setAllLogs(freshLogs);
-            const employeesMap = await getEmployeesMap();
+            // Recargar datos en PARALELO para el rango elegido (incluyendo visitas si el tipo de reporte las requiere)
+            const needsVisitas = [
+                'control_detallado_jornada',
+                'control_consolidado_jornada',
+                'tiempo_efectivo_cliente',
+                'tiempo_efectivo_cliente_resumen',
+                'tiempo_efectivo_cliente_dias'
+            ].includes(attendanceReportType);
 
-            let logsToProcess = freshLogs;
+            const [freshLogs, initialEmpMap, preloadedVisitas, freshCfgSnap] = await Promise.all([
+                getAllAttendanceLogs({ startISO: startDate || null, endISO: endDate || null }),
+                getEmployeesMap(),
+                needsVisitas
+                    ? getAllVisitLogs({ startISO: startDate || null, endISO: endDate || null })
+                    : Promise.resolve(null),
+                Promise.race([
+                    getDoc(doc(db, 'settings', 'employeeFields')),
+                    new Promise((resolve) => setTimeout(() => resolve(null), 2500))
+                ]).catch(() => null)
+            ]);
+            const effectiveTimeConfig = (freshCfgSnap && freshCfgSnap.exists()) ? freshCfgSnap.data() : { ...timeConfig };
+            if (freshCfgSnap && freshCfgSnap.exists()) {
+                setTimeConfig(effectiveTimeConfig);
+            }
+            const employeesMap = await ensureEmployeesForLogs(freshLogs, initialEmpMap);
+
+            // Filtrar primero únicamente registros de turno ('Entrada' y 'Salida'), descartando los miles de registros espejo de visitas ('En Cliente' / 'En Tránsito')
+            let logsToProcess = freshLogs.filter(l => l.tipo === 'Entrada' || l.tipo === 'Salida');
             if (csvUserFilter.trim()) {
                 const searchStr = csvUserFilter.trim().toLowerCase();
                 logsToProcess = logsToProcess.filter(log => {
@@ -796,11 +861,7 @@ export default function Informes() {
 
             const dayFormatter = new Intl.DateTimeFormat('es-ES', { weekday: 'long' });
 
-            const sorted = [...logsToProcess].sort((a, b) => {
-                const dateA = parseStringDate(a.fecha, a.hora) || (typeof a.timestamp?.toDate === 'function' ? a.timestamp.toDate() : (a.timestamp ? new Date(a.timestamp) : new Date(0)));
-                const dateB = parseStringDate(b.fecha, b.hora) || (typeof b.timestamp?.toDate === 'function' ? b.timestamp.toDate() : (b.timestamp ? new Date(b.timestamp) : new Date(0)));
-                return dateA - dateB;
-            });
+            const sorted = [...logsToProcess].sort((a, b) => (a._computedTime || 0) - (b._computedTime || 0));
 
             const byUser = {};
             sorted.forEach(log => {
@@ -815,25 +876,8 @@ export default function Informes() {
 
             sortedEmails.forEach(email => {
                 const chronoRecords = byUser[email];
-                // Usamos los registros en orden ASC (ya vienen así del sort de línea 262)
-                // para emparejar Entrada seguida de su Salida cronológica.
-
-                
-                let pendingEntry = null;
-                const userShifts = [];
-                chronoRecords.forEach(rec => {
-                    if (rec.tipo === 'Entrada') {
-                        if (pendingEntry) userShifts.push({ entry: pendingEntry, exit: null, email });
-                        pendingEntry = rec;
-                    } else if (rec.tipo === 'Salida') {
-                        if (pendingEntry) { userShifts.push({ entry: pendingEntry, exit: rec, email }); pendingEntry = null; }
-                        else userShifts.push({ entry: null, exit: rec, email });
-                    }
-                });
-                if (pendingEntry) userShifts.push({ entry: pendingEntry, exit: null, email });
-                
-                // Invertimos los turnos del usuario para que el más reciente esté arriba
-                allShifts.push(...userShifts);
+                // Emparejar con límite máximo de 20h por turno para impedir turnos anómalos multi-día
+                allShifts.push(...pairAttendanceShifts(chronoRecords, email, 20));
             });
 
             // 5. AHORA aplicar el filtro de fecha sobre los turnos ya emparejados
@@ -880,21 +924,21 @@ export default function Informes() {
                 });
             }
 
-            // Invertimos para mostrar los más recientes arriba
+            // Invertimos para mostrar los más recientes arriba (usando _computedTime pre-calculado en O(1))
             shifts.sort((a, b) => {
-                const dateA = parseStringDate(a.entry?.fecha || a.exit?.fecha, a.entry?.hora || a.exit?.hora);
-                const dateB = parseStringDate(b.entry?.fecha || b.exit?.fecha, b.entry?.hora || b.exit?.hora);
-                return dateB - dateA;
+                const msA = a.entry?._computedTime || a.exit?._computedTime || parseStringDate(a.entry?.fecha || a.exit?.fecha, a.entry?.hora || a.exit?.hora)?.getTime() || 0;
+                const msB = b.entry?._computedTime || b.exit?._computedTime || parseStringDate(b.entry?.fecha || b.exit?.fecha, b.entry?.hora || b.exit?.hora)?.getTime() || 0;
+                return msB - msA;
             });
 
                         if (attendanceReportType === 'control_detallado_jornada') {
-                await handleExportDetailedDaily(shifts, employeesMap, csvUserFilter, timeConfig, exportFormatAttendance, start, end);
+                await handleExportDetailedDaily(shifts, employeesMap, csvUserFilter, effectiveTimeConfig, exportFormatAttendance, start, end, preloadedVisitas);
                 setExporting(false);
                 return;
             }
 
             if (attendanceReportType === 'control_consolidado_jornada') {
-                await handleExportConsolidated(shifts, employeesMap, csvUserFilter, timeConfig, exportFormatAttendance, start, end);
+                await handleExportConsolidated(shifts, employeesMap, csvUserFilter, effectiveTimeConfig, exportFormatAttendance, start, end, preloadedVisitas);
                 setExporting(false);
                 return;
             }
@@ -905,66 +949,103 @@ export default function Informes() {
             let headers = [];
             let rows = [];
 
-            const calcMsDiffHrs = (startStrDate, startStrTime, endStrDate, endStrTime) => {
-                const start = parseStringDate(startStrDate, startStrTime);
-                const end = parseStringDate(endStrDate, endStrTime);
-                if (start && end) {
-                    const diffMs = end.getTime() - start.getTime();
-                    return diffMs > 0 ? diffMs / 3600000 : 0;
+            const calcClippedDurationHrs = (startDateObj, endDateObj, doRound = true) => {
+                if (!startDateObj || !endDateObj) return 0;
+                let s = new Date(startDateObj.getTime());
+                let e = new Date(endDateObj.getTime());
+                if (doRound && effectiveTimeConfig.calc_rounding && effectiveTimeConfig.calc_roundingMins) {
+                    const roundMs = effectiveTimeConfig.calc_roundingMins * 60 * 1000;
+                    s = new Date(Math.round(s.getTime() / roundMs) * roundMs);
+                    e = new Date(Math.round(e.getTime() / roundMs) * roundMs);
                 }
-                return 0;
+                const diffMs = e.getTime() - s.getTime();
+                return diffMs > 0 ? diffMs / 3600000 : 0;
+            };
+
+            const calcMsDiffHrs = (startStrDate, startStrTime, endStrDate, endStrTime) => {
+                const s = parseStringDate(startStrDate, startStrTime);
+                const e = parseStringDate(endStrDate, endStrTime);
+                return calcClippedDurationHrs(s, e, true);
+            };
+
+            const matchesUserFilter = (logEmail, needle) => {
+                if (!needle) return true;
+                const emailLow = (logEmail || '').toLowerCase();
+                const emp = employeesMap[emailLow] || {};
+                const fullName = `${emp.nombre || emp.firstName || ''} ${emp.apellido || emp.lastName || ''}`.toLowerCase();
+                return emailLow.includes(needle) || fullName.includes(needle);
+            };
+
+            const pairVisitasConLimite = (visitasList) => {
+                const MAX_VISIT_MS = 16 * 60 * 60 * 1000;
+                const byU = {};
+                visitasList.forEach(log => {
+                    const key = (log.usuario || '').toLowerCase().trim();
+                    if (!key) return;
+                    if (!byU[key]) byU[key] = [];
+                    byU[key].push(log);
+                });
+                const pairedV = [];
+                Object.keys(byU).sort().forEach(email => {
+                    let pendingEntry = null;
+                    byU[email].forEach(rec => {
+                        if (rec.tipo === 'Llegada Cliente') {
+                            if (pendingEntry) pairedV.push({ entry: pendingEntry, exit: null, email });
+                            pendingEntry = rec;
+                        } else if (rec.tipo === 'Salida Cliente') {
+                            if (pendingEntry) {
+                                const d1 = parseStringDate(pendingEntry.fecha, pendingEntry.hora);
+                                const d2 = parseStringDate(rec.fecha, rec.hora);
+                                const diff = (d1 && d2) ? (d2.getTime() - d1.getTime()) : 0;
+                                if (!d1 || !d2 || diff < 0 || diff > MAX_VISIT_MS) {
+                                    pairedV.push({ entry: pendingEntry, exit: null, email });
+                                    pairedV.push({ entry: null, exit: rec, email });
+                                } else {
+                                    pairedV.push({ entry: pendingEntry, exit: rec, email });
+                                }
+                                pendingEntry = null;
+                            } else {
+                                pairedV.push({ entry: null, exit: rec, email });
+                            }
+                        }
+                    });
+                    if (pendingEntry) pairedV.push({ entry: pendingEntry, exit: null, email });
+                });
+                return pairedV;
+            };
+
+            const evaluateLunchForDuration = (fullHours, refDateObj, exitObj, allowLunchInClip = true) => {
+                const lunchMins = parseInt(effectiveTimeConfig.calc_lunchMins, 10) || 60;
+                const applyOverride = exitObj?.applyLunch;
+                if (!allowLunchInClip || fullHours <= 0) {
+                    return { shouldDeduct: false, lunchMins };
+                }
+                const shouldDeduct = shouldApplyLunchForShift(fullHours * 60, refDateObj, {
+                    ...effectiveTimeConfig,
+                    applyLunchOverride: applyOverride
+                });
+                return { shouldDeduct, lunchMins };
             };
 
             if (attendanceReportType === 'tiempo_efectivo_cliente') {
-                const snap = await getDocs(collection(db, 'visitas'));
-                let visitasLogs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                let visitasLogs = preloadedVisitas || await getAllVisitLogs({ startISO: startDate || null, endISO: endDate || null });
 
-
-                if (csvUserFilter.trim()) visitasLogs = visitasLogs.filter(log => (log.usuario || '').toLowerCase().includes(csvUserFilter.trim().toLowerCase()));
+                if (csvUserFilter.trim()) {
+                    const needle = csvUserFilter.trim().toLowerCase();
+                    visitasLogs = visitasLogs.filter(log => matchesUserFilter(log.usuario, needle));
+                }
                 if (visitasLogs.length === 0) { alert('No hay registros de visitas en este rango.'); setExporting(false); return; }
 
                 visitasLogs.sort((a, b) => {
-                    const dateA = parseStringDate(a.fecha, a.hora) || (typeof a.timestamp?.toDate === 'function' ? a.timestamp.toDate() : (a.timestamp ? new Date(a.timestamp) : new Date(0)));
-                    const dateB = parseStringDate(b.fecha, b.hora) || (typeof b.timestamp?.toDate === 'function' ? b.timestamp.toDate() : (b.timestamp ? new Date(b.timestamp) : new Date(0)));
-                    return dateA - dateB;
+                    const msA = a._computedTime || parseStringDate(a.fecha, a.hora)?.getTime() || 0;
+                    const msB = b._computedTime || parseStringDate(b.fecha, b.hora)?.getTime() || 0;
+                    return msA - msB;
                 });
 
-                const byUserV = {};
-                visitasLogs.forEach(log => {
-                    const key = (log.usuario || '').toLowerCase().trim();
-                    if (!byUserV[key]) byUserV[key] = [];
-                    byUserV[key].push(log);
-                });
+                const visitasShifts = pairVisitasConLimite(visitasLogs);
 
-                const visitasShifts = [];
-                Object.keys(byUserV).sort().forEach(email => {
-                    const records = byUserV[email];
-                    let pendingEntry = null;
-                    const userShifts = [];
-                    records.forEach(rec => {
-                        if (rec.tipo === 'Llegada Cliente') {
-                            if (pendingEntry) userShifts.push({ entry: pendingEntry, exit: null, email });
-                            pendingEntry = rec;
-                        } else if (rec.tipo === 'Salida Cliente') {
-                            if (pendingEntry) { userShifts.push({ entry: pendingEntry, exit: rec, email }); pendingEntry = null; }
-                            else userShifts.push({ entry: null, exit: rec, email });
-                        }
-                    });
-                    if (pendingEntry) userShifts.push({ entry: pendingEntry, exit: null, email });
-                    visitasShifts.push(...userShifts);
-                });
-
-                // Filtrar visitasShifts por fecha si es necesario
                 let filteredVisitasShifts = visitasShifts;
-                if (startDate || endDate) {
-                    const parseISOToLocal = (isoStr) => {
-                        if (!isoStr) return null;
-                        const [y, m, d] = isoStr.split('-').map(Number);
-                        return new Date(y, m - 1, d);
-                    };
-                    const start = startDate ? parseISOToLocal(startDate) : null;
-                    const end = endDate ? parseISOToLocal(endDate) : null;
-                    
+                if (start || end) {
                     filteredVisitasShifts = visitasShifts.filter(vs => {
                         const refDate = vs.entry ? vs.entry.fecha : vs.exit?.fecha;
                         const d = parseSpanishDate(refDate);
@@ -975,15 +1056,15 @@ export default function Informes() {
                     });
                 }
 
-
-
-                // Agrupar por bloques de Turno
+                // Agrupar por bloques de Turno (pre-calculando _startMs y _endMs una sola vez)
                 const userShiftBlocks = {};
                 shifts.forEach(shift => {
                     const { entry, exit, email } = shift;
                     if (!email || !entry) return;
                     if (!userShiftBlocks[email]) userShiftBlocks[email] = [];
-                    userShiftBlocks[email].push({ entry, exit, email, visits: [] });
+                    const _startMs = entry._computedTime || parseStringDate(entry.fecha, entry.hora)?.getTime() || 0;
+                    const _endMs = exit ? (exit._computedTime || parseStringDate(exit.fecha, exit.hora)?.getTime() || Infinity) : Infinity;
+                    userShiftBlocks[email].push({ entry, exit, email, visits: [], _startMs, _endMs });
                 });
 
                 filteredVisitasShifts.forEach(visitShift => {
@@ -991,33 +1072,31 @@ export default function Informes() {
                     if (!email || !entry) return;
                     if (!userShiftBlocks[email]) userShiftBlocks[email] = [];
                     
-                    const visitStartMs = parseStringDate(entry.fecha, entry.hora)?.getTime() || 0;
+                    const visitStartMs = entry._computedTime || parseStringDate(entry.fecha, entry.hora)?.getTime() || 0;
                     
                     let foundBlock = userShiftBlocks[email].find(b => {
-                        const bStartMs = parseStringDate(b.entry?.fecha, b.entry?.hora)?.getTime() || 0;
-                        const bEndMs = b.exit ? (parseStringDate(b.exit.fecha, b.exit.hora)?.getTime() || Infinity) : Infinity;
-                        return visitStartMs >= (bStartMs - 120000) && visitStartMs <= bEndMs;
+                        return visitStartMs >= (b._startMs - 120000) && visitStartMs <= b._endMs;
                     });
                     
                     if (foundBlock) {
                         foundBlock.visits.push(visitShift);
                     } else {
+                        const orphanEndMs = exit ? (exit._computedTime || parseStringDate(exit.fecha, exit.hora)?.getTime() || visitStartMs) : visitStartMs;
                         userShiftBlocks[email].push({
                             entry: { fecha: entry.fecha, hora: entry.hora, localidad: 'Turno Huérfano' },
                             exit: { fecha: exit?.fecha || entry.fecha, hora: exit?.hora || entry.hora, localidad: 'Turno Huérfano' },
                             email,
-                            visits: [visitShift]
+                            visits: [visitShift],
+                            _startMs: visitStartMs,
+                            _endMs: orphanEndMs
                         });
                     }
                 });
 
-                let maxVisits = 0;
-                Object.values(userShiftBlocks).forEach(blocks => {
-                    blocks.forEach(b => {
-                        if (b.visits.length > maxVisits) maxVisits = b.visits.length;
-                    });
-                });
-                if (maxVisits === 0) maxVisits = 1;
+                const maxVisits = Math.max(
+                    1,
+                    ...Object.values(userShiftBlocks).flatMap(blocks => blocks.map(b => b.visits.length))
+                );
 
                 const visitHeaders = [];
                 for (let i = 1; i <= maxVisits; i++) {
@@ -1052,8 +1131,14 @@ export default function Informes() {
                         }
 
                         let totalHorasTrabajadas = 0;
-                        if (block.entry && block.exit) {
-                            totalHorasTrabajadas = calcMsDiffHrs(block.entry.fecha, block.entry.hora, block.exit.fecha, block.exit.hora);
+                        let clipInfo = null;
+                        const sDt = block.entry ? parseStringDate(block.entry.fecha, block.entry.hora) : null;
+                        const eDt = block.exit ? parseStringDate(block.exit.fecha, block.exit.hora) : null;
+                        if (sDt && eDt) {
+                            clipInfo = (start || end) ? clipShiftToDateRange(sDt, eDt, start, end) : { start: sDt, end: eDt, allowLunchInClip: true, fullDurationMins: (eDt - sDt) / 60000 };
+                            if (clipInfo) {
+                                totalHorasTrabajadas = calcClippedDurationHrs(clipInfo.start, clipInfo.end, true);
+                            }
                         }
 
                         let sumOfVisitsHrs = 0;
@@ -1092,20 +1177,17 @@ export default function Informes() {
 
                         let totalHorasNeto = totalHorasTrabajadas;
                         let lunchDeducted = 'No';
-                        if (block.entry && block.exit) {
-                            const lunchModeExplicit = timeConfig.calc_lunchMode === 'individual' || timeConfig.calc_lunchMode === 'empresa';
-                            const shouldDeduct = lunchModeExplicit
-                                ? block.exit?.applyLunch === true
-                                : (block.exit?.applyLunch === true 
-                                    ? true 
-                                    : (block.exit?.applyLunch === false 
-                                        ? false 
-                                        : (timeConfig.calc_lunch && (totalHorasTrabajadas * 60) >= 480)));
-                            
+                        if (clipInfo && totalHorasTrabajadas > 0) {
+                            const { shouldDeduct, lunchMins } = evaluateLunchForDuration(
+                                clipInfo.fullDurationMins / 60,
+                                sDt,
+                                block.exit,
+                                clipInfo.allowLunchInClip
+                            );
                             if (shouldDeduct) {
-                                const deductionHrs = (parseInt(timeConfig.calc_lunchMins, 10) || 60) / 60;
-                                totalHorasNeto -= deductionHrs;
-                                lunchDeducted = `Sí (${timeConfig.calc_lunchMins || 60} min)`;
+                                const actualDeductionHrs = Math.min(totalHorasTrabajadas, lunchMins / 60);
+                                totalHorasNeto = Math.max(0, totalHorasTrabajadas - actualDeductionHrs);
+                                lunchDeducted = `Sí (${Math.round(actualDeductionHrs * 60)} min)`;
                             }
                         }
 
@@ -1123,103 +1205,85 @@ export default function Informes() {
                 });
 
             } else if (attendanceReportType === 'tiempo_efectivo_cliente_resumen') {
-                const snap = await getDocs(collection(db, 'visitas'));
-                let visitasLogs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                let visitasLogs = preloadedVisitas || await getAllVisitLogs({ startISO: startDate || null, endISO: endDate || null });
 
-
-                if (csvUserFilter.trim()) visitasLogs = visitasLogs.filter(log => (log.usuario || '').toLowerCase().includes(csvUserFilter.trim().toLowerCase()));
-                if (visitasLogs.length === 0) { alert('No hay registros de visitas en este rango para armar el resumen.'); setExporting(false); return; }
+                if (csvUserFilter.trim()) {
+                    const needle = csvUserFilter.trim().toLowerCase();
+                    visitasLogs = visitasLogs.filter(log => matchesUserFilter(log.usuario, needle));
+                }
 
                 visitasLogs.sort((a, b) => {
-                    const dateA = parseStringDate(a.fecha, a.hora) || (typeof a.timestamp?.toDate === 'function' ? a.timestamp.toDate() : (a.timestamp ? new Date(a.timestamp) : new Date(0)));
-                    const dateB = parseStringDate(b.fecha, b.hora) || (typeof b.timestamp?.toDate === 'function' ? b.timestamp.toDate() : (b.timestamp ? new Date(b.timestamp) : new Date(0)));
-                    return dateA - dateB;
+                    const msA = a._computedTime || parseStringDate(a.fecha, a.hora)?.getTime() || 0;
+                    const msB = b._computedTime || parseStringDate(b.fecha, b.hora)?.getTime() || 0;
+                    return msA - msB;
                 });
 
-                const byUserV = {};
-                visitasLogs.forEach(log => {
-                    const key = (log.usuario || '').toLowerCase().trim();
-                    if (!byUserV[key]) byUserV[key] = [];
-                    byUserV[key].push(log);
-                });
-
+                const visitasShifts = pairVisitasConLimite(visitasLogs);
                 const summaryObj = {};
-                Object.keys(byUserV).forEach(email => {
-                    let pendingEntry = null;
-                    const userShifts = [];
-                    byUserV[email].forEach(rec => {
-                        if (rec.tipo === 'Llegada Cliente') {
-                            if (pendingEntry) userShifts.push({ entry: pendingEntry, exit: null });
-                            pendingEntry = rec;
-                        } else if (rec.tipo === 'Salida Cliente') {
-                            if (pendingEntry) { userShifts.push({ entry: pendingEntry, exit: rec }); pendingEntry = null; }
-                            else userShifts.push({ entry: null, exit: rec });
-                        }
-                    });
-                    if (pendingEntry) userShifts.push({ entry: pendingEntry, exit: null });
+                const ensureSummaryUser = (emailKey) => {
+                    if (!summaryObj[emailKey]) {
+                        summaryObj[emailKey] = {
+                            clientesVisitados: 0,
+                            tiempoClientesHrs: 0,
+                            horasTotalesHrs: 0,
+                            horasAlmuerzoHrs: 0,
+                            tiempoRealHrs: 0,
+                            comments: []
+                        };
+                    }
+                    return summaryObj[emailKey];
+                };
 
-                    let totalVisitasHrs = 0;
-                    let visitedCount = 0;
-                    userShifts.forEach(({ entry, exit }) => {
-                        if (entry && exit) {
-                            if (startDate || endDate) {
-                                const parseISOToLocal = (isoStr) => {
-                                    if (!isoStr) return null;
-                                    const [y, m, d] = isoStr.split('-').map(Number);
-                                    return new Date(y, m - 1, d);
-                                };
-                                const start = startDate ? parseISOToLocal(startDate) : null;
-                                const end = endDate ? parseISOToLocal(endDate) : null;
-                                const d = parseSpanishDate(entry.fecha);
-                                if (d) {
-                                    if (start && d < start) return;
-                                    if (end && d > end) return;
-                                }
-                            }
-                            visitedCount++;
-                            totalVisitasHrs += calcMsDiffHrs(entry.fecha, entry.hora, exit.fecha, exit.hora);
+                visitasShifts.forEach(({ entry, exit, email }) => {
+                    if (!entry || !exit) return;
+                    if (start || end) {
+                        const d = parseSpanishDate(entry.fecha);
+                        if (d) {
+                            if (start && d < start) return;
+                            if (end && d > end) return;
                         }
-                    });
-
-                    summaryObj[email] = {
-                        clientesVisitados: visitedCount,
-                        tiempoClientesHrs: totalVisitasHrs,
-                        horasTotalesHrs: 0,
-                        horasAlmuerzoHrs: 0,
-                        tiempoRealHrs: 0,
-                        comments: []
-                    };
+                    }
+                    const sUser = ensureSummaryUser(email);
+                    sUser.clientesVisitados++;
+                    sUser.tiempoClientesHrs += calcMsDiffHrs(entry.fecha, entry.hora, exit.fecha, exit.hora);
                 });
 
                 shifts.forEach(({ entry, exit, email }) => {
                     if (entry && exit) {
-                        const brutoHrs = calcMsDiffHrs(entry.fecha, entry.hora, exit.fecha, exit.hora);
+                        const sDt = parseStringDate(entry.fecha, entry.hora);
+                        const eDt = parseStringDate(exit.fecha, exit.hora);
+                        const clipInfo = (start || end) ? clipShiftToDateRange(sDt, eDt, start, end) : { start: sDt, end: eDt, allowLunchInClip: true, fullDurationMins: (eDt - sDt) / 60000 };
+                        if (!clipInfo) return;
+                        const brutoHrs = calcClippedDurationHrs(clipInfo.start, clipInfo.end, true);
                         let netoHrs = brutoHrs;
                         let lunchHrs = 0;
-                        const lunchModeExplicit2 = timeConfig.calc_lunchMode === 'individual' || timeConfig.calc_lunchMode === 'empresa';
-                        const shouldDeduct = lunchModeExplicit2
-                            ? exit?.applyLunch === true
-                            : (exit?.applyLunch === true 
-                                ? true 
-                                : (exit?.applyLunch === false 
-                                    ? false 
-                                    : (timeConfig.calc_lunch && (brutoHrs * 60) >= 480)));
-                        if (shouldDeduct) {
-                            lunchHrs = ((parseInt(timeConfig.calc_lunchMins, 10) || 60) / 60);
-                            netoHrs -= lunchHrs;
+                        const { shouldDeduct, lunchMins } = evaluateLunchForDuration(
+                            clipInfo.fullDurationMins / 60,
+                            sDt,
+                            exit,
+                            clipInfo.allowLunchInClip
+                        );
+                        if (shouldDeduct && brutoHrs > 0) {
+                            lunchHrs = Math.min(brutoHrs, lunchMins / 60);
+                            netoHrs = Math.max(0, brutoHrs - lunchHrs);
                         }
-                        if (summaryObj[email]) {
-                            summaryObj[email].horasTotalesHrs += brutoHrs;
-                            summaryObj[email].horasAlmuerzoHrs += lunchHrs;
-                            summaryObj[email].tiempoRealHrs += netoHrs;
-                            if (entry?.comentarioAdmin) summaryObj[email].comments.push(entry.comentarioAdmin);
-                            if (exit?.comentarioAdmin) summaryObj[email].comments.push(exit.comentarioAdmin);
-                        }
+                        const sUser = ensureSummaryUser(email);
+                        sUser.horasTotalesHrs += brutoHrs;
+                        sUser.horasAlmuerzoHrs += lunchHrs;
+                        sUser.tiempoRealHrs += netoHrs;
+                        if (entry?.comentarioAdmin) sUser.comments.push(entry.comentarioAdmin);
+                        if (exit?.comentarioAdmin) sUser.comments.push(exit.comentarioAdmin);
                     }
                 });
 
+                if (Object.keys(summaryObj).length === 0) {
+                    alert('No hay registros en este rango para armar el resumen.');
+                    setExporting(false);
+                    return;
+                }
+
                 headers = ['Usuario', 'Nombres', 'Apellidos', 'Clientes Visitados', 'Total Horas Efectivas (Suma Clientes)', 'Horas Totales Trabajadas (Bruto)', 'Tiempo en Transporte (Horas)', 'Total Horas Almuerzo', 'Total Horas Trabajadas (Neto)', 'Comentario Admin 1', 'Comentario Admin 2'];
-                rows = Object.keys(summaryObj).map(email => {
+                rows = Object.keys(summaryObj).sort().map(email => {
                     const emp = employeesMap[email] || { firstName: '', lastName: '' };
                     const s = summaryObj[email];
                     
@@ -1240,56 +1304,24 @@ export default function Informes() {
                 });
 
             } else if (attendanceReportType === 'tiempo_efectivo_cliente_dias') {
-                const snap = await getDocs(collection(db, 'visitas'));
-                let visitasLogs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                let visitasLogs = preloadedVisitas || await getAllVisitLogs({ startISO: startDate || null, endISO: endDate || null });
 
-
-                if (csvUserFilter.trim()) visitasLogs = visitasLogs.filter(log => (log.usuario || '').toLowerCase().includes(csvUserFilter.trim().toLowerCase()));
+                if (csvUserFilter.trim()) {
+                    const needle = csvUserFilter.trim().toLowerCase();
+                    visitasLogs = visitasLogs.filter(log => matchesUserFilter(log.usuario, needle));
+                }
                 if (visitasLogs.length === 0) { alert('No hay registros de visitas en este rango para armar el reporte.'); setExporting(false); return; }
 
                 visitasLogs.sort((a, b) => {
-                    const dateA = parseStringDate(a.fecha, a.hora) || (typeof a.timestamp?.toDate === 'function' ? a.timestamp.toDate() : (a.timestamp ? new Date(a.timestamp) : new Date(0)));
-                    const dateB = parseStringDate(b.fecha, b.hora) || (typeof b.timestamp?.toDate === 'function' ? b.timestamp.toDate() : (b.timestamp ? new Date(b.timestamp) : new Date(0)));
-                    return dateA - dateB;
+                    const msA = a._computedTime || parseStringDate(a.fecha, a.hora)?.getTime() || 0;
+                    const msB = b._computedTime || parseStringDate(b.fecha, b.hora)?.getTime() || 0;
+                    return msA - msB;
                 });
 
-                const byUserV = {};
-                visitasLogs.forEach(log => {
-                    const key = (log.usuario || '').toLowerCase().trim();
-                    if (!byUserV[key]) byUserV[key] = [];
-                    byUserV[key].push(log);
-                });
+                const visitasShifts = pairVisitasConLimite(visitasLogs);
 
-                const visitasShifts = [];
-                Object.keys(byUserV).sort().forEach(email => {
-                    const records = byUserV[email];
-                    let pendingEntry = null;
-                    const userShifts = [];
-                    records.forEach(rec => {
-                        if (rec.tipo === 'Llegada Cliente') {
-                            if (pendingEntry) userShifts.push({ entry: pendingEntry, exit: null, email });
-                            pendingEntry = rec;
-                        } else if (rec.tipo === 'Salida Cliente') {
-                            if (pendingEntry) { userShifts.push({ entry: pendingEntry, exit: rec, email }); pendingEntry = null; }
-                            else userShifts.push({ entry: null, exit: rec, email });
-                        }
-                    });
-                    if (pendingEntry) userShifts.push({ entry: pendingEntry, exit: null, email });
-                    visitasShifts.push(...userShifts);
-                });
-
-                // Agrupar por bloques de Turno
-                // Filtrar visitasShifts por fecha si es necesario
                 let filteredVisitasShifts = visitasShifts;
-                if (startDate || endDate) {
-                    const parseISOToLocal = (isoStr) => {
-                        if (!isoStr) return null;
-                        const [y, m, d] = isoStr.split('-').map(Number);
-                        return new Date(y, m - 1, d);
-                    };
-                    const start = startDate ? parseISOToLocal(startDate) : null;
-                    const end = endDate ? parseISOToLocal(endDate) : null;
-                    
+                if (start || end) {
                     filteredVisitasShifts = visitasShifts.filter(vs => {
                         const refDate = vs.entry ? vs.entry.fecha : vs.exit?.fecha;
                         const d = parseSpanishDate(refDate);
@@ -1305,7 +1337,9 @@ export default function Informes() {
                     const { entry, exit, email } = shift;
                     if (!email || !entry) return;
                     if (!userShiftBlocks[email]) userShiftBlocks[email] = [];
-                    userShiftBlocks[email].push({ entry, exit, email, visits: [] });
+                    const _startMs = entry._computedTime || parseStringDate(entry.fecha, entry.hora)?.getTime() || 0;
+                    const _endMs = exit ? (exit._computedTime || parseStringDate(exit.fecha, exit.hora)?.getTime() || Infinity) : Infinity;
+                    userShiftBlocks[email].push({ entry, exit, email, visits: [], _startMs, _endMs });
                 });
 
                 filteredVisitasShifts.forEach(visitShift => {
@@ -1313,22 +1347,23 @@ export default function Informes() {
                     if (!email || !entry) return;
                     if (!userShiftBlocks[email]) userShiftBlocks[email] = [];
                     
-                    const visitStartMs = parseStringDate(entry.fecha, entry.hora)?.getTime() || 0;
+                    const visitStartMs = entry._computedTime || parseStringDate(entry.fecha, entry.hora)?.getTime() || 0;
                     
                     let foundBlock = userShiftBlocks[email].find(b => {
-                        const bStartMs = parseStringDate(b.entry?.fecha, b.entry?.hora)?.getTime() || 0;
-                        const bEndMs = b.exit ? (parseStringDate(b.exit.fecha, b.exit.hora)?.getTime() || Infinity) : Infinity;
-                        return visitStartMs >= (bStartMs - 120000) && visitStartMs <= bEndMs;
+                        return visitStartMs >= (b._startMs - 120000) && visitStartMs <= b._endMs;
                     });
                     
                     if (foundBlock) {
                         foundBlock.visits.push(visitShift);
                     } else {
+                        const orphanEndMs = exit ? (exit._computedTime || parseStringDate(exit.fecha, exit.hora)?.getTime() || visitStartMs) : visitStartMs;
                         userShiftBlocks[email].push({
                             entry: { fecha: entry.fecha, hora: entry.hora, localidad: 'Turno Huérfano' },
                             exit: { fecha: exit?.fecha || entry.fecha, hora: exit?.hora || entry.hora, localidad: 'Turno Huérfano' },
                             email,
-                            visits: [visitShift]
+                            visits: [visitShift],
+                            _startMs: visitStartMs,
+                            _endMs: orphanEndMs
                         });
                     }
                 });
@@ -1340,8 +1375,6 @@ export default function Informes() {
                     const blocks = userShiftBlocks[email];
                     
                     blocks.forEach(block => {
-                        // Resumen general de ese turno particular
-                        
                         let diaStr = '-';
                         if (block.entry?.fecha) {
                             const d = parseSpanishDate(block.entry.fecha);
@@ -1357,26 +1390,31 @@ export default function Informes() {
 
                         let horasTotalesBruto = 0;
                         let horasNeto = 0;
+                        let lunchActualMins = 0;
                         if (block.entry && block.exit) {
-                            horasTotalesBruto = calcMsDiffHrs(block.entry.fecha, block.entry.hora, block.exit.fecha, block.exit.hora);
-                            horasNeto = horasTotalesBruto;
-                            const lunchModeExplicit3 = timeConfig.calc_lunchMode === 'individual' || timeConfig.calc_lunchMode === 'empresa';
-                            const shouldDeduct = lunchModeExplicit3
-                                ? block.exit?.applyLunch === true
-                                : (block.exit?.applyLunch === true 
-                                    ? true 
-                                    : (block.exit?.applyLunch === false 
-                                        ? false 
-                                        : (timeConfig.calc_lunch && (horasTotalesBruto * 60) >= 480)));
-                            if (shouldDeduct) {
-                                horasNeto -= ((parseInt(timeConfig.calc_lunchMins, 10) || 60) / 60);
+                            const sDt = parseStringDate(block.entry.fecha, block.entry.hora);
+                            const eDt = parseStringDate(block.exit.fecha, block.exit.hora);
+                            const clipInfo = (start || end) ? clipShiftToDateRange(sDt, eDt, start, end) : { start: sDt, end: eDt, allowLunchInClip: true, fullDurationMins: (eDt - sDt) / 60000 };
+                            if (clipInfo) {
+                                horasTotalesBruto = calcClippedDurationHrs(clipInfo.start, clipInfo.end, true);
+                                horasNeto = horasTotalesBruto;
+                                const { shouldDeduct, lunchMins } = evaluateLunchForDuration(
+                                    clipInfo.fullDurationMins / 60,
+                                    sDt,
+                                    block.exit,
+                                    clipInfo.allowLunchInClip
+                                );
+                                if (shouldDeduct && horasTotalesBruto > 0) {
+                                    const actualDeductionHrs = Math.min(horasTotalesBruto, lunchMins / 60);
+                                    horasNeto = Math.max(0, horasTotalesBruto - actualDeductionHrs);
+                                    lunchActualMins = Math.round(actualDeductionHrs * 60);
+                                }
                             }
                         }
 
                         let horasTransporte = horasTotalesBruto - totalVisitasHrs;
                         if (horasTransporte < 0) horasTransporte = 0;
 
-                        // Si el turno no tiene nada ni de hrs totales ni visitas, se omite
                         if (horasTotalesBruto === 0 && totalVisitasHrs === 0) return;
 
                         rows.push([
@@ -1385,7 +1423,7 @@ export default function Informes() {
                             parseFloat(totalVisitasHrs.toFixed(2)),
                             parseFloat(horasTotalesBruto.toFixed(2)),
                             parseFloat(horasTransporte.toFixed(2)),
-                            horasNeto !== horasTotalesBruto ? `Sí (${timeConfig.calc_lunchMins || 60} min)` : 'No',
+                            lunchActualMins > 0 ? `Sí (${lunchActualMins} min)` : 'No',
                             parseFloat(horasNeto.toFixed(2)),
                             (block.entry?.comentarioAdmin && block.exit?.comentarioAdmin) ? block.entry.comentarioAdmin : (block.entry?.comentarioAdmin || block.exit?.comentarioAdmin || '-'),
                             (block.entry?.comentarioAdmin && block.exit?.comentarioAdmin) ? block.exit.comentarioAdmin : '-'
@@ -1406,16 +1444,22 @@ export default function Informes() {
                     let horasDescontando = 0;
                     let lunch = 'No';
                     if (entry && exit) {
-                        const start = parseStringDate(entry.fecha, entry.hora);
-                        const end = parseStringDate(exit.fecha, exit.hora);
-                        const calc = calculateLaborHours(start, end, { ...timeConfig, applyLunchOverride: exit?.applyLunch });
-                        if (!calc.error) {
-                            const lunchMins = parseInt(timeConfig.calc_lunchMins, 10) || 60;
-                            const minsSinDescontar = calc.raw.totalMins + (calc.appliedLunchDeduction ? lunchMins : 0);
-                            horasSinDescontar = parseFloat((minsSinDescontar / 60).toFixed(2));
-                            horasDescontando = parseFloat((calc.raw.totalMins / 60).toFixed(2));
-                            if (calc.appliedLunchDeduction) {
-                                lunch = `Sí (${lunchMins} min)`;
+                        const sDt = parseStringDate(entry.fecha, entry.hora);
+                        const eDt = parseStringDate(exit.fecha, exit.hora);
+                        const clipInfo = (start || end) ? clipShiftToDateRange(sDt, eDt, start, end) : { start: sDt, end: eDt, allowLunchInClip: true, fullDurationMins: (eDt - sDt) / 60000 };
+                        if (clipInfo) {
+                            const calc = calculateLaborHours(clipInfo.start, clipInfo.end, {
+                                ...effectiveTimeConfig,
+                                applyLunchOverride: exit?.applyLunch,
+                                _lunchEvaluationMinutes: clipInfo.fullDurationMins,
+                                _disableLunchForClip: !clipInfo.allowLunchInClip
+                            });
+                            if (!calc.error) {
+                                horasSinDescontar = parseFloat((calc.raw.totalSinDescontarMins / 60).toFixed(2));
+                                horasDescontando = parseFloat((calc.raw.totalMins / 60).toFixed(2));
+                                if (calc.appliedLunchDeduction && calc.raw.actualLunchDeductedMins > 0) {
+                                    lunch = `Sí (${Math.round(calc.raw.actualLunchDeductedMins)} min)`;
+                                }
                             }
                         }
                     }
@@ -1443,16 +1487,24 @@ export default function Informes() {
                     let totalSinDescontar = '-';
                     let totalDescontando = '-';
                     if (entry && exit) {
-                        const calc = calculateLaborHours(parseStringDate(entry.fecha, entry.hora), parseStringDate(exit.fecha, exit.hora), { ...timeConfig, applyLunchOverride: exit?.applyLunch });
-                        if (!calc.error) {
-                            h = calc.format;
-                            const lunchMins = parseInt(timeConfig.calc_lunchMins, 10) || 60;
-                            if (calc.appliedLunchDeduction) {
-                                lunchApplied = `Sí (${lunchMins} min)`;
+                        const sDt = parseStringDate(entry.fecha, entry.hora);
+                        const eDt = parseStringDate(exit.fecha, exit.hora);
+                        const clipInfo = (start || end) ? clipShiftToDateRange(sDt, eDt, start, end) : { start: sDt, end: eDt, allowLunchInClip: true, fullDurationMins: (eDt - sDt) / 60000 };
+                        if (clipInfo) {
+                            const calc = calculateLaborHours(clipInfo.start, clipInfo.end, {
+                                ...effectiveTimeConfig,
+                                applyLunchOverride: exit?.applyLunch,
+                                _lunchEvaluationMinutes: clipInfo.fullDurationMins,
+                                _disableLunchForClip: !clipInfo.allowLunchInClip
+                            });
+                            if (!calc.error) {
+                                h = calc.format;
+                                if (calc.appliedLunchDeduction && calc.raw.actualLunchDeductedMins > 0) {
+                                    lunchApplied = `Sí (${Math.round(calc.raw.actualLunchDeductedMins)} min)`;
+                                }
+                                totalSinDescontar = parseFloat((calc.raw.totalSinDescontarMins / 60).toFixed(2));
+                                totalDescontando = parseFloat((calc.raw.totalMins / 60).toFixed(2));
                             }
-                            const minsSinDescontar = calc.raw.totalMins + (calc.appliedLunchDeduction ? lunchMins : 0);
-                            totalSinDescontar = parseFloat((minsSinDescontar / 60).toFixed(2));
-                            totalDescontando = parseFloat((calc.raw.totalMins / 60).toFixed(2));
                         }
                     }
                     const obsEnv = [entry?.observacion, exit?.observacion].filter(Boolean).join(' | ') || '-';
@@ -1471,16 +1523,23 @@ export default function Informes() {
                 shifts.forEach(({ entry, exit, email }) => {
                     if (!summary[email]) summary[email] = { u: email, fn: employeesMap[email]?.firstName || '', ln: employeesMap[email]?.lastName || '', d: 0, n: 0, dd: 0, dn: 0, lunchMinsTotal: 0, totalSinDescontarMins: 0, comments: [] };
                     if (entry && exit) {
-                        const calc = calculateLaborHours(parseStringDate(entry.fecha, entry.hora), parseStringDate(exit.fecha, exit.hora), { ...timeConfig, applyLunchOverride: exit?.applyLunch });
+                        const sDt = parseStringDate(entry.fecha, entry.hora);
+                        const eDt = parseStringDate(exit.fecha, exit.hora);
+                        const clipInfo = (start || end) ? clipShiftToDateRange(sDt, eDt, start, end) : { start: sDt, end: eDt, allowLunchInClip: true, fullDurationMins: (eDt - sDt) / 60000 };
+                        if (!clipInfo) return;
+                        const calc = calculateLaborHours(clipInfo.start, clipInfo.end, {
+                            ...effectiveTimeConfig,
+                            applyLunchOverride: exit?.applyLunch,
+                            _lunchEvaluationMinutes: clipInfo.fullDurationMins,
+                            _disableLunchForClip: !clipInfo.allowLunchInClip
+                        });
                         if (!calc.error) {
                             summary[email].d += calc.raw.diurnas;
                             summary[email].n += calc.raw.nocturnas;
                             summary[email].dd += calc.raw.domDiurnas;
                             summary[email].dn += calc.raw.domNocturnas;
-                            const lunchMins = parseInt(timeConfig.calc_lunchMins, 10) || 60;
-                            const minsDescontados = calc.appliedLunchDeduction ? lunchMins : 0;
-                            summary[email].lunchMinsTotal += minsDescontados;
-                            summary[email].totalSinDescontarMins += (calc.raw.totalMins + minsDescontados);
+                            summary[email].lunchMinsTotal += calc.raw.actualLunchDeductedMins;
+                            summary[email].totalSinDescontarMins += calc.raw.totalSinDescontarMins;
                             if (entry?.comentarioAdmin) summary[email].comments.push(entry.comentarioAdmin);
                             if (exit?.comentarioAdmin) summary[email].comments.push(exit.comentarioAdmin);
                         }
@@ -1524,7 +1583,7 @@ export default function Informes() {
                 }
             }
 
-            const ts = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+            const ts = `${getTodayColombiaISO().replace(/-/g, '')}_${String(new Date().getHours()).padStart(2, '0')}${String(new Date().getMinutes()).padStart(2, '0')}`;
             if (exportFormatAttendance === 'xlsx') {
                 exportToExcelHTML(`turnos_${ts}.xlsx`, headers, rows);
             } else {
@@ -1536,8 +1595,8 @@ export default function Informes() {
                 link.click();
             }
         } catch (error) {
-            console.error(error);
-            alert('Error al exportar.');
+            console.error('Error detallado exportando asistencia:', error);
+            alert(formatExportError('Error al exportar informe de asistencia', error));
         } finally {
             setExporting(false);
         }
@@ -1546,15 +1605,18 @@ export default function Informes() {
     const exportIncidentsToCSV = async () => {
         setExportingIncidents(true);
         try {
-            const snap = await getDocs(collection(db, 'incidents')); // Sin orderBy para evitar error de índice
-            let incidents = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            const incidentRange = { startISO: incidentStartDate || null, endISO: incidentEndDate || null };
+            let incidents = await getAllIncidentLogs(incidentRange);
 
             // NEW: Fetch photo URLs from the 'fotos' collection to match legacy online records
             // Since the app saves the incident first and uploads the photo asynchronously, 
             // the 'incidents' doc often lacks the 'fotoURL'. The 'fotos' collection holds the truth.
             try {
-                const photosQuery = query(collection(db, 'fotos'), where('tipo', '==', 'incidente'));
-                const photosSnap = await getDocs(photosQuery);
+                const photosDocs = (incidentStartDate || incidentEndDate)
+                    ? (await getDocsInTimestampRange('fotos', { ...incidentRange, bufferBeforeDays: 2, bufferAfterDays: 7 }))
+                        .docs.filter(d => d.data().tipo === 'incidente')
+                    : (await getDocs(query(collection(db, 'fotos'), where('tipo', '==', 'incidente')))).docs;
+                const photosSnap = { docs: photosDocs };
                 const photoMap = new Map();
                 console.log(`[DEBUG] Se extrajeron ${photosSnap.docs.length} fotos con tipo 'incidente' de Firebase.`);
                 photosSnap.docs.forEach(d => {
@@ -1570,10 +1632,18 @@ export default function Informes() {
                 let emparejados = 0;
                 incidents.forEach(inc => {
                     if (!inc.fotoURL) {
-                        const key = `${(inc.usuario||'').trim().toLowerCase()}_${(inc.fecha||'').trim()}_${(inc.hora||'').trim()}`;
+                        const incEmail = (inc.usuario || '').trim().toLowerCase();
+                        const incFecha = (inc.fecha || '').trim();
+                        const key = `${incEmail}_${incFecha}_${(inc.hora || '').trim()}`;
                         if (photoMap.has(key)) {
                             inc.fotoURL = photoMap.get(key);
                             emparejados++;
+                        } else if (inc.horaOriginal) {
+                            const keyOrig = `${incEmail}_${incFecha}_${String(inc.horaOriginal).trim()}`;
+                            if (photoMap.has(keyOrig)) {
+                                inc.fotoURL = photoMap.get(keyOrig);
+                                emparejados++;
+                            }
                         }
                     }
                 });
@@ -1606,7 +1676,8 @@ export default function Informes() {
             }
             if (incidentCsvUserFilter.trim()) {
                 const needle = incidentCsvUserFilter.trim().toLowerCase();
-                const employeesMap = await getEmployeesMap();
+                const initialEmpMap = await getEmployeesMap();
+                const employeesMap = await ensureEmployeesForLogs(incidents, initialEmpMap);
                 incidents = incidents.filter(inc => {
                     const email = (inc.usuario || '').toLowerCase();
                     const emp = employeesMap[email] || {};
@@ -1618,7 +1689,7 @@ export default function Informes() {
 
             const headers = ['Usuario', 'Fecha', 'Hora', 'Localidad', 'Descripcion', 'Foto'];
             const rows = incidents.map(inc => [inc.usuario || '', inc.fecha || '', inc.hora || '', inc.localidad || inc.ubicacion || '', inc.descripcion || '', inc.fotoURL || 'Sin foto']);
-            const ts = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+            const ts = `${getTodayColombiaISO().replace(/-/g, '')}_${String(new Date().getHours()).padStart(2, '0')}${String(new Date().getMinutes()).padStart(2, '0')}`;
             if (exportFormatIncidents === 'xlsx') {
                 exportToExcelHTML(`novedades_${ts}.xlsx`, headers, rows);
             } else {
@@ -1630,8 +1701,8 @@ export default function Informes() {
                 link.click();
             }
         } catch (error) {
-            console.error(error);
-            alert('Error al exportar novedades.');
+            console.error('Error detallado exportando novedades:', error);
+            alert(formatExportError('Error al exportar novedades', error));
         } finally {
             setExportingIncidents(false);
         }
@@ -1693,7 +1764,7 @@ export default function Informes() {
                                 <h2 className="text-xl font-bold text-gray-800 flex items-center gap-2">
                                     <Image size={24} className="text-blue-600" /> Evidencias Fotográficas
                                 </h2>
-                                {storageConfig && (storageConfig.saveAsistencia || storageConfig.saveIncidentes) && (
+                                {storageConfig && (storageConfig.saveAsistencia || storageConfig.saveIncidentes || storageConfig.saveRuta) && (
                                     <button onClick={handleManualCleanup} disabled={cleaningStorage} className="text-xs bg-red-50 text-red-600 px-3 py-1.5 rounded-lg border border-red-200 hover:bg-red-100 font-bold flex items-center gap-1">
                                         {cleaningStorage ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />} Limpiar Fotos Antiguas
                                     </button>

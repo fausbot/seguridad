@@ -26,10 +26,9 @@ export default function SyncManager() {
     const syncIntervalRef = useRef(null);
     const isSyncingRef = useRef(false);
 
-    const startSync = async () => {
+    const runSyncCore = async () => {
         if (isSyncingRef.current) return;
         isSyncingRef.current = true;
-        
 
         try {
             // 0. Si hay red pero Firebase Auth no tiene usuario autenticado, intentar re-autenticar con credenciales de sesión
@@ -148,6 +147,54 @@ export default function SyncManager() {
                         console.warn("⚠️ Falló Timestamp.fromDate, usando Timestamp.now():", tsErr);
                         finalTimestamp = Timestamp.now();
                     }
+
+                    // 2.5 Resolución PREVENTIVA de conflictos con registro manual del admin ANTES de Fase 1 / uploadPhoto
+                    // Así evitamos que Fase 1 o uploadPhoto sobrescriban 'ENTRADA MANUAL DE DATOS' o borren comentarioAdmin/applyLunch.
+                    const rescuedManualFields = {};
+                    const manualDocsToDeleteAfterSync = [];
+                    const normUserConflict = (finalMetadata.usuario || '').trim().toLowerCase();
+                    if (!record.photoOnly && collectionName === 'attendance' && (finalMetadata.tipo === 'Entrada' || finalMetadata.tipo === 'Salida') && normUserConflict) {
+                        try {
+                            const conflictQuery = query(
+                                collection(db, 'attendance'),
+                                where('usuario', '==', normUserConflict),
+                                where('fecha', '==', finalMetadata.fecha),
+                                where('tipo', '==', finalMetadata.tipo)
+                            );
+                            const conflictSnap = await withTimeout(getDocs(conflictQuery), 3500, 'conflictos');
+
+                            if (!conflictSnap.empty) {
+                                for (const existingDoc of conflictSnap.docs) {
+                                    const existingData = existingDoc.data();
+                                    const esManual = (existingData.localidad || '') === 'ENTRADA MANUAL DE DATOS';
+
+                                    if (esManual) {
+                                        if (existingData.comentarioAdmin) {
+                                            rescuedManualFields.comentarioAdmin = existingData.comentarioAdmin;
+                                            console.log(`💬 [Sync] Comentario admin preservado del registro manual: "${existingData.comentarioAdmin}".`);
+                                        }
+                                        if (existingData.applyLunch !== undefined) {
+                                            rescuedManualFields.applyLunch = existingData.applyLunch;
+                                            console.log(`🍽️ [Sync] Estado de almuerzo preservado del registro manual: ${existingData.applyLunch}.`);
+                                        }
+                                        if (existingData.observacion && existingData.observacion !== "Añadido manualmente") {
+                                            rescuedManualFields.observacionManual = existingData.observacion;
+                                        }
+                                        if (existingDoc.id !== deterministicDocId) {
+                                            manualDocsToDeleteAfterSync.push(existingDoc.id);
+                                        }
+                                    } else {
+                                        console.log(`ℹ️ [Sync] Registro existente ${existingDoc.id} no es manual. Se conserva.`);
+                                    }
+                                }
+                            }
+                        } catch (conflictErr) {
+                            console.warn('[Sync] No se pudo verificar conflictos manuales:', conflictErr.message);
+                        }
+                    }
+
+                    // Aplicar datos rescatados del registro manual al payload base
+                    Object.assign(finalMetadata, rescuedManualFields);
 
                     // ⚡⚡⚡ FASE 1: IMPACTO INMEDIATO EN 'EN VIVO' (SDK + Fallback HTTPS REST) ⚡⚡⚡
                     // Si el registro aún no existe en Firestore, escribirlo de INMEDIATO
@@ -314,8 +361,8 @@ export default function SyncManager() {
                                     capturedAt: record.capturedAt,
                                     observacion: finalMetadata.observacion,
                                     descripcion: finalMetadata.descripcion,
-                                    ensureFirestoreRecord: true,
-                                    baseDocData: {
+                                    ensureFirestoreRecord: !record.photoOnly,
+                                    baseDocData: !record.photoOnly ? {
                                         ...finalMetadata,
                                         localidad: localidad || 'Ubicación registrada offline',
                                         latitud,
@@ -325,7 +372,7 @@ export default function SyncManager() {
                                         sincronizadoAt: serverTimestamp(),
                                         updatedAt: serverTimestamp(),
                                         syncStatus: 'completado'
-                                    }
+                                    } : null
                                 }
                             ), 25000, 'foto');
                             console.log(`✅ Foto sincronizada vía uploadPhoto: ${photoURL}`);
@@ -475,68 +522,6 @@ export default function SyncManager() {
                     }
                     docData.syncStatus = canFinish ? 'completado' : 'pendiente_enriquecimiento';
 
-                    // ── RESOLUCIÓN DE CONFLICTO: Fusión inteligente de registro manual y real ─────
-                    // Si el modo es asistencia (Entrada/Salida), verificar si la empresa ya había creado
-                    // un registro manual provisional (ej. porque el empleado estaba offline).
-                    // REGLA CLAVE: El registro real con foto y GPS prevalece en hora, ubicación y evidencia,
-                    // pero ABSORBE Y PRESERVA intactos los datos cargados por el admin:
-                    //   - comentarioAdmin (observación del admin)
-                    //   - applyLunch (descuento de almuerzo asignado)
-                    //   - observacion manual
-                    // Si el registro manual tenía una hora estimada diferente (ej. admin puso 06:00 y la foto fue 06:05),
-                    // se eliminan los datos provisionales viejos para evitar duplicar la Entrada/Salida en el informe.
-                    if (collectionName === 'attendance' && (finalMetadata.tipo === 'Entrada' || finalMetadata.tipo === 'Salida')) {
-                        try {
-                            const conflictQuery = query(
-                                collection(db, 'attendance'),
-                                where('usuario', '==', finalMetadata.usuario),
-                                where('fecha', '==', finalMetadata.fecha),
-                                where('tipo', '==', finalMetadata.tipo)
-                            );
-                            const conflictSnap = await withTimeout(getDocs(conflictQuery), 3500, 'conflictos');
-
-                            if (!conflictSnap.empty) {
-                                for (const existingDoc of conflictSnap.docs) {
-                                    const existingData = existingDoc.data();
-                                    const esManual = (existingData.localidad || '') === 'ENTRADA MANUAL DE DATOS';
-
-                                    if (esManual) {
-                                        // 1. Rescatar comentario administrativo
-                                        if (existingData.comentarioAdmin) {
-                                            docData.comentarioAdmin = existingData.comentarioAdmin;
-                                            console.log(`💬 [Sync] Comentario admin preservado del registro manual: "${existingData.comentarioAdmin}".`);
-                                        }
-                                        // 2. Rescatar estado de almuerzo
-                                        if (existingData.applyLunch !== undefined) {
-                                            docData.applyLunch = existingData.applyLunch;
-                                            console.log(`🍽️ [Sync] Estado de almuerzo preservado del registro manual: ${existingData.applyLunch}.`);
-                                        }
-                                        // 3. Rescatar observación si existía
-                                        if (existingData.observacion && existingData.observacion !== "Añadido manualmente") {
-                                            docData.observacionManual = existingData.observacion;
-                                        }
-
-                                        // 4. Si la hora estimada por el admin difiere de la real (ID distinto):
-                                        // Como ya rescatamos los datos admin en docData, eliminamos el doc manual
-                                        // provisional para que el informe no tenga dos Entradas o dos Salidas el mismo día.
-                                        if (existingDoc.id !== deterministicDocId) {
-                                            await deleteDoc(doc(db, 'attendance', existingDoc.id));
-                                            notifyVaultDeletionInCloud('merge_manual_attendance').catch(() => {});
-                                            console.log(`🔄 [Sync] Registro manual provisional (${existingDoc.id}) fusionado exitosamente en el registro real con foto (${deterministicDocId}).`);
-                                        }
-                                    } else {
-                                        // Es un registro legítimo (turno doble real con foto/GPS) — no tocarlo
-                                        console.log(`ℹ️ [Sync] Registro existente ${existingDoc.id} no es manual. Se conserva (turno doble o válido).`);
-                                    }
-                                }
-                            }
-                        } catch (conflictErr) {
-                            // Si la consulta falla, proceder con la sincronización normal sin bloquear
-                            console.warn('[Sync] No se pudo verificar conflictos manuales, sincronizando normal:', conflictErr.message);
-                        }
-                    }
-                    // ── FIN RESOLUCIÓN DE CONFLICTO ──────────────────────────────────────────
-
                     // Doble registro para visitas: Colección 'visitas' (original) y 'attendance' (visor) con fallback HTTPS REST
                     if (record.mode === 'visita') {
                         const attendanceData = { ...docData };
@@ -558,6 +543,19 @@ export default function SyncManager() {
                         });
                     }
                     console.log(`✅ Documento ${deterministicDocId} guardado/actualizado.`);
+
+                    // Ahora sí, confirmado el documento fusionado real, eliminar los registros manuales provisionales duplicados
+                    if (manualDocsToDeleteAfterSync.length > 0) {
+                        for (const oldManualId of manualDocsToDeleteAfterSync) {
+                            try {
+                                await deleteDoc(doc(db, 'attendance', oldManualId));
+                                notifyVaultDeletionInCloud('merge_manual_attendance').catch(() => {});
+                                console.log(`🔄 [Sync] Registro manual provisional (${oldManualId}) fusionado y eliminado tras confirmar (${deterministicDocId}).`);
+                            } catch (delErr) {
+                                console.warn(`⚠️ [Sync] No se pudo eliminar registro manual antiguo ${oldManualId}:`, delErr.message);
+                            }
+                        }
+                    }
 
                     // 6. Limpiar local o preservar en cola si falta la foto o la dirección real
                     if (!canFinish) {
@@ -601,6 +599,8 @@ export default function SyncManager() {
 
                 } catch (error) {
                     console.error(`❌ Error sincronizando registro ${record.id}:`, error);
+                    // Detener cola FIFO para no adelantar un registro posterior sobre uno pendiente de confirmar en Firestore
+                    break;
                 }
                 
                 // Pausa de 1.5 segundos entre cada registro ÚNICAMENTE si se llamó a Nominatim para respetar su rate limit (1 req/s)
@@ -622,20 +622,43 @@ export default function SyncManager() {
         }
     };
 
+    // Candado multi-pestaña para impedir que dos pestañas del celular suban la misma foto en paralelo (HTTP 403)
+    const startSync = async () => {
+        if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+            try {
+                await navigator.locks.request('cf_sync_queue_lock', { ifAvailable: true }, async (lock) => {
+                    if (!lock) {
+                        console.log('🔒 [SyncManager] Otra pestaña ya está sincronizando la cola.');
+                        return;
+                    }
+                    await runSyncCore();
+                });
+                return;
+            } catch {
+                // Fallback a isSyncingRef en navegadores sin Web Locks
+            }
+        }
+        await runSyncCore();
+    };
+
+    const startSyncRef = useRef(startSync);
+    useEffect(() => {
+        startSyncRef.current = startSync;
+    });
+
     useEffect(() => {
         // Sync inicial si hay conexión
         if (navigator.onLine) {
-            setTimeout(() => startSync(), 1500);
+            setTimeout(() => startSyncRef.current(), 1500);
         }
 
         const handleOnline = () => {
-            
             enableNetwork(db).catch(() => {});
-            startSync();
+            startSyncRef.current();
             // Reintentos escalonados rápidos para móviles
-            setTimeout(() => startSync(), 800);
-            setTimeout(() => startSync(), 2500);
-            setTimeout(() => startSync(), 6000);
+            setTimeout(() => startSyncRef.current(), 800);
+            setTimeout(() => startSyncRef.current(), 2500);
+            setTimeout(() => startSyncRef.current(), 6000);
         };
 
         const handleOffline = () => {};
@@ -643,14 +666,14 @@ export default function SyncManager() {
         const handleCustomTrigger = () => {
             if (navigator.onLine) {
                 enableNetwork(db).catch(() => {});
-                startSync();
+                startSyncRef.current();
             }
         };
 
         const handleVisibilityChange = () => {
             if (document.visibilityState === 'visible' && navigator.onLine) {
                 enableNetwork(db).catch(() => {});
-                startSync();
+                startSyncRef.current();
             }
         };
 
@@ -661,9 +684,9 @@ export default function SyncManager() {
 
         syncIntervalRef.current = setInterval(() => {
             if (navigator.onLine) {
-                startSync();
+                startSyncRef.current();
             }
-            }, 10000); // 10s para mayor agilidad en campo
+        }, 10000); // 10s para mayor agilidad en campo
 
         return () => {
             window.removeEventListener('online', handleOnline);

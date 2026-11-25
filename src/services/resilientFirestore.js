@@ -3,8 +3,7 @@
 // y fallback directo por HTTPS REST API (firestore.googleapis.com).
 // Garantiza que si un celular tiene internet para subir una foto a Firebase Storage,
 // el registro de asistencia/visita/novedad se escriba sí o sí en Firestore y aparezca
-// inmediatamente en el Visor "En Vivo", incluso si el canal WebChannel o el bloqueo
-// multi-pestaña de IndexedDB en Android Chrome quedaron congelados ("socket zombie").
+// inmediatamente en el Visor "En Vivo", incluso si el canal WebChannel quedó congelado ("socket zombie").
 
 import { db, auth, appCheckInstance } from '../firebaseConfig';
 import {
@@ -15,8 +14,17 @@ import {
     enableNetwork
 } from 'firebase/firestore';
 import { getToken as getAppCheckToken } from 'firebase/app-check';
+import {
+    toFirestoreRestValue,
+    buildFirestoreCommitWrite
+} from '../utils/firestoreRestHelpers';
 
-const PROJECT_ID = import.meta.env.VITE_FIREBASE_PROJECT_ID;
+export {
+    toFirestoreRestValue,
+    buildFirestoreCommitWrite
+};
+
+const PROJECT_ID = import.meta.env?.VITE_FIREBASE_PROJECT_ID || '';
 
 let lastNetworkResetMs = 0;
 let isResettingNetwork = false;
@@ -50,99 +58,9 @@ export const resetFirestoreNetworkChannel = async () => {
     }
 };
 
-const isServerTimestampSentinel = (val) =>
-    Boolean(val && typeof val === 'object' && val._methodName === 'serverTimestamp');
-
-const isDeleteFieldSentinel = (val) =>
-    Boolean(val && typeof val === 'object' && val._methodName === 'deleteField');
-
-/**
- * Convierte un valor JS o de Firebase SDK al formato JSON de Firestore REST API v1.
- */
-const toFirestoreRestValue = (val) => {
-    if (val === null || val === undefined) {
-        return { nullValue: null };
-    }
-    if (isServerTimestampSentinel(val)) {
-        return { timestampValue: new Date().toISOString() };
-    }
-    if (typeof val === 'boolean') {
-        return { booleanValue: val };
-    }
-    if (typeof val === 'number') {
-        if (!Number.isFinite(val)) return { nullValue: null };
-        if (Number.isInteger(val) && Number.isSafeInteger(val)) {
-            return { integerValue: String(val) };
-        }
-        return { doubleValue: val };
-    }
-    if (typeof val === 'string') {
-        return { stringValue: val };
-    }
-    if (val instanceof Date) {
-        const iso = isNaN(val.getTime()) ? new Date().toISOString() : val.toISOString();
-        return { timestampValue: iso };
-    }
-    if (typeof val?.toDate === 'function') {
-        try {
-            const d = val.toDate();
-            const iso = (d instanceof Date && !isNaN(d.getTime())) ? d.toISOString() : new Date().toISOString();
-            return { timestampValue: iso };
-        } catch {
-            return { timestampValue: new Date().toISOString() };
-        }
-    }
-    if (Array.isArray(val)) {
-        return {
-            arrayValue: {
-                values: val.filter(v => v !== undefined).map(v => toFirestoreRestValue(v))
-            }
-        };
-    }
-    if (typeof val === 'object') {
-        const { fields } = toFirestoreRestFields(val);
-        return { mapValue: { fields } };
-    }
-    return { stringValue: String(val) };
-};
-
-/**
- * Convierte un objeto plano de datos a { fields, fieldPaths } para Firestore REST API.
- */
-const toFirestoreRestFields = (dataObj) => {
-    const fields = {};
-    const fieldPaths = [];
-    if (!dataObj || typeof dataObj !== 'object') {
-        return { fields, fieldPaths };
-    }
-    for (const [key, rawVal] of Object.entries(dataObj)) {
-        if (rawVal === undefined) continue;
-        fieldPaths.push(key);
-        if (isDeleteFieldSentinel(rawVal)) {
-            // Al incluir la llave en updateMask.fieldPaths pero NO en fields, Firestore elimina el campo
-            continue;
-        }
-        fields[key] = toFirestoreRestValue(rawVal);
-    }
-    return { fields, fieldPaths };
-};
-
-/**
- * Ejecuta un commit atómico directo contra la API REST oficial de Firestore (HTTPS sin estado).
- * Salta cualquier bloqueo local de IndexedDB o socket WebChannel colgado en el navegador móvil.
- * @param {Array<{ collectionName: string, docId: string, data: Object, merge?: boolean }>} operations
- * @param {number} restTimeoutMs
- */
-export const commitViaFirestoreRest = async (operations, restTimeoutMs = 7000) => {
-    if (!PROJECT_ID) {
-        throw new Error('VITE_FIREBASE_PROJECT_ID no configurado para fallback REST');
-    }
-    if (!auth.currentUser) {
-        throw new Error('No hay usuario autenticado para fallback REST');
-    }
-
+const getRestHeaders = async (forceTokenRefresh = false) => {
     const idToken = await Promise.race([
-        auth.currentUser.getIdToken(false),
+        auth.currentUser.getIdToken(forceTokenRefresh),
         new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout obteniendo ID Token')), 3000))
     ]);
 
@@ -164,44 +82,56 @@ export const commitViaFirestoreRest = async (operations, restTimeoutMs = 7000) =
             // Continuar si AppCheck no está forzado o falla localmente
         }
     }
+    return headers;
+};
 
-    const writes = operations.map(({ collectionName, docId, data, merge = true }) => {
-        const docName = `projects/${PROJECT_ID}/databases/(default)/documents/${collectionName}/${docId}`;
-        const { fields, fieldPaths } = toFirestoreRestFields(data);
-        const writeOp = {
-            update: {
-                name: docName,
-                fields
-            }
-        };
-        if (merge) {
-            writeOp.updateMask = { fieldPaths };
-        }
-        return writeOp;
-    });
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), restTimeoutMs);
-
-    try {
-        const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents:commit`;
-        const response = await fetch(url, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({ writes }),
-            signal: controller.signal
-        });
-
-        if (!response.ok) {
-            const errText = await response.text().catch(() => '');
-            throw new Error(`Firestore REST HTTP ${response.status}: ${errText.slice(0, 200)}`);
-        }
-
-        console.log(`⚡ [ResilientFirestore REST] ${operations.length} documento(s) escrito(s) directamente por HTTPS REST: ${operations.map(o => `${o.collectionName}/${o.docId}`).join(', ')}`);
-        return true;
-    } finally {
-        clearTimeout(timer);
+/**
+ * Ejecuta un commit atómico directo contra la API REST oficial de Firestore (HTTPS sin estado).
+ * Reintenta automáticamente una vez con token refrescado ante respuesta HTTP 401/403.
+ * @param {Array<{ collectionName: string, docId: string, data: Object, merge?: boolean }>} operations
+ * @param {number} restTimeoutMs
+ */
+export const commitViaFirestoreRest = async (operations, restTimeoutMs = 7000) => {
+    if (!PROJECT_ID) {
+        throw new Error('VITE_FIREBASE_PROJECT_ID no configurado para fallback REST');
     }
+    if (!auth.currentUser) {
+        throw new Error('No hay usuario autenticado para fallback REST');
+    }
+
+    const writes = operations.map((op) => buildFirestoreCommitWrite(op, PROJECT_ID));
+    const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents:commit`;
+    const bodyStr = JSON.stringify({ writes });
+
+    const executeFetch = async (forceRefresh) => {
+        const headers = await getRestHeaders(forceRefresh);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), restTimeoutMs);
+        try {
+            return await fetch(url, {
+                method: 'POST',
+                headers,
+                body: bodyStr,
+                signal: controller.signal
+            });
+        } finally {
+            clearTimeout(timer);
+        }
+    };
+
+    let response = await executeFetch(false);
+    if ((response.status === 401 || response.status === 403) && auth.currentUser) {
+        console.warn(`🔑 [ResilientFirestore REST] HTTP ${response.status}; refrescando token de usuario y reintentando...`);
+        response = await executeFetch(true);
+    }
+
+    if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        throw new Error(`Firestore REST HTTP ${response.status}: ${errText.slice(0, 200)}`);
+    }
+
+    console.log(`⚡ [ResilientFirestore REST] ${operations.length} documento(s) escrito(s) directamente por HTTPS REST: ${operations.map(o => `${o.collectionName}/${o.docId}`).join(', ')}`);
+    return true;
 };
 
 /**
@@ -230,7 +160,6 @@ export const resilientSetDoc = async (
             throw sdkErr;
         }
         console.warn(`⚠️ [ResilientFirestore] ${sdkErr.message} en ${collectionName}/${docId}. Activando vía directa HTTPS REST...`);
-        // Destrabar el socket WebChannel en segundo plano sin bloquear el envío REST
         resetFirestoreNetworkChannel().catch(() => {});
         await commitViaFirestoreRest([{ collectionName, docId, data, merge }], restTimeoutMs);
         return { via: 'rest' };
@@ -280,4 +209,3 @@ export const resilientBatchSet = async (
         if (sdkTimer) clearTimeout(sdkTimer);
     }
 };
-

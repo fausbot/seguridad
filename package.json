@@ -1,13 +1,14 @@
 {
   "name": "attendance-pwa-dev",
   "private": true,
-  "version": "1.9.62",
+  "version": "1.9.67",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
     "build": "vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test tests/bot-katherin/*.test.js src/utils/getReliableLocation.test.js"
   },
   "dependencies": {
     "@esbuild/win32-x64": "^0.28.0",

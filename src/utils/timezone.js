@@ -71,6 +71,98 @@ export const getTimeZoneFromCoords = (lat, lng) => {
     return COLOMBIA_TZ;
 };
 
+// Variables para anclaje monotónico de tiempo en memoria
+let inMemoryClockAnchor = null;
+
+/**
+ * Actualiza la calibración del reloj con una hora confirmada de red (NTP/HTTP).
+ * Guarda tanto el offset en memoria como un anclaje monotónico (performance.now())
+ * que no es susceptible a manipulaciones del reloj del dispositivo durante la sesión.
+ *
+ * @param {Date} networkDate - Fecha verificada proveniente de red
+ * @returns {number} offset en milisegundos (networkTime - deviceTime)
+ */
+export const updateClockCalibration = (networkDate) => {
+    if (!networkDate || !(networkDate instanceof Date) || isNaN(networkDate.getTime())) return 0;
+    const nowDevice = Date.now();
+    const offsetMs = networkDate.getTime() - nowDevice;
+    inMemoryClockAnchor = {
+        offsetMs,
+        serverTime: networkDate.getTime(),
+        perfAnchor: typeof performance !== 'undefined' ? performance.now() : 0,
+        calibratedAt: nowDevice
+    };
+    try {
+        localStorage.setItem('controlface_clock_calibration', JSON.stringify({
+            offsetMs,
+            calibratedAt: nowDevice
+        }));
+    } catch {
+        // Ignorar fallos de almacenamiento local
+    }
+    return offsetMs;
+};
+
+/**
+ * Obtiene la hora exacta calibrada contra los servidores de tiempo.
+ * - Si se suministra una fecha de red en vivo (networkDate), calibra y corrige al instante.
+ * - Si no hay red disponible en el momento (offline), usa el anclaje monotónico de la sesión.
+ * - Si la sesión es fría y no hay calibración reciente (< 1h), preserva el reloj local para evitar
+ *   descontar desfases antiguos que el usuario ya pudo haber corregido.
+ *
+ * @param {Date|number|string} deviceDate - Hora local de captura
+ * @param {Date|null} networkDate - Hora de red obtenida en paralelo (opcional)
+ * @returns {Date} Objeto Date con la hora exacta real
+ */
+export const getExactDate = (deviceDate = new Date(), networkDate = null) => {
+    const base = deviceDate instanceof Date ? deviceDate : new Date(deviceDate);
+    if (isNaN(base.getTime())) return new Date();
+
+    // 1. Red en vivo disponible: máxima prioridad y calibración instantánea
+    if (networkDate && networkDate instanceof Date && !isNaN(networkDate.getTime()) && networkDate.isNetworkTime === true) {
+        const offsetMs = updateClockCalibration(networkDate);
+        // Si el desfase es perceptible (> 3 segundos para ignorar latencias normales de red)
+        if (Math.abs(offsetMs) > 3000) {
+            return new Date(base.getTime() + offsetMs);
+        }
+        return base;
+    }
+
+    // 2. Modo sin conexión pero con anclaje monotónico de la sesión activa
+    if (inMemoryClockAnchor && typeof performance !== 'undefined') {
+        const elapsedSinceAnchor = performance.now() - inMemoryClockAnchor.perfAnchor;
+        // Válido si la sesión tiene menos de 8 horas desde la última comprobación
+        if (elapsedSinceAnchor >= 0 && elapsedSinceAnchor < 8 * 3600 * 1000) {
+            const calculatedServerMs = inMemoryClockAnchor.serverTime + elapsedSinceAnchor;
+            const implicitOffset = calculatedServerMs - base.getTime();
+            if (Math.abs(implicitOffset) > 3000) {
+                return new Date(base.getTime() + implicitOffset);
+            }
+            return base;
+        }
+    }
+
+    // 3. Fallback de localStorage: solo si la calibración es muy reciente (< 60 minutos)
+    // Esto garantiza que si el usuario corrigió el reloj hoy tras estar desfasado ayer, no se aplique un desfase obsoleto.
+    try {
+        const savedRaw = localStorage.getItem('controlface_clock_calibration');
+        if (savedRaw) {
+            const saved = JSON.parse(savedRaw);
+            const ageMs = Date.now() - (saved.calibratedAt || 0);
+            if (ageMs >= 0 && ageMs < 60 * 60 * 1000) {
+                if (Math.abs(saved.offsetMs) > 3000) {
+                    return new Date(base.getTime() + saved.offsetMs);
+                }
+            }
+        }
+    } catch {
+        // Fallback silencioso
+    }
+
+    // 4. Si no hay calibración reciente confiable, retornar la hora del dispositivo
+    return base;
+};
+
 /**
  * Retorna la fecha y hora actuales en la zona horaria indicada (por defecto Colombia),
  * independiente de la zona horaria del dispositivo o servidor.
@@ -95,13 +187,18 @@ export const getColombiaDateTime = (dateInput = new Date(), targetTz = COLOMBIA_
         year:  'numeric'
     });
 
-    const hora = now.toLocaleTimeString(locale, {
+    let hora = now.toLocaleTimeString(locale, {
         timeZone: tz,
         hour:   '2-digit',
         minute: '2-digit',
         second: '2-digit',
-        hour12: false
+        hourCycle: 'h23'
     });
+
+    // Sanitización contra bug de Safari/WebKit que reporta '24:xx:xx' a medianoche
+    if (hora.startsWith('24:')) {
+        hora = '00:' + hora.slice(3);
+    }
 
     const display = now.toLocaleString(locale, {
         timeZone: tz
@@ -130,7 +227,26 @@ export const toColombiaDisplay = (dateInput) => {
 };
 
 /**
- * Convierte cualquier fecha y hora (12h o 24h) a milisegundos seguros.
+ * Retorna la fecha actual o indicada en formato ISO YYYY-MM-DD en zona horaria Colombia (America/Bogota).
+ */
+export const getTodayColombiaISO = (dateInput = new Date()) => {
+    try {
+        const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+        if (isNaN(d.getTime())) return '';
+        return new Intl.DateTimeFormat('en-CA', {
+            timeZone: COLOMBIA_TZ,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+        }).format(d);
+    } catch {
+        const d = new Date(dateInput);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+};
+
+/**
+ * Convierte cualquier fecha y hora (12h o 24h) a milisegundos seguros en Colombia (UTC-5).
  * Soporta 'a. m.', 'p. m.', 'AM', 'PM', formatos militares y separadores / o -.
  */
 export const getMillisFromDateTime = (fecha, hora) => {
@@ -155,8 +271,9 @@ export const getMillisFromDateTime = (fecha, hora) => {
         if (isNaN(yNum) || isNaN(mNum) || isNaN(dNum)) return 0;
 
         if (!hora) {
-            const dateObj = new Date(yNum, mNum, dNum, 0, 0, 0);
-            return isNaN(dateObj.getTime()) ? 0 : dateObj.getTime();
+            // 00:00:00 en Colombia (UTC-5) = 05:00:00 UTC
+            const millis = Date.UTC(yNum, mNum, dNum, 5, 0, 0);
+            return isNaN(millis) ? 0 : millis;
         }
 
         const horaStr = String(hora).trim();
@@ -179,9 +296,8 @@ export const getMillisFromDateTime = (fecha, hora) => {
             h = 0;
         }
 
-        const dateObj = new Date(yNum, mNum, dNum, h, min, isNaN(s) ? 0 : s);
-        const millis = dateObj.getTime();
-
+        // Forzar UTC-5 (America/Bogota no usa horario de verano) independiente del SO del navegador
+        const millis = Date.UTC(yNum, mNum, dNum, h + 5, min, isNaN(s) ? 0 : s);
         return isNaN(millis) ? 0 : millis;
     } catch {
         return 0;

@@ -1,17 +1,34 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { auth } from '../firebaseConfig';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { setVaultAdminUnlocked } from '../services/reportVault';
 
 const AuthContext = createContext();
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
     return useContext(AuthContext);
 }
 
+const readSavedOfflineUser = () => {
+    try {
+        const savedOffline = localStorage.getItem('offline_session_user');
+        if (savedOffline) {
+            const parsed = JSON.parse(savedOffline);
+            if (parsed && parsed.email) return parsed;
+        }
+    } catch { /* ignorar error de lectura offline */ }
+    return null;
+};
+
 export function AuthProvider({ children }) {
-    const [currentUser, setCurrentUser] = useState(null);
-    const [loading, setLoading] = useState(true);
-    const [isOfflineUser, setIsOfflineUser] = useState(false);
+    const [currentUser, setCurrentUser] = useState(() => readSavedOfflineUser());
+    const [loading, setLoading] = useState(() => !readSavedOfflineUser());
+    const [isOfflineUser, setIsOfflineUser] = useState(() => Boolean(readSavedOfflineUser()));
+    const isOfflineUserRef = useRef(isOfflineUser);
+    useEffect(() => {
+        isOfflineUserRef.current = isOfflineUser;
+    }, [isOfflineUser]);
 
     const [adminAccess, setAdminAccess] = useState({
         '/registro': false,
@@ -24,11 +41,13 @@ export function AuthProvider({ children }) {
     // Mantenemos esto temporalmente por retrocompatibilidad mientras migramos otras páginas
     const isAdminAuthenticated = Object.values(adminAccess).some(val => val === true);
 
-    function grantAccess(route) {
+    const grantAccess = useCallback(async (route, adminSecret = '') => {
+        await setVaultAdminUnlocked(true, adminSecret);
         setAdminAccess(prev => ({ ...prev, [route]: true }));
-    }
+    }, []);
 
-    function revokeAllAccess() {
+    const revokeAllAccess = useCallback(() => {
+        setVaultAdminUnlocked(false).catch(() => {});
         setAdminAccess({
             '/registro': false,
             '/datos': false,
@@ -36,18 +55,18 @@ export function AuthProvider({ children }) {
             '/configuracion': false,
             '/turnos': false
         });
-    }
+    }, []);
 
-    function login(email, password) {
+    const login = useCallback((email, password) => {
         return signInWithEmailAndPassword(auth, email, password);
-    }
+    }, []);
 
     /**
      * Inyecta un usuario virtual offline compatible con currentUser de Firebase.
      * Llamar desde Login.jsx cuando verifyOfflineCredentials retorna { ok: true }.
      * @param {{ email: string, displayName: string }} userData
      */
-    function setOfflineUser({ email, displayName }) {
+    const setOfflineUser = useCallback(({ email, displayName }) => {
         const virtualUser = {
             email,
             displayName: displayName || email,
@@ -61,41 +80,55 @@ export function AuthProvider({ children }) {
         }
         setCurrentUser(virtualUser);
         setIsOfflineUser(true);
-    }
+    }, []);
 
-    function logout() {
+    const logout = useCallback(() => {
         revokeAllAccess();
         try {
             localStorage.removeItem('offline_session_user');
             localStorage.removeItem('lastKnownGps');
+            sessionStorage.removeItem('_offline_pending_auth');
         } catch (e) {
             console.warn('[Auth] Error limpiando sesión offline:', e);
         }
-        if (isOfflineUser) {
-            // Sesión offline: solo limpiar el estado local, no llamar a Firebase
-            setCurrentUser(null);
-            setIsOfflineUser(false);
-            return Promise.resolve();
+        setCurrentUser(null);
+        setIsOfflineUser(false);
+        if (auth.currentUser) {
+            return signOut(auth).catch(() => {});
         }
-        return signOut(auth);
-    }
+        return Promise.resolve();
+    }, [revokeAllAccess]);
 
-    useEffect(() => {
-        // Intentar restaurar sesión offline si existe en almacenamiento local
+    /**
+     * Intenta autenticar silenciosamente al usuario en Firebase Auth usando las credenciales
+     * temporales guardadas en sessionStorage durante el inicio offline.
+     */
+    const attemptAutoOnlineAuth = useCallback(async () => {
+        if (!navigator.onLine || auth.currentUser) return auth.currentUser;
         try {
-            const savedOffline = localStorage.getItem('offline_session_user');
-            if (savedOffline) {
-                const parsed = JSON.parse(savedOffline);
-                if (parsed && parsed.email) {
-                    setCurrentUser(parsed);
-                    setIsOfflineUser(true);
-                    setLoading(false);
+            const pendingAuthStr = sessionStorage.getItem('_offline_pending_auth');
+            if (pendingAuthStr) {
+                const { email, password } = JSON.parse(pendingAuthStr);
+                if (email && password) {
+                    console.log('🔄 [Auth] Red detectada. Re-autenticando silenciosamente en Firebase Auth...');
+                    const cred = await signInWithEmailAndPassword(auth, email, password);
+                    sessionStorage.removeItem('_offline_pending_auth');
+                    setCurrentUser(cred.user);
+                    setIsOfflineUser(false);
+                    try {
+                        localStorage.removeItem('offline_session_user');
+                    } catch { /* ignorar */ }
+                    console.log('✅ [Auth] Re-autenticación online exitosa en Firebase Auth.');
+                    return cred.user;
                 }
             }
-        } catch (e) {
-            console.warn('[Auth] Error leyendo sesión offline guardada:', e);
+        } catch (err) {
+            console.warn('⚠️ [Auth] No se pudo re-autenticar automáticamente en Firebase:', err.message);
         }
+        return null;
+    }, []);
 
+    useEffect(() => {
         const unsubscribe = onAuthStateChanged(auth, (user) => {
             if (user) {
                 // Usuario autenticado por Firebase en línea
@@ -103,7 +136,8 @@ export function AuthProvider({ children }) {
                 setIsOfflineUser(false);
                 try {
                     localStorage.removeItem('offline_session_user');
-                } catch (e) {}
+                    sessionStorage.removeItem('_offline_pending_auth');
+                } catch { /* ignorar */ }
             } else {
                 // Si Firebase da null pero teníamos sesión offline en localStorage, mantenerla
                 const savedOffline = localStorage.getItem('offline_session_user');
@@ -119,15 +153,26 @@ export function AuthProvider({ children }) {
                     } catch {
                         setCurrentUser(null);
                     }
-                } else if (!isOfflineUser) {
+                } else if (!isOfflineUserRef.current) {
                     setCurrentUser(null);
                 }
             }
             setLoading(false);
         });
 
-        return unsubscribe;
-    }, [isOfflineUser]);
+        // Al recuperar conexión a internet, intentar re-autenticación silenciosa si estamos en sesión offline
+        const handleOnline = () => {
+            if (!auth.currentUser) {
+                attemptAutoOnlineAuth();
+            }
+        };
+        window.addEventListener('online', handleOnline);
+
+        return () => {
+            unsubscribe();
+            window.removeEventListener('online', handleOnline);
+        };
+    }, [attemptAutoOnlineAuth]);
 
 
     const value = {
@@ -140,6 +185,7 @@ export function AuthProvider({ children }) {
         isAdminAuthenticated, // deprecated soon
         isOfflineUser,
         setOfflineUser,
+        attemptAutoOnlineAuth,
     };
 
     return (

@@ -1,6 +1,29 @@
 {
   "versiones": [
     {
+      "version": "1.9.90",
+      "fecha": "Noviembre 2026",
+      "destacado": true,
+      "resumen": "Blindaje integral de sincronización móvil/offline, actualización instantánea multi-pestaña en escritorio y exactitud matemática unificada en nómina e informes.",
+      "cambios": [
+        {
+          "titulo": "Estabilidad Móvil, Cola Offline Exclusiva y Resiliencia en Campo",
+          "descripcion": "Se optimizó la conexión de Firebase en navegadores móviles desactivando canales secundarios que podían congelarse tras cambios de red, incorporando renovación automática de credenciales en respaldo HTTPS REST y bloqueo multi-pestaña (Web Locks) para evitar cargas duplicadas. Además, el rescate de fotos pendientes conserva íntegramente comentarios administrativos y ajustes de almuerzo de registros manuales, y protege la cámara y la caché PWA ante cortes totales de señal.",
+          "categoria": "Corrección de Errores"
+        },
+        {
+          "titulo": "Sincronización Instantánea Multi-Pestaña, Centinela y Turnos Nocturnos en Visor En Vivo",
+          "descripcion": "La bóveda administrativa local ahora sincroniza altas, ediciones y eliminaciones en menos de un milisegundo entre pestañas abiertas del mismo navegador y verifica eliminaciones remotas entre computadores. Se normalizó el reconocimiento de días sin cero inicial (1 al 9) y correos con guión bajo en el rescate de evidencias fotográficas, se protegieron las ediciones de hora y visitas con lápiz en el Visor En Vivo (/datos) y se habilitó una ventana de 20 horas para evaluar correctamente el almuerzo de turnos nocturnos.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Exactitud Matemática Unificada en Cortes de Nómina (26–25) e Informes Excel/CSV",
+          "descripcion": "Se unificaron los motores de liquidación para recortar exactamente los turnos nocturnos en el límite del período seleccionado (23:59:59) evitando pagos dobles entre meses, aplicar un tope de seguridad de 20 horas ante salidas faltantes y utilizar una regla única para el descuento de almuerzo sin generar horas negativas en domingo ni horas fantasma en turnos cortos. También se garantizó la lectura fresca de configuración al exportar y compatibilidad con formato horario 12h en Excel y CSV.",
+          "categoria": "Corrección de Errores"
+        }
+      ]
+    },
+    {
       "version": "1.9.89",
       "fecha": "Noviembre 2026",
       "destacado": true,
