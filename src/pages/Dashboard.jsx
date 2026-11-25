@@ -1,10 +1,10 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { addWatermarkToImage, fetchServerDate, fetchLocationName } from '../utils/watermark';
-import { getColombiaDateTime, getMillisFromDateTime, getTimeZoneFromCoords, getExactDate } from '../utils/timezone';
+import { getColombiaDateTime, getMillisFromDateTime, getTimeZoneFromCoords, getExactDate, COLOMBIA_TZ } from '../utils/timezone';
 import { db, auth } from '../firebaseConfig';
-import { collection, addDoc, query, where, orderBy, limit, getDocs, serverTimestamp, doc, getDoc, Timestamp, setDoc, updateDoc, writeBatch, enableNetwork } from 'firebase/firestore';
-import { Camera, MapPin, CheckCircle, LogOut, LogIn, UserCheck, ShieldAlert, TriangleAlert, WifiOff } from 'lucide-react';
+import { collection, query, where, orderBy, limit, getDocs, doc, getDoc, Timestamp, serverTimestamp, updateDoc, enableNetwork } from 'firebase/firestore';
+import { MapPin, CheckCircle, LogOut, TriangleAlert, WifiOff } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import * as faceapi from '@vladmandic/face-api';
 import { uploadPhoto } from '../services/storageService';
@@ -13,10 +13,12 @@ import ActionButtons from '../components/dashboard/ActionButtons';
 import CameraView from '../components/dashboard/CameraView';
 import PreviewView from '../components/dashboard/PreviewView';
 import SuccessView from '../components/dashboard/SuccessView';
-import { saveOfflineRecord, getPendingRecords, updateOfflineRecordGPS } from '../services/offlineStorage';
+import { saveOfflineRecord, getPendingRecords, getPendingCount, deleteOfflineRecord, updateOfflineRecord, updateOfflineRecordGPS, markPhase2InFlight, unmarkPhase2InFlight } from '../services/offlineStorage';
 import { acquireSelfieCamera, acquireRearCamera, releaseCamera, getCameraErrorInfo } from '../utils/cameraManager';
 import UpdateBadge from '../components/common/UpdateBadge';
 import { getReliableLocation, MAX_FEED_ARRIVAL_ACCURACY, MAX_WIFI_ACCURACY } from '../utils/getReliableLocation';
+import { upsertVaultRecord } from '../services/reportVault';
+import { resilientSetDoc, resilientBatchSet } from '../services/resilientFirestore';
 
 // Mantiene toda la clasificación GPS en una función independiente para que
 // ningún control de seguridad pueda ejecutarse antes de tener sus valores.
@@ -56,8 +58,6 @@ export default function Dashboard() {
 
     const [mode, setMode] = useState(null); // 'entry', 'exit', 'incident'
     const [pendingMode, setPendingMode] = useState(null); // modo a usar cuando se reintenta
-    const [cameraLoading, setCameraLoading] = useState(false);
-    const [cameraLoadingMsg, setCameraLoadingMsg] = useState('');
     const [cameraError, setCameraError] = useState(null); // { type, title, message, canRetry }
     const [allowedActions, setAllowedActions] = useState({ entry: true, exit: false });
     const [isOnline, setIsOnline] = useState(navigator.onLine); // ← indicador de conectividad
@@ -79,12 +79,17 @@ export default function Dashboard() {
     const [blinkCount, setBlinkCount] = useState(0);
     const [autoCapturePending, setAutoCapturePending] = useState(false);
     const blinkCountRef = useRef(0);
-    const eyeClosedRef = useRef(false);
     const [captureFlash, setCaptureFlash] = useState(false);
     const [deferredPrompt, setDeferredPrompt] = useState(null);
     const [showInstallBtn, setShowInstallBtn] = useState(false);
-    const [isIOS, setIsIOS] = useState(false);
-    const [isStandalone, setIsStandalone] = useState(false);
+    const [isIOS] = useState(() => {
+        const userAgent = typeof window !== 'undefined' ? window.navigator.userAgent.toLowerCase() : '';
+        return userAgent.includes('iphone') || userAgent.includes('ipad') || userAgent.includes('ipod');
+    });
+    const [isStandalone] = useState(() => {
+        if (typeof window === 'undefined') return false;
+        return Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true);
+    });
     const [storageSettings, setStorageSettings] = useState(() => {
         try {
             const cached = localStorage.getItem('company_storageSettings');
@@ -94,7 +99,8 @@ export default function Dashboard() {
                     storage_saveAsistencia: parsed.storage_saveAsistencia !== false,
                     storage_saveIncidentes: parsed.storage_saveIncidentes !== false,
                     security_liveness: parsed.security_liveness === true, // 🔒 Solo true si está explícitamente activo
-                    security_faceRecognition: parsed.security_faceRecognition !== false, // 🔒 Por defecto verificación de rostro activo
+                    security_faceRecognition: parsed.security_faceRecognition !== false,
+                    security_requireFullFace: parsed.security_requireFullFace === true, // 🔒 Por defecto verificación de rostro activo
                     ruta_active: parsed.ruta_active === true,
                     calc_lunch: parsed.calc_lunch === true,
                     calc_lunchMode: parsed.calc_lunchMode || 'general',
@@ -109,6 +115,7 @@ export default function Dashboard() {
             storage_saveIncidentes: true,
             security_liveness: false, // 🔒 Por defecto desactivado (verificación directa de rostro)
             security_faceRecognition: true, // 🔒 Por defecto activo
+            security_requireFullFace: false, // 🔒 Por defecto desactivado (permite fotos con casco)
             ruta_active: false,
             calc_lunch: false,
             calc_lunchMode: 'general',
@@ -128,7 +135,7 @@ export default function Dashboard() {
                     incident: parsed.ui_labelIncident || "Reportar Novedad"
                 };
             }
-        } catch (e) {}
+        } catch { /* ignorar error de cache */ }
         return {
             entry: "Registrar Entrada",
             exit: "Registrar Salida",
@@ -142,7 +149,7 @@ export default function Dashboard() {
                 const parsed = JSON.parse(cached);
                 if (parsed.security_faceThreshold !== undefined) return parsed.security_faceThreshold;
             }
-        } catch (e) {}
+        } catch { /* ignorar error de cache */ }
         return 0.63;
     });
     const vipList = import.meta.env.VITE_VIP_EMAILS || "";
@@ -162,17 +169,6 @@ export default function Dashboard() {
     }, []);
 
     useEffect(() => {
-        // Detectar si ya está instalada
-        if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true) {
-            setIsStandalone(true);
-        }
-
-        // Detectar iOS
-        const userAgent = window.navigator.userAgent.toLowerCase();
-        if (userAgent.includes('iphone') || userAgent.includes('ipad') || userAgent.includes('ipod')) {
-            setIsIOS(true);
-        }
-
         const handleBeforeInstallPrompt = (e) => {
             e.preventDefault();
             setDeferredPrompt(e);
@@ -246,57 +242,41 @@ export default function Dashboard() {
         };
 
         const loadModelsAndData = async () => {
+            const rawEmail = currentUser?.email || '';
+            const userEmailNorm = rawEmail.trim().toLowerCase();
+
+            // ── 1. LECTURA INSTANTÁNEA DESDE CACHÉ LOCAL (0 ms, 100% inmune a fallos de red) ──
+            if (userEmailNorm) {
+                try {
+                    const cachedDescriptor = localStorage.getItem(`face_descriptor_${userEmailNorm}`)
+                        || localStorage.getItem(`face_descriptor_${rawEmail}`);
+                    if (cachedDescriptor) {
+                        setSavedDescriptor(new Float32Array(JSON.parse(cachedDescriptor)));
+                        console.log("🧬 Descriptor facial cargado desde cache local.");
+                    }
+
+                    const cachedPhoto = localStorage.getItem(`employee_photo_${userEmailNorm}`)
+                        || localStorage.getItem(`employee_photo_${rawEmail}`);
+                    if (cachedPhoto) {
+                        setEmployeePhoto(cachedPhoto);
+                    }
+                } catch (localBioErr) {
+                    console.warn("[Dashboard] Error leyendo biometría en cache local:", localBioErr);
+                }
+            }
+
+            // ── 2. CARGAR MODELOS FACIALES LOCALES (/models/) — AISLADO DE FIRESTORE ──
             try {
-                // 1. Cargar Configuración de Storage
-                const snapSettings = await fetchWithTimeout(getDoc(doc(db, 'settings', 'employeeFields')), 3000);
-                if (snapSettings.exists()) {
-                    const d = snapSettings.data();
-                    const newSettings = {
-                        storage_saveAsistencia: d.storage_saveAsistencia !== false,
-                        storage_saveIncidentes: d.storage_saveIncidentes !== false,
-                        security_liveness: d.security_liveness === true, // 🔒 Solo true si está explícitamente activo
-                        security_faceRecognition: d.security_faceRecognition !== false,
-                        ruta_active: d.ruta_active === true,
-                        calc_lunch: d.calc_lunch === true,
-                        calc_lunchMode: d.calc_lunchMode || 'general',
-                        calc_lunchMins: d.calc_lunchMins || 60
-                    };
-                    setStorageSettings(newSettings);
-                    const newLabels = {
-                        entry: d.ui_labelEntry || "Registrar Entrada",
-                        exit: d.ui_labelExit || "Registrar Salida",
-                        incident: d.ui_labelIncident || "Reportar Novedad"
-                    };
-                    setButtonLabels(newLabels);
-                    if (d.security_faceThreshold !== undefined) {
-                        setFaceThreshold(d.security_faceThreshold);
-                    }
-
-                    // Guardar en cache local para resiliencia offline instantánea
-                    try {
-                        localStorage.setItem('company_storageSettings', JSON.stringify({
-                            ...d,
-                            ...newSettings,
-                            ...newLabels,
-                            security_faceThreshold: d.security_faceThreshold !== undefined ? d.security_faceThreshold : 0.63
-                        }));
-                    } catch (cacheErr) {
-                        console.warn("[Dashboard] Error actualizando cache de company_storageSettings:", cacheErr);
-                    }
-                }
-
-                // 1.5 Cargar Estado de la Licencia
-                const licStatus = await fetchLicenseStatus();
-                if (licStatus && licStatus.decoded && (!licStatus.decoded.isValid || licStatus.decoded.isExpired)) {
-                    setIsLicenseValid(false);
-                }
-
-                // 2. Cargar Modelos Faciales (DESDE LOCAL PARA OFFLINE)
-                // Cargamos secuencialmente para evitar sobrecargar procesadores de gama baja
                 const MODEL_URL = '/models/';
-                await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
-                await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
-                await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+                if (!faceapi.nets.tinyFaceDetector.isLoaded) {
+                    await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+                }
+                if (!faceapi.nets.faceLandmark68Net.isLoaded) {
+                    await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
+                }
+                if (!faceapi.nets.faceRecognitionNet.isLoaded) {
+                    await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+                }
 
                 // ⚡ GPU / WebGL Warm-up: Pre-compilar shaders en iOS Safari para eliminar congelamientos la 1ª vez
                 try {
@@ -318,43 +298,87 @@ export default function Dashboard() {
                 }
 
                 setModelsLoaded(true);
+            } catch (modelErr) {
+                console.error("Error cargando modelos faciales locales:", modelErr);
+            }
 
-                // 3. Cargar datos del empleado actual
-                if (currentUser && currentUser.email) {
-                    // Intento cargar desde Cache Local primero (Offline Ready)
-                    const cachedDescriptor = localStorage.getItem(`face_descriptor_${currentUser.email}`);
-                    if (cachedDescriptor) {
-                        setSavedDescriptor(new Float32Array(JSON.parse(cachedDescriptor)));
-                        console.log("🧬 Descriptor facial cargado desde cache local.");
+            // ── 3. VERIFICAR LICENCIA (usa caché local automáticamente si no hay red) ──
+            try {
+                const licStatus = await fetchLicenseStatus();
+                if (licStatus && licStatus.decoded && (!licStatus.decoded.isValid || licStatus.decoded.isExpired)) {
+                    setIsLicenseValid(false);
+                }
+            } catch (licErr) {
+                console.warn("[Dashboard] Verificación de licencia omitida:", licErr);
+            }
+
+            // ── 4. SINCRONIZACIÓN REMOTA OPCIONAL (solo si hay conexión activa) ──
+            if (!navigator.onLine) return;
+
+            try {
+                const snapSettings = await fetchWithTimeout(getDoc(doc(db, 'settings', 'employeeFields')), 3000);
+                if (snapSettings.exists()) {
+                    const d = snapSettings.data();
+                    const newSettings = {
+                        storage_saveAsistencia: d.storage_saveAsistencia !== false,
+                        storage_saveIncidentes: d.storage_saveIncidentes !== false,
+                        storage_saveRuta: d.storage_saveRuta !== false,
+                        security_liveness: d.security_liveness === true,
+                        security_faceRecognition: d.security_faceRecognition !== false,
+                        security_requireFullFace: d.security_requireFullFace === true,
+                        ruta_active: d.ruta_active === true,
+                        calc_lunch: d.calc_lunch === true,
+                        calc_lunchMode: d.calc_lunchMode || 'general',
+                        calc_lunchMins: d.calc_lunchMins || 60
+                    };
+                    setStorageSettings(newSettings);
+                    const newLabels = {
+                        entry: d.ui_labelEntry || "Registrar Entrada",
+                        exit: d.ui_labelExit || "Registrar Salida",
+                        incident: d.ui_labelIncident || "Reportar Novedad"
+                    };
+                    setButtonLabels(newLabels);
+                    if (d.security_faceThreshold !== undefined) {
+                        setFaceThreshold(d.security_faceThreshold);
                     }
 
-                    const cachedPhoto = localStorage.getItem(`employee_photo_${currentUser.email}`);
-                    if (cachedPhoto) {
-                        setEmployeePhoto(cachedPhoto);
+                    try {
+                        localStorage.setItem('company_storageSettings', JSON.stringify({
+                            ...d,
+                            ...newSettings,
+                            ...newLabels,
+                            security_faceThreshold: d.security_faceThreshold !== undefined ? d.security_faceThreshold : 0.63
+                        }));
+                    } catch (cacheErr) {
+                        console.warn("[Dashboard] Error actualizando cache de company_storageSettings:", cacheErr);
                     }
+                }
+            } catch (settingsErr) {
+                console.warn("[Dashboard] Sin acceso a settings remotos (usando configuración en caché):", settingsErr.message);
+            }
 
-                    // Intentar actualizar desde Firestore si hay red
-                    const q = query(collection(db, "employees"), where("email", "==", currentUser.email));
+            if (userEmailNorm) {
+                try {
+                    const q = query(collection(db, "employees"), where("email", "==", userEmailNorm));
                     const snap = await fetchWithTimeout(getDocs(q), 3000);
                     if (!snap.empty) {
                         const data = snap.docs[0].data();
                         if (data.faceDescriptor) {
                             const desc = new Float32Array(data.faceDescriptor);
                             setSavedDescriptor(desc);
-                            // Actualizar cache local
-                            localStorage.setItem(`face_descriptor_${currentUser.email}`, JSON.stringify(Array.from(desc)));
+                            localStorage.setItem(`face_descriptor_${userEmailNorm}`, JSON.stringify(Array.from(desc)));
                         }
                         if (data.fotoBase64_1) {
                             setEmployeePhoto(data.fotoBase64_1);
-                            localStorage.setItem(`employee_photo_${currentUser.email}`, data.fotoBase64_1);
+                            localStorage.setItem(`employee_photo_${userEmailNorm}`, data.fotoBase64_1);
                         } else if (data.photoURL) {
                             setEmployeePhoto(data.photoURL);
-                            localStorage.setItem(`employee_photo_${currentUser.email}`, data.photoURL);
+                            localStorage.setItem(`employee_photo_${userEmailNorm}`, data.photoURL);
                         }
                     }
+                } catch (empErr) {
+                    console.warn("[Dashboard] Sin acceso remoto a employees (usando descriptor en caché):", empErr.message);
                 }
-            } catch (err) {
-                console.error("Error cargando modelos/datos:", err);
             }
         };
         loadModelsAndData();
@@ -393,7 +417,7 @@ export default function Dashboard() {
                                         altitude: altitude || null,
                                         timestamp: ts
                                     }));
-                                } catch (e) {}
+                                } catch { /* ignorar error de almacenamiento */ }
                             }
                             console.log(`📍 [GPS Warm-Up Dashboard] Coordenadas: ${latitude.toFixed(5)}, ${longitude.toFixed(5)} (±${Math.round(numAcc)}m)`);
                         }
@@ -406,26 +430,6 @@ export default function Dashboard() {
                 console.warn("📍 [GPS Warm-Up Dashboard] Error iniciando rastreador:", e);
             }
         }
-
-        const checkAccess = async () => {
-            if (!currentUser || isOfflineUser) return;
-
-            try {
-                const userEmail = (currentUser.email || '').trim().toLowerCase();
-                const q = query(collection(db, "employees"), where("email", "==", userEmail));
-                const querySnapshot = await fetchWithTimeout(getDocs(q), 4000);
-
-                // Solo advertir en consola, NUNCA cerrar sesión de forma destructiva por latencia de red móvil
-                if (querySnapshot.empty && navigator.onLine) {
-                    console.warn("Acceso advertencia: Usuario no encontrado en lista activa.");
-                }
-            } catch (err) {
-                // OFFLINE SAFETY: Si no hay internet o falla la red, permitimos seguir sin cerrar sesión
-                console.warn("Error verificando acceso (modo resiliente):", err);
-            }
-        };
-
-        checkAccess();
 
         // Escuchar cambios de conectividad con reactivación instantánea de Firestore
         const handleOnline = () => {
@@ -529,15 +533,6 @@ export default function Dashboard() {
                             if (rawEmail && rawEmail !== userEmail) localStorage.setItem(`lastAttendanceType_${rawEmail}`, 'Entrada');
                             localStorage.setItem(`lastAttendanceTime_${userEmail}`, recordMs > 0 ? recordMs.toString() : now.toString());
                             if (rawEmail && rawEmail !== userEmail) localStorage.setItem(`lastAttendanceTime_${rawEmail}`, recordMs > 0 ? recordMs.toString() : now.toString());
-                            // Si es una Entrada de turno fresca, limpiar residuos de visitas previas
-                            if (normalizedType === 'entrada') {
-                                localStorage.removeItem(`lastRutaType_${userEmail}`);
-                                if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaType_${rawEmail}`);
-                                localStorage.removeItem(`lastRutaLocation_${userEmail}`);
-                                if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaLocation_${rawEmail}`);
-                                localStorage.removeItem(`lastRutaTime_${userEmail}`);
-                                if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaTime_${rawEmail}`);
-                            }
                         }
                     }
                     return;
@@ -597,28 +592,30 @@ export default function Dashboard() {
                     console.warn("⚠️ No se pudo leer cola offline IndexedDB:", offErr);
                 }
 
-                // 2.2 Consultar Firestore con timeout seguro (últimos 60 registros para resiliencia con visitas de ruta)
+                // 2.2 Consultar registros recientes (hoy, ayer y mañana por husos horarios) por igualdad directa:
+                // - Cero índices compuestos requeridos en Firebase
+                // - Inmune al corte alfabético de IDs en días avanzados del mes (15..31)
                 const fetchUserAttendance = async (email) => {
-                    try {
-                        const qOrder = query(
-                            collection(db, "attendance"),
-                            where("usuario", "==", email),
-                            orderBy("timestamp", "desc"),
-                            limit(60)
-                        );
-                        return await fetchWithTimeout(getDocs(qOrder), 4000);
-                    } catch (orderErr) {
-                        if (orderErr?.code === 'failed-precondition') {
-                            console.warn("⚠️ Consulta con orderBy timestamp falló en Dashboard (falta índice), reintentando con fallback:", orderErr?.message);
-                            const qFallback = query(
-                                collection(db, "attendance"),
-                                where("usuario", "==", email),
-                                limit(60)
-                            );
-                            return await fetchWithTimeout(getDocs(qFallback), 4000);
-                        }
-                        throw orderErr; // Error de red o timeout -> usar estado local
-                    }
+                    const DAY_MS = 24 * 60 * 60 * 1000;
+                    const recentDates = [...new Set([
+                        getColombiaDateTime(new Date()).fecha,
+                        getColombiaDateTime(new Date(Date.now() - DAY_MS)).fecha,
+                        getColombiaDateTime(new Date(Date.now() + DAY_MS)).fecha
+                    ])];
+                    const snaps = await Promise.all(
+                        recentDates.map(f =>
+                            fetchWithTimeout(
+                                getDocs(query(
+                                    collection(db, "attendance"),
+                                    where("usuario", "==", email),
+                                    where("fecha", "==", f)
+                                )),
+                                4000
+                            )
+                        )
+                    );
+                    const docs = snaps.flatMap(s => s ? s.docs : []);
+                    return { empty: docs.length === 0, docs };
                 };
 
                 const snapLower = await fetchUserAttendance(userEmail);
@@ -655,6 +652,42 @@ export default function Dashboard() {
                     console.log(`📡 Estado verificado: último tipo='${lastTipo}' ts=${recordMs} (${new Date(recordMs).toLocaleString()})`);
 
                     applyLastState(lastTipo, recordMs, true);
+
+                    // Hidratar estado completo de turno y ruta en localStorage (incluso en celular prestado)
+                    // para que al marcar Salida no sea necesario bloquear con 6 consultas a Firestore
+                    const normLastTipo = (lastTipo || '').trim().toLowerCase();
+                    if (normLastTipo !== 'salida') {
+                        const lastGeneralEntry = attendanceOnly.find(r => (r.tipo || '').trim().toLowerCase() === 'entrada');
+                        const shiftEntryMs = lastGeneralEntry ? getRecordMillis(lastGeneralEntry) : recordMs;
+                        if (shiftEntryMs > 0) {
+                            localStorage.setItem(`lastAttendanceTime_${userEmail}`, shiftEntryMs.toString());
+                            if (rawEmail && rawEmail !== userEmail) {
+                                localStorage.setItem(`lastAttendanceTime_${rawEmail}`, shiftEntryMs.toString());
+                            }
+                        }
+
+                        if (normLastTipo === 'en cliente' || normLastTipo === 'llegada cliente') {
+                            const routeLoc = lastDoc.localidad || 'Cliente';
+                            localStorage.setItem(`lastRutaType_${userEmail}`, 'Llegada Cliente');
+                            localStorage.setItem(`lastRutaTime_${userEmail}`, recordMs.toString());
+                            localStorage.setItem(`lastRutaLocation_${userEmail}`, routeLoc);
+                            if (rawEmail && rawEmail !== userEmail) {
+                                localStorage.setItem(`lastRutaType_${rawEmail}`, 'Llegada Cliente');
+                                localStorage.setItem(`lastRutaTime_${rawEmail}`, recordMs.toString());
+                                localStorage.setItem(`lastRutaLocation_${rawEmail}`, routeLoc);
+                            }
+                        } else if (normLastTipo === 'en tránsito' || normLastTipo === 'salida cliente' || normLastTipo === 'entrada') {
+                            localStorage.setItem(`lastRutaType_${userEmail}`, 'Salida Cliente');
+                            localStorage.setItem(`lastRutaTime_${userEmail}`, recordMs.toString());
+                            localStorage.removeItem(`lastRutaLocation_${userEmail}`);
+                            if (rawEmail && rawEmail !== userEmail) {
+                                localStorage.setItem(`lastRutaType_${rawEmail}`, 'Salida Cliente');
+                                localStorage.setItem(`lastRutaTime_${rawEmail}`, recordMs.toString());
+                                localStorage.removeItem(`lastRutaLocation_${rawEmail}`);
+                            }
+                        }
+                    }
+
                     setIsOfflineFallback(false);
                 } else {
                     if (!lastTypeLS) {
@@ -678,13 +711,13 @@ export default function Dashboard() {
             window.removeEventListener('online', handleOnline);
             window.removeEventListener('offline', handleOffline);
             if (watchPositionIdRef.current !== null && navigator.geolocation) {
-                try { navigator.geolocation.clearWatch(watchPositionIdRef.current); } catch (e) {}
+                try { navigator.geolocation.clearWatch(watchPositionIdRef.current); } catch { /* ignorar error al liberar GPS */ }
                 watchPositionIdRef.current = null;
             }
             if (streamRef.current) {
                 streamRef.current.getTracks().forEach(track => {
                     track.stop();
-                    try { track.enabled = false; } catch (e) { }
+                    try { track.enabled = false; } catch { /* ignorar error al detener track */ }
                 });
             }
         };
@@ -792,25 +825,16 @@ export default function Dashboard() {
 
     const startCamera = async (facingMode = 'user') => {
         setCameraError(null);
-        setCameraLoading(true);
-        setCameraLoadingMsg('Activando cámara...');
-
-        const onStatus = (msg) => {
-            setCameraLoadingMsg(msg);
-            if (!msg) setCameraLoading(false);
-        };
 
         try {
             let stream;
             if (facingMode === 'environment') {
                 // Módulo 2: Cámara trasera (Novedades/Incidentes)
-                stream = await acquireRearCamera(videoRef, streamRef, onStatus);
+                stream = await acquireRearCamera(videoRef, streamRef);
             } else {
                 // Módulo 1: Cámara selfie (Entrada/Salida empleados)
-                stream = await acquireSelfieCamera(videoRef, streamRef, onStatus);
+                stream = await acquireSelfieCamera(videoRef, streamRef);
             }
-
-            setCameraLoading(false);
 
             if (!stream) {
                 throw new Error("No se pudo iniciar el flujo de la cámara");
@@ -819,7 +843,6 @@ export default function Dashboard() {
             streamRef.current = stream;
             setCameraReady(true);
         } catch (error) {
-            setCameraLoading(false);
             const errInfo = getCameraErrorInfo(error, facingMode === 'environment' ? 'rear' : 'selfie');
             setCameraError(errInfo);
             setStatusMessage('');
@@ -877,7 +900,7 @@ export default function Dashboard() {
         }
         if (videoRef.current) videoRef.current.srcObject = null;
         if (streamRef.current) {
-            streamRef.current.getTracks().forEach(t => { try { t.stop(); } catch(e){} });
+            streamRef.current.getTracks().forEach(t => { try { t.stop(); } catch { /* ignorar */ } });
             streamRef.current = null;
         }
         setCameraReady(false);
@@ -894,7 +917,6 @@ export default function Dashboard() {
         setBlinkCount(0);
         setAutoCapturePending(false);
         blinkCountRef.current = 0;
-        eyeClosedRef.current = false;
     }, []);
 
     // Liberar cámara al mandar la app a segundo plano (soluciona cámara ocupada)
@@ -927,7 +949,6 @@ export default function Dashboard() {
         setBlinkCount(0);
         setAutoCapturePending(false);
         blinkCountRef.current = 0;
-        eyeClosedRef.current = false;
         setGpsReady(false);
 
         // Cámara trasera para incidentes, frontal para asistencia
@@ -1122,9 +1143,15 @@ export default function Dashboard() {
             setStatusMessage('Verificando identidad y ubicación...');
 
             // Definimos las promesas para ganar tiempo
-            const facePromise = savedDescriptor 
-                ? faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.3 })).withFaceLandmarks().withFaceDescriptor()
-                : Promise.resolve(true);
+            const faceRecognitionEnabled = storageSettings.security_faceRecognition !== false;
+            const requireFullFace = storageSettings.security_requireFullFace === true;
+            const facePromise = (mode === 'incident' || isVIP)
+                ? Promise.resolve(true)
+                : (savedDescriptor && faceRecognitionEnabled)
+                    ? faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.3 })).withFaceLandmarks().withFaceDescriptor()
+                    : (requireFullFace && faceapi.nets.tinyFaceDetector.isLoaded)
+                        ? faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.3 }))
+                        : Promise.resolve(true);
 
             const locationPromise = getReliableLocation({
                 latestGpsRef,
@@ -1146,22 +1173,17 @@ export default function Dashboard() {
             ]);
 
             // 1. Validar Rostro
-            const faceRecognitionEnabled = storageSettings.security_faceRecognition !== false;
-            
-            if (isVIP) {
-                // SILENT BYPASS PARA VIP
+            if (mode === 'incident' || isVIP) {
                 setFaceVerified(true);
                 setFaceError('');
             } else if (savedDescriptor && faceRecognitionEnabled) {
                 // Reconocimiento facial activo: verificar que el rostro coincida
                 if (!detection) {
-                    setFaceError('No se pudo detectar tu rostro. Reintenta.');
+                    setFaceError('No se pudo detectar tu rostro descubierto en la foto. Retira casco o accesorios.');
                     setFaceVerified(false);
                 } else {
-                    // Leemos el offset desde el .env (ej: 5 -> 0.05) para ajustar la permisividad.
                     const thresholdOffset = parseFloat(import.meta.env.VITE_FACE_THRESHOLD_OFFSET || "0") / 100;
                     const effectiveThreshold = faceThreshold + thresholdOffset;
-                    
                     const distance = faceapi.euclideanDistance(detection.descriptor, savedDescriptor);
                     if (distance < effectiveThreshold) {
                         setFaceVerified(true);
@@ -1171,17 +1193,19 @@ export default function Dashboard() {
                         setFaceVerified(false);
                     }
                 }
-            } else {
-                // Reconocimiento facial desactivado: solo verificar que hay un rostro
-                if (!savedDescriptor) {
-                    setFaceVerified(true); // Sin descriptor, permitir
-                } else if (!faceRecognitionEnabled) {
-                    setFaceVerified(true); // Desactivado por config
-                    console.log('🔓 Reconocimiento facial desactivado por configuración');
+            } else if (requireFullFace) {
+                // Reconocimiento de identidad desactivado, pero la empresa exige rostro descubierto (prohíbe casco)
+                if (!detection) {
+                    setFaceError('No se pudo detectar tu rostro descubierto en la foto. Retira casco o accesorios.');
+                    setFaceVerified(false);
                 } else {
-                    setFaceVerified(false); // Hay descriptor pero no hubo detección
-                    setFaceError('No se pudo detectar tu rostro. Reintenta.');
+                    setFaceVerified(true);
+                    setFaceError('');
                 }
+            } else {
+                // Por defecto (todas las empresas): Permite fotos con casco, visera o accesorios de ruta sin bloquear
+                setFaceVerified(true);
+                setFaceError('');
             }
 
             // La foto y el reconocimiento ya terminaron: apagar cámara y permitir
@@ -1271,34 +1295,6 @@ export default function Dashboard() {
                 // ya que es normal en una selfie de asistencia.
             }
             
-            // Verificación asíncrona de ERR-04 Topográfico si hay altitud numérica real superior a cero
-            if (hasAltitude) {
-                try {
-                    const controller = new AbortController();
-                    const timeoutId = setTimeout(() => controller.abort(), 2000);
-                    const elevationResp = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${latitude}&longitude=${longitude}`, {
-                        signal: controller.signal
-                    });
-                    clearTimeout(timeoutId);
-                    if (elevationResp.ok) {
-                        const eleData = await elevationResp.json();
-                        if (eleData.elevation && eleData.elevation.length > 0) {
-                            const mapElevation = eleData.elevation[0];
-                            // Tolerancia calibrada de 220 metros (absorbe ondulación geoidal WGS-84 y ruido vertical civil)
-                            if (Math.abs(mapElevation - altitude) > 220) {
-                                gpsAnomalies.push("ERR-04");
-                            }
-                        }
-                    }
-                } catch (e) {
-                    console.log("No se pudo auditar ERR-04 topográficamente por latencia o error de red.");
-                }
-            }
-            
-            if (gpsAnomalies.length > 0) {
-                isSuspiciousGPS = true;
-            }
-
             // --- INICIO MÓDULO INTEGRIDAD DE IMAGEN (ERR-07) ---
             // Solo aplicamos si no es un incidente (donde se permiten fotos de objetos/papeles)
             if (modeRef.current !== 'incident') {
@@ -1321,21 +1317,51 @@ export default function Dashboard() {
                 }
             }
             // --- FIN MÓDULO ERR-09 ---
-            // --- FIN MÓDULO ALERTA FAKE GPS ---
 
-            // 2. Obtener dirección con timeout para no bloquear
+            // 2. Ejecutar en PARALELO la auditoría de elevación (Open-Meteo) y la geocodificación de dirección
+            //    después de que los 10s completos de búsqueda GPS (getReliableLocation) ya entregaron coordenadas
             setStatusMessage('Obteniendo dirección...');
-            
-            let address;
-            if (!gpsDisponible) {
-                address = "GPS no disponible";
-                console.warn("[GPS] Coordenadas nulas — no se consulta dirección (Marcando ERR-09).");
-            } else {
-                // Timeout de 8s: el AbortController interno de fetchLocationName (6s) se dispara primero
-                // y retorna "Sin conexión a mapas" en lugar de "Obteniendo dirección..."
-                const timeoutPromise = new Promise(resolve => setTimeout(() => resolve("Sin conexión a mapas"), 8000));
-                address = await Promise.race([fetchLocationName(latitude, longitude), timeoutPromise]);
+
+            const elevationPromise = (gpsDisponible && hasAltitude)
+                ? (async () => {
+                    try {
+                        const controller = new AbortController();
+                        const timeoutId = setTimeout(() => controller.abort(), 2000);
+                        const elevationResp = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${latitude}&longitude=${longitude}`, {
+                            signal: controller.signal
+                        });
+                        clearTimeout(timeoutId);
+                        if (elevationResp.ok) {
+                            const eleData = await elevationResp.json();
+                            if (eleData.elevation && eleData.elevation.length > 0) {
+                                return eleData.elevation[0];
+                            }
+                        }
+                    } catch {
+                        console.log("No se pudo auditar ERR-04 topográficamente por latencia o error de red.");
+                    }
+                    return null;
+                })()
+                : Promise.resolve(null);
+
+            const addressPromise = !gpsDisponible
+                ? (console.warn("[GPS] Coordenadas nulas — no se consulta dirección (Marcando ERR-09)."), Promise.resolve("GPS no disponible"))
+                : Promise.race([
+                    fetchLocationName(latitude, longitude),
+                    new Promise(resolve => setTimeout(() => resolve("Sin conexión a mapas"), 8000))
+                ]);
+
+            const [mapElevation, address] = await Promise.all([elevationPromise, addressPromise]);
+
+            // Tolerancia calibrada de 220 metros (absorbe ondulación geoidal WGS-84 y ruido vertical civil)
+            if (mapElevation !== null && Math.abs(mapElevation - altitude) > 220) {
+                gpsAnomalies.push("ERR-04");
             }
+
+            if (gpsAnomalies.length > 0) {
+                isSuspiciousGPS = true;
+            }
+            // --- FIN MÓDULO ALERTA FAKE GPS ---
 
             setStatusMessage('Procesando marca de agua...');
 
@@ -1379,9 +1405,17 @@ export default function Dashboard() {
                 gpsStatus = position.source === 'permiso-denegado' ? 'permiso_denegado' : 'gps_apagado';
             }
 
+            const isAddrValidAtCapture = Boolean(
+                address &&
+                !["Sin conexión a mapas", "Obteniendo dirección...", "GPS no disponible", "Ubicación registrada offline", "Ubicación desconocida"].includes(address)
+            );
+
             setCapturedData({
                 image: watermarkedImage,    // Preview para el usuario (puede tener "GPS no disponible")
                 rawImage: imageSrc,         // ← Foto original SIN marca — para subir cuando llegue internet
+                watermarkTimestamp: finalServerTime,
+                locationLabel: gpsDisponible ? locationLabel : 'UBICACION',
+                watermarkHasValidAddress: isAddrValidAtCapture,
                 metadata: {
                     usuario: currentUser.email,
                     tipo: tipoLabel,
@@ -1392,8 +1426,12 @@ export default function Dashboard() {
                     capturedAt: finalServerTimeObj.toISOString(),
                     latitud: latitude,
                     longitud: longitude,
+                    accuracy: typeof accuracy === 'number' && !isNaN(accuracy) ? accuracy : null,
+                    altitude: typeof altitude === 'number' && !isNaN(altitude) ? altitude : null,
+                    speed: typeof speed === 'number' && !isNaN(speed) ? speed : null,
+                    heading: typeof heading === 'number' && !isNaN(heading) ? heading : null,
+                    is_international: targetTz !== COLOMBIA_TZ,
                     gpsLevel: position.level || null,
-                    gpsSource: position.source || null,
                     gpsStatus: gpsStatus,
                     gpsQuality: gpsQuality,
                     gpsAgeSec: gpsAgeSec,
@@ -1421,14 +1459,15 @@ export default function Dashboard() {
 
     // Auto-captura al completar la verificación de viveza
     useEffect(() => {
-        // Fix #1: Solo capturar si step es 'camera' — evita captura fantasma al cambiar de modo
-        if (autoCapturePending && !isCapturing && step === 'camera') {
+        if (!autoCapturePending) return;
+        const timer = setTimeout(() => {
             setAutoCapturePending(false);
-            capture();
-        } else if (autoCapturePending && step !== 'camera') {
-            // Si autoCapturePending quedó activo pero ya no estamos en cámara, limpiar
-            setAutoCapturePending(false);
-        }
+            // Fix #1: Solo capturar si step es 'camera' — evita captura fantasma al cambiar de modo
+            if (!isCapturing && step === 'camera') {
+                capture();
+            }
+        }, 0);
+        return () => clearTimeout(timer);
     }, [autoCapturePending, isCapturing, step, capture]);
 
     const shareImage = async () => {
@@ -1437,7 +1476,6 @@ export default function Dashboard() {
         try {
             // Conversión Síncrona a File (evita perder la activación del usuario 'Transient Activation' en Android/Infinix)
             const arr = capturedData.image.split(',');
-            const mime = arr[0].match(/:(.*?);/)[1];
             const bstr = atob(arr[1]);
             let n = bstr.length;
             const u8arr = new Uint8Array(n);
@@ -1519,7 +1557,8 @@ export default function Dashboard() {
         setStatusMessage('Guardando registro...');
 
         try {
-            const md = { ...capturedData.metadata };
+            const shouldSavePhoto = mode === 'incident' ? storageSettings?.storage_saveIncidentes !== false : storageSettings?.storage_saveAsistencia !== false;
+            const md = { ...capturedData.metadata, photoPending: Boolean(shouldSavePhoto), updatedAt: serverTimestamp() };
             const safeEmail = md.usuario.replace(/[@.]/g, '-');
             const safeFecha = (md.fecha || '').replace(/\//g, '-');
             const safeHora = (md.hora || '').replace(/:/g, '-').replace(/\s/g, '');
@@ -1544,17 +1583,27 @@ export default function Dashboard() {
                     10
                 );
 
-                // Si no está en localStorage o es inválido, buscar la Entrada más reciente en Firestore
+                // Si no está en localStorage o es inválido, buscar la Entrada más reciente en Firestore (hoy/ayer/mañana)
                 if (shiftStartMs <= 0 && navigator.onLine) {
                     try {
-                        const qLastEntry = query(
-                            collection(db, "attendance"),
-                            where("usuario", "==", currentUser.email),
-                            limit(25)
+                        const DAY_MS = 24 * 60 * 60 * 1000;
+                        const recentDates = [...new Set([
+                            getColombiaDateTime(new Date()).fecha,
+                            getColombiaDateTime(new Date(Date.now() - DAY_MS)).fecha,
+                            getColombiaDateTime(new Date(Date.now() + DAY_MS)).fecha
+                        ])];
+                        const snapsE = await Promise.all(
+                            recentDates.map(f =>
+                                getDocs(query(
+                                    collection(db, "attendance"),
+                                    where("usuario", "==", currentUser.email),
+                                    where("fecha", "==", f)
+                                ))
+                            )
                         );
-                        const snapEntry = await getDocs(qLastEntry);
-                        if (snapEntry && !snapEntry.empty) {
-                            const entries = snapEntry.docs
+                        const entryDocs = snapsE.flatMap(s => s ? s.docs : []);
+                        if (entryDocs.length > 0) {
+                            const entries = entryDocs
                                 .map(d => d.data())
                                 .filter(d => (d.tipo || '').toLowerCase().trim() === 'entrada');
                             entries.sort((a, b) => {
@@ -1601,8 +1650,8 @@ export default function Dashboard() {
                     }
                 }
 
-                // 3. Verificación defensiva contra Firestore (solo si tenemos un turno activo reciente)
-                if (!isVisitOpen && navigator.onLine && shiftStartMs > 0 && (nowMs - shiftStartMs) <= (20 * 60 * 60 * 1000)) {
+                // 3. Verificación defensiva contra Firestore si en localStorage no se detectó visita abierta
+                if (!isVisitOpen && navigator.onLine) {
                     try {
                         let snapV = null;
                         try {
@@ -1614,17 +1663,13 @@ export default function Dashboard() {
                             );
                             snapV = await getDocs(qVisitas);
                         } catch (idxErr) {
-                            if (idxErr?.code === 'failed-precondition') {
-                                console.warn("⚠️ Consulta con orderBy timestamp falló en Dashboard visitas (falta índice), usando fallback sin orderBy:", idxErr?.message);
-                                const qVisitasFallback = query(
-                                    collection(db, "visitas"),
-                                    where("usuario", "==", currentUser.email),
-                                    limit(20)
-                                );
-                                snapV = await getDocs(qVisitasFallback);
-                            } else {
-                                throw idxErr;
-                            }
+                            console.warn("⚠️ Consulta con orderBy timestamp en visitas falló, usando fallback sin orderBy:", idxErr?.message);
+                            const qVisitasFallback = query(
+                                collection(db, "visitas"),
+                                where("usuario", "==", currentUser.email),
+                                limit(20)
+                            );
+                            snapV = await getDocs(qVisitasFallback);
                         }
                         if (snapV && !snapV.empty) {
                             const vDocs = snapV.docs.map(d => d.data());
@@ -1636,14 +1681,15 @@ export default function Dashboard() {
                             const lastV = vDocs[0];
                             const lastVMs = lastV.timestamp?.toMillis ? lastV.timestamp.toMillis() : getMillisFromDateTime(lastV.fecha, lastV.hora);
 
-                            // Condición indispensable: la Llegada Cliente DEBE haber ocurrido dentro del turno actual
-                            const isWithinCurrentShift = lastVMs >= (shiftStartMs - 60000) && (nowMs - lastVMs) <= MAX_VISIT_AGE_MS;
-                            if (lastV && lastV.tipo === 'Llegada Cliente' && isWithinCurrentShift) {
+                            // Condición indispensable: la Llegada Cliente DEBE ser reciente (< 24h) y no cerrada
+                            const isRecentVisit = lastVMs > 0 && (nowMs - lastVMs) <= (24 * 60 * 60 * 1000);
+                            const isAfterShift = shiftStartMs > 0 ? (lastVMs >= (shiftStartMs - 60000)) : true;
+                            if (lastV && lastV.tipo === 'Llegada Cliente' && isRecentVisit && isAfterShift) {
                                 isVisitOpen = true;
                                 lastLocation = lastV.localidad || 'Cliente';
                                 lastVData = lastV;
                                 clientEntryMs = lastVMs;
-                                console.log("📍 [Auto-Cierre] Visita abierta legítima detectada en turno actual:", lastLocation, new Date(lastVMs).toLocaleTimeString());
+                                console.log("📍 [Auto-Cierre] Visita abierta legítima detectada en Firestore:", lastLocation, new Date(lastVMs).toLocaleTimeString());
                             } else {
                                 console.log("ℹ️ [Auto-Cierre] No hay visitas abiertas en este turno. Última acción de ruta:", lastV?.tipo, "hace:", Math.round((nowMs - lastVMs) / 60000), "min");
                             }
@@ -1687,6 +1733,8 @@ export default function Dashboard() {
                             latitud: clientLat,
                             longitud: clientLng,
                             timestamp: clientTimestamp,
+                            sincronizadoAt: serverTimestamp(),
+                            updatedAt: serverTimestamp(),
                             isAutoExit: true
                         };
 
@@ -1696,18 +1744,26 @@ export default function Dashboard() {
                         const clientDeterministicDocId = `${clientSafeEmail}_${clientSafeFecha}_${clientSafeHora}`;
                         generatedClientDocId = clientDeterministicDocId;
 
-                        // Guardar atómicamente en 'visitas' y 'attendance' con writeBatch
-                        const batch = writeBatch(db);
-                        batch.set(doc(db, "visitas", clientDeterministicDocId), clientExitMetadata);
-
+                        // Guardar atómicamente el auto-cierre ('visitas' + 'attendance') Y la salida de turno (SDK + Fallback HTTPS REST)
                         const clientAttendanceData = {
                             ...clientExitMetadata,
-                            tipo: 'En Tránsito'
+                            tipo: 'En Tránsito',
+                            photoPending: false,
+                            fotoURL: null
                         };
-                        batch.set(doc(db, "attendance", clientDeterministicDocId), clientAttendanceData);
-                        await batch.commit();
+                        await resilientBatchSet([
+                            { collectionName: 'visitas', docId: clientDeterministicDocId, data: clientExitMetadata, merge: true },
+                            { collectionName: 'attendance', docId: clientDeterministicDocId, data: clientAttendanceData, merge: true },
+                            { collectionName: 'attendance', docId: deterministicDocId, data: md, merge: true }
+                        ], { sdkTimeoutMs: 2800, restTimeoutMs: 5500, label: 'auto-exit-batch' });
 
-                        console.log(`✅ Salida de visita auto-generada online (1 min antes) para: ${clientExitMetadata.localidad}`);
+                        try {
+                            upsertVaultRecord('visitas', clientDeterministicDocId, clientExitMetadata);
+                            upsertVaultRecord('attendance', clientDeterministicDocId, clientAttendanceData);
+                            upsertVaultRecord('attendance', deterministicDocId, md);
+                        } catch { /* ignorar actualización de bóveda */ }
+
+                        console.log(`✅ Salida de visita auto-generada y Salida de turno guardadas en batch único para: ${clientExitMetadata.localidad}`);
 
                         // Limpiar localStorage de visitas (normalizado)
                         const _normEmO = (currentUser.email || '').trim().toLowerCase();
@@ -1733,13 +1789,19 @@ export default function Dashboard() {
             }
 
             if (mode === 'incident') {
-                // Guardar en colección separada con descripción
-                await setDoc(doc(db, "incidents", deterministicDocId), {
+                // Guardar en colección separada con descripción (SDK + Fallback HTTPS REST)
+                await resilientSetDoc("incidents", deterministicDocId, {
                     ...md,
                     descripcion: incidentDescription.trim() || '(Sin descripción)',
+                }, { merge: true, sdkTimeoutMs: 2800, restTimeoutMs: 5500, label: 'save-incident' });
+            } else if (!generatedClientDocId) {
+                // Si hubo auto-cierre de visita (generatedClientDocId), ya se incluyó md en el mismo lote resiliente
+                await resilientSetDoc("attendance", deterministicDocId, md, {
+                    merge: true,
+                    sdkTimeoutMs: 2800,
+                    restTimeoutMs: 5500,
+                    label: 'save-attendance'
                 });
-            } else {
-                await setDoc(doc(db, "attendance", deterministicDocId), md);
             }
             return {
                 success: true,
@@ -1793,7 +1855,8 @@ export default function Dashboard() {
                                         latitud: latitude,
                                         longitud: longitude,
                                         localidad: address,
-                                        gpsStatus: 'recuperado_90s'
+                                        gpsStatus: 'recuperado_90s',
+                                        updatedAt: serverTimestamp()
                                     });
                                     console.log(`✅ [GPS Latencia Online] Doc ${target.docId} en ${target.collection} actualizado en Firestore con: ${address} (recuperado_90s)`);
                                 }
@@ -1857,10 +1920,10 @@ export default function Dashboard() {
                 throw new Error(isOfflineUser ? "Sesión offline (guardado en cola local)" : "Dispositivo sin conexión a internet");
             }
 
-            // ─── CAPA 1: Intentar guardar en Firestore (timeout seguro de 3.5s) ─────────────────
-            // Si la red tiene socket colgado o mala cobertura, no bloqueamos al operario:
-            // pasa de inmediato a la cola offline en 3.5s en lugar de congelar la pantalla 15s.
-            const saveTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error("Firebase Timeout")), 3500));
+            // ─── CAPA 1: Guardar metadatos en Firestore (SDK < 2.8s + Fallback HTTPS REST directo) ─────────
+            // Si el socket WebChannel está zombie en Android pero sí hay datos móviles, el fallback REST
+            // escribe directamente en el servidor en ~300ms sin caer falsamente a la cola offline.
+            const saveTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error("Firebase Timeout")), 8500));
             const saved = await Promise.race([saveRecord(), saveTimeout]);
             if (!saved || !saved.success) throw new Error("Firestore save failed");
 
@@ -1876,76 +1939,172 @@ export default function Dashboard() {
                 startBackgroundGPSRecovery({ onlineTargets });
             }
 
-            // ─── CAPA 2: Subir foto y vincularla al registro (espera activa hasta 6s) ────
+            // ─── CAPA 2: Write-Ahead Log en IndexedDB + Subida en Orden Estricto (FIFO) ────
+            // 1. Guardamos SIEMPRE la foto en IndexedDB ANTES de mostrar Éxito (~8ms).
+            //    Así, si el empleado cierra la app a los 0.5s de ver el chulito verde, la foto NUNCA se pierde.
+            // 2. Si había fotos viejas pendientes en IndexedDB (pendingBefore > 0), delegamos a SyncManager
+            //    para que suba primero las fotos viejas y luego la nueva (jamás sube una nueva antes que una vieja).
             if (savePhoto) {
-                setStatusMessage('Subiendo evidencia fotográfica...');
+                const bgImage = capturedData?.image;
+                const bgRawImage = capturedData?.rawImage || null;
+                const bgWatermarkTimestamp = capturedData?.watermarkTimestamp || null;
+                const bgLocationLabel = capturedData?.locationLabel || 'UBICACION';
+                const bgWatermarkHasValidAddress = Boolean(capturedData?.watermarkHasValidAddress);
+                const bgMetadata = { ...(capturedData?.metadata || {}) };
+                const bgMode = mode;
+                const bgDesc = incidentDescription;
+                const bgApplyLunch = applyLunch;
+
+                let pendingBefore = 0;
+                let walRecordId = null;
                 try {
-                    if (!navigator.onLine) {
-                        throw new Error("Dispositivo offline comprobado (guardado local inmediato)");
+                    pendingBefore = await getPendingCount();
+                    const finalMetadata = {
+                        ...bgMetadata,
+                        descripcion: bgMode === 'incident' ? bgDesc.trim() : null
+                    };
+                    if (bgMode === 'exit' && storageSettings?.calc_lunch === true && storageSettings?.calc_lunchMode === 'individual') {
+                        finalMetadata.applyLunch = bgApplyLunch;
                     }
-                    const photoUploadTimeout = new Promise((_, reject) =>
-                        setTimeout(() => reject(new Error("Photo upload timeout after 6s")), 6000)
-                    );
+                    walRecordId = await saveOfflineRecord({
+                        image: bgImage,
+                        rawImage: bgWatermarkHasValidAddress ? null : bgRawImage,
+                        watermarkTimestamp: bgWatermarkTimestamp,
+                        locationLabel: bgLocationLabel,
+                        watermarkHasValidAddress: bgWatermarkHasValidAddress,
+                        metadata: finalMetadata,
+                        mode: bgMode,
+                        savePhoto: true,
+                        photoOnly: true,
+                        latitude: bgMetadata.latitud,
+                        longitude: bgMetadata.longitud,
+                        capturedAt: bgMetadata.capturedAt || new Date().toISOString()
+                    });
+                    if (bgMetadata.latitud === 0 && bgMetadata.longitud === 0) {
+                        startBackgroundGPSRecovery(walRecordId);
+                    }
+                } catch (walErr) {
+                    console.warn('⚠️ No se pudo pre-guardar respaldo WAL de foto:', walErr);
+                }
 
-                    const photoUrl = await Promise.race([
-                        uploadPhoto(
-                            capturedData.image,
-                            isIncidente ? 'incidente' : capturedData.metadata.tipo,
-                            capturedData.metadata.usuario,
-                            capturedData.metadata.fecha,
-                            capturedData.metadata.hora,
-                        ),
-                        photoUploadTimeout
-                    ]);
-
-                    if (photoUrl) {
+                if (pendingBefore > 0) {
+                    console.log(`📋 [Sync] Hay ${pendingBefore} registro(s) previo(s) en cola; drenando en segundo plano sin bloquear la foto actual.`);
+                    window.dispatchEvent(new CustomEvent('cf_trigger_sync'));
+                }
+                if (walRecordId !== null) markPhase2InFlight(walRecordId);
+                (async () => {
                         try {
-                            const md = capturedData.metadata;
+                            if (!navigator.onLine) {
+                                throw new Error("Dispositivo offline comprobado (guardado local inmediato)");
+                            }
+
+                            // Si al tomar la foto no había conexión a mapas ("Sin conexión a mapas"), pero al enviar ya hay red
+                            // y existen coordenadas GPS válidas, resolver la dirección y re-estampar rawImage en segundo plano sin haber bloqueado Capa 1
+                            const INVALID_ADDR_LIST = ["Sin conexión a mapas", "Obteniendo dirección...", "GPS no disponible", "Ubicación registrada offline", "Ubicación desconocida"];
+                            const currentLoc = bgMetadata.localidad || "";
+                            const hasValidCoords = (bgMetadata.latitud !== 0 || bgMetadata.longitud !== 0);
+                            let effectiveImage = bgImage;
+                            let resolvedNewAddr = null;
+                            if (hasValidCoords && (!currentLoc || INVALID_ADDR_LIST.includes(currentLoc))) {
+                                try {
+                                    const resolvedAddr = await Promise.race([
+                                        fetchLocationName(bgMetadata.latitud, bgMetadata.longitud),
+                                        new Promise(resolve => setTimeout(() => resolve(null), 2000))
+                                    ]);
+                                    if (resolvedAddr && !INVALID_ADDR_LIST.includes(resolvedAddr)) {
+                                        resolvedNewAddr = resolvedAddr;
+                                        if (bgRawImage) {
+                                            const refreshedImg = await addWatermarkToImage(bgRawImage, {
+                                                employeeId: bgMetadata.usuario,
+                                                timestamp: bgWatermarkTimestamp || `${bgMetadata.fecha || ''}, ${bgMetadata.hora || ''}`,
+                                                coords: `${bgMetadata.latitud.toFixed(5)}, ${bgMetadata.longitud.toFixed(5)}`,
+                                                locationLabel: bgLocationLabel,
+                                                locationName: resolvedAddr,
+                                                mode: bgMode
+                                            });
+                                            effectiveImage = refreshedImg;
+                                            if (walRecordId !== null) {
+                                                await updateOfflineRecord(walRecordId, {
+                                                    image: refreshedImg,
+                                                    watermarkHasValidAddress: true,
+                                                    metadata: { ...bgMetadata, localidad: resolvedAddr }
+                                                });
+                                            }
+                                        }
+                                    }
+                                } catch (reStampErr) {
+                                    console.warn("⚠️ No se pudo re-estampar dirección online (se conserva foto original):", reStampErr);
+                                }
+                            }
+
+                            const md = bgMetadata;
                             const safeEmail = md.usuario.replace(/[@.]/g, '-');
                             const safeFecha = (md.fecha || '').replace(/\//g, '-');
                             const safeHora = (md.hora || '').replace(/:/g, '-').replace(/\s/g, '');
-                            const deterministicDocId = `${safeEmail}_${safeFecha}_${safeHora}`;
-                            
-                            const collectionName = mode === 'incident' ? "incidents" : "attendance";
-                            await setDoc(doc(db, collectionName, deterministicDocId), {
-                                fotoURL: photoUrl
-                            }, { merge: true });
-                            console.log(`✅ fotoURL adjuntado exitosamente en doc de ${collectionName}: ${deterministicDocId}`);
-                        } catch(e) {
-                            console.warn("No se pudo atar la URL al doc:", e);
-                        }
-                    }
-                } catch (err) {
-                    // La subida de foto falló o tardó más de 6s — guardar RAW en IndexedDB para sincronización posterior
-                    console.warn('⚠️ Foto no subida a tiempo (red móvil lenta). Guardando en cola offline:', err.message);
-                    try {
-                        const finalMetadata = {
-                            ...capturedData.metadata,
-                            descripcion: mode === 'incident' ? incidentDescription.trim() : null
-                        };
-                        if (mode === 'exit' && storageSettings?.calc_lunch === true && storageSettings?.calc_lunchMode === 'individual') {
-                            finalMetadata.applyLunch = applyLunch;
-                        }
+                            const deterministicDocId = safeEmail + '_' + safeFecha + '_' + safeHora;
+                            const collectionName = bgMode === 'incident' ? "incidents" : "attendance";
 
-                        const recordId = await saveOfflineRecord({
-                            image: capturedData.image, // ← SIEMPRE guardar imagen con marca de agua (logo, fecha, GPS, badge)
-                            rawImage: capturedData.rawImage || null,
-                            metadata: finalMetadata,
-                            mode: mode,
-                            savePhoto: true,        // Solo pendiente la foto
-                            photoOnly: true,        // El registro en Firestore ya existe
-                            latitude: capturedData.metadata.latitud,
-                            longitude: capturedData.metadata.longitud,
-                            capturedAt: capturedData.metadata?.capturedAt || new Date().toISOString()
-                        });
-                        console.log('📦 Foto en cola offline. Se subirá cuando mejore la señal.');
-                        if (capturedData.metadata.latitud === 0 && capturedData.metadata.longitud === 0) {
-                            startBackgroundGPSRecovery(recordId);
+                            const photoUploadTimeout = new Promise((_, reject) =>
+                                setTimeout(() => reject(new Error("Photo upload timeout after 25s")), 25000)
+                            );
+
+                            const photoUrl = await Promise.race([
+                                uploadPhoto(
+                                    effectiveImage,
+                                    isIncidente ? 'incidente' : bgMetadata.tipo,
+                                    bgMetadata.usuario,
+                                    bgMetadata.fecha,
+                                    bgMetadata.hora,
+                                    {
+                                        deterministicDocId,
+                                        collectionName,
+                                        tipoRegistro: bgMetadata.tipo,
+                                        localidad: resolvedNewAddr || bgMetadata.localidad,
+                                        latitud: bgMetadata.latitud,
+                                        longitud: bgMetadata.longitud,
+                                        gpsStatus: bgMetadata.gpsStatus,
+                                        capturedAt: bgMetadata.capturedAt,
+                                        descripcion: isIncidente ? (bgDesc || '').trim() : undefined,
+                                        ensureFirestoreRecord: true,
+                                        baseDocData: {
+                                            ...bgMetadata,
+                                            ...(resolvedNewAddr ? { localidad: resolvedNewAddr } : {}),
+                                            ...(isIncidente ? { descripcion: (bgDesc || '').trim() || '(Sin descripción)' } : {}),
+                                            ...(bgMode === 'exit' && storageSettings?.calc_lunch === true && storageSettings?.calc_lunchMode === 'individual'
+                                                ? { applyLunch: bgApplyLunch }
+                                                : {})
+                                        }
+                                    }
+                                ),
+                                photoUploadTimeout
+                            ]);
+
+                            if (photoUrl) {
+                                const docUpdates = {
+                                    fotoURL: photoUrl,
+                                    photoPending: false,
+                                    updatedAt: serverTimestamp()
+                                };
+                                if (resolvedNewAddr) docUpdates.localidad = resolvedNewAddr;
+                                await resilientSetDoc(collectionName, deterministicDocId, docUpdates, {
+                                    merge: true,
+                                    sdkTimeoutMs: 3200,
+                                    restTimeoutMs: 6500,
+                                    label: 'fase2-photo'
+                                });
+                                if (walRecordId !== null) {
+                                    await deleteOfflineRecord(walRecordId);
+                                }
+                                console.log("✅ [Fase 2] fotoURL adjuntado exitosamente en doc de " + collectionName + ": " + deterministicDocId);
+                            }
+                        } catch (err) {
+                            console.warn('⚠️ Foto retenida en cola local (red móvil lenta):', err.message);
+                            if (walRecordId !== null) {
+                                unmarkPhase2InFlight(walRecordId);
+                            }
+                            window.dispatchEvent(new CustomEvent('cf_trigger_sync'));
                         }
-                    } catch (offlineErr) {
-                        console.error('❌ No se pudo guardar la foto offline:', offlineErr);
-                    }
-                }
+                })();
             }
         } catch (err) {
             // ─── CAPA 3: Firestore falló — guardar TODO offline ─────────────────────
@@ -1963,6 +2122,9 @@ export default function Dashboard() {
             const recordId = await saveOfflineRecord({
                 image: capturedData.image, // ← SIEMPRE guardar imagen con marca de agua original
                 rawImage: capturedData.rawImage || null,
+                watermarkTimestamp: capturedData.watermarkTimestamp || null,
+                locationLabel: capturedData.locationLabel || 'UBICACION',
+                watermarkHasValidAddress: Boolean(capturedData.watermarkHasValidAddress),
                 metadata: finalMetadata,
                 mode: mode,
                 savePhoto: savePhoto,
@@ -2079,14 +2241,6 @@ export default function Dashboard() {
                 localStorage.setItem(`lastAttendanceType_${rawEm}`, tipoActual);
                 localStorage.setItem(`lastAttendanceTime_${rawEm}`, nowMs);
             }
-            if (tipoActual === 'Entrada') {
-                localStorage.removeItem(`lastRutaType_${normEm}`);
-                if (rawEm && rawEm !== normEm) localStorage.removeItem(`lastRutaType_${rawEm}`);
-                localStorage.removeItem(`lastRutaLocation_${normEm}`);
-                if (rawEm && rawEm !== normEm) localStorage.removeItem(`lastRutaLocation_${rawEm}`);
-                localStorage.removeItem(`lastRutaTime_${normEm}`);
-                if (rawEm && rawEm !== normEm) localStorage.removeItem(`lastRutaTime_${rawEm}`);
-            }
             if (tipoActual === 'Salida') {
                 localStorage.removeItem(`lastRutaType_${normEm}`);
                 if (rawEm && rawEm !== normEm) localStorage.removeItem(`lastRutaType_${rawEm}`);
@@ -2097,7 +2251,7 @@ export default function Dashboard() {
                 try {
                     localStorage.removeItem('lastKnownGps');
                     if (arrivalGpsRef) arrivalGpsRef.current = null;
-                } catch (e) {}
+                } catch { /* ignorar error de almacenamiento */ }
             }
         }
 

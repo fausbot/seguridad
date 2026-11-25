@@ -1,16 +1,16 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { getPendingRecords, deleteOfflineRecord, getPendingCount, updateOfflineRecord } from '../../services/offlineStorage';
-import { db, storage, auth } from '../../firebaseConfig';
+import { useEffect, useRef } from 'react';
+import { getPendingRecords, deleteOfflineRecord, getPendingCount, updateOfflineRecord, isPhase2InFlight } from '../../services/offlineStorage';
+import { db, auth } from '../../firebaseConfig';
 import { signInWithEmailAndPassword } from 'firebase/auth';
-import { collection, addDoc, query, where, getDocs, updateDoc, doc, deleteDoc, serverTimestamp, setDoc, Timestamp, enableNetwork } from 'firebase/firestore';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { CloudUpload, Wifi, WifiOff } from 'lucide-react';
+import { collection, query, where, getDocs, doc, deleteDoc, serverTimestamp, Timestamp, enableNetwork } from 'firebase/firestore';
 import { fetchLocationName, addWatermarkToImage, fetchServerDate } from '../../utils/watermark';
 import { getMillisFromDateTime, getTimeZoneFromCoords } from '../../utils/timezone';
-import { buildPath, uploadPhoto } from '../../services/storageService';
+import { uploadPhoto } from '../../services/storageService';
+import { notifyVaultDeletionInCloud } from '../../services/reportVault';
+import { resilientSetDoc, resilientBatchSet } from '../../services/resilientFirestore';
 
 // Direcciones que NO son válidas y deben re-geocodificarse al recuperar internet
-const INVALID_ADDRESSES = ["Sin conexión a mapas", "Obteniendo dirección...", "GPS no disponible", "Ubicación registrada offline"];
+const INVALID_ADDRESSES = ["Sin conexión a mapas", "Obteniendo dirección...", "GPS no disponible", "Ubicación registrada offline", "Ubicación desconocida"];
 const isValidAddress = (a) => !!a && !INVALID_ADDRESSES.includes(a);
 
 // Evita que una operación de red colgada (subida de foto, escritura) bloquee toda la cola
@@ -23,22 +23,13 @@ const withTimeout = (promise, ms, label) => Promise.race([
 const MAX_ADDRESS_ATTEMPTS = 10;
 
 export default function SyncManager() {
-    const [pendingCount, setPendingCount] = useState(0);
-    const [isSyncing, setIsSyncing] = useState(false);
-    const [isOnline, setIsOnline] = useState(navigator.onLine);
     const syncIntervalRef = useRef(null);
     const isSyncingRef = useRef(false);
-
-    const updateStatus = async () => {
-        const count = await getPendingCount();
-        setPendingCount(count);
-        setIsOnline(navigator.onLine);
-    };
 
     const startSync = async () => {
         if (isSyncingRef.current) return;
         isSyncingRef.current = true;
-        setIsSyncing(true);
+        
 
         try {
             // 0. Si hay red pero Firebase Auth no tiene usuario autenticado, intentar re-autenticar con credenciales de sesión
@@ -63,14 +54,13 @@ export default function SyncManager() {
             // para evitar errores de permisos ('Missing or insufficient permissions').
             if (!auth.currentUser) {
                 console.log('⏳ [SyncManager] Sincronización en espera: se requiere sesión autenticada en Firebase.');
-                setIsSyncing(false);
                 isSyncingRef.current = false;
                 return;
             }
 
             const pending = await getPendingRecords();
             if (pending.length === 0) {
-                setIsSyncing(false);
+                isSyncingRef.current = false;
                 return;
             }
 
@@ -78,7 +68,24 @@ export default function SyncManager() {
             // Mínimo yield del event loop para asegurar socket activo
             await new Promise(resolve => setTimeout(resolve, 50));
 
+            // Consultar hora NTP una sola vez por lote para no saturar servidores ni ralentizar el bucle
+            let batchServerDate = null;
+            let batchServerFetchMs = 0;
+            try {
+                batchServerDate = await fetchServerDate();
+                batchServerFetchMs = Date.now();
+            } catch (timeErr) {
+                console.warn("⏳ [SyncManager] No se pudo obtener hora NTP inicial:", timeErr);
+            }
+
             for (const record of pending) {
+                // Si el registro actual está subiendo en Fase 2 en primer plano, omitirlo en esta pasada
+                // para no duplicar la subida y permitir drenar los demás registros pendientes.
+                if (isPhase2InFlight(record.id)) {
+                    console.log(`⏳ [SyncManager] Registro ${record.id} ya está subiendo en Fase 2 activa. Continuando con la cola.`);
+                    continue;
+                }
+                let didCallNominatim = false;
                 try {
                     console.log(`🔄 Sincronizando registro ${record.id}...`);
                     
@@ -142,7 +149,7 @@ export default function SyncManager() {
                         finalTimestamp = Timestamp.now();
                     }
 
-                    // ⚡⚡⚡ FASE 1: IMPACTO INMEDIATO EN 'EN VIVO' (0 MILISEGUNDOS) ⚡⚡⚡
+                    // ⚡⚡⚡ FASE 1: IMPACTO INMEDIATO EN 'EN VIVO' (SDK + Fallback HTTPS REST) ⚡⚡⚡
                     // Si el registro aún no existe en Firestore, escribirlo de INMEDIATO
                     // para que el supervisor lo vea aparecer instantáneamente en su pantalla.
                     if (!record.photoOnly) {
@@ -154,19 +161,29 @@ export default function SyncManager() {
                             timestamp: finalTimestamp,
                             metodo: 'offline-sync',
                             sincronizadoAt: serverTimestamp(),
-                            syncStatus: 'en_vivo_inmediato'
+                            updatedAt: serverTimestamp(),
+                            syncStatus: 'en_vivo_inmediato',
+                            photoPending: (record.savePhoto && !record.uploadedPhotoURL) ? true : false
                         };
                         try {
-                            await withTimeout(setDoc(doc(db, collectionName, deterministicDocId), immediateDocData, { merge: true }), 10000, 'fase1');
                             if (record.mode === 'visita') {
                                 const visitAttendanceImmediate = { ...immediateDocData };
                                 if (visitAttendanceImmediate.tipo === 'Llegada Cliente') visitAttendanceImmediate.tipo = 'En Cliente';
                                 if (visitAttendanceImmediate.tipo === 'Salida Cliente') visitAttendanceImmediate.tipo = 'En Tránsito';
-                                await withTimeout(setDoc(doc(db, 'attendance', deterministicDocId), visitAttendanceImmediate, { merge: true }), 10000, 'fase1-visita');
+                                await resilientBatchSet([
+                                    { collectionName: 'visitas', docId: deterministicDocId, data: immediateDocData, merge: true },
+                                    { collectionName: 'attendance', docId: deterministicDocId, data: visitAttendanceImmediate, merge: true }
+                                ], { sdkTimeoutMs: 3200, restTimeoutMs: 6500, label: 'sync-fase1-visita' });
+                            } else {
+                                await resilientSetDoc(collectionName, deterministicDocId, immediateDocData, {
+                                    merge: true,
+                                    sdkTimeoutMs: 3200,
+                                    restTimeoutMs: 6500,
+                                    label: 'sync-fase1'
+                                });
                             }
                             console.log(`⚡ [En Vivo Inmediato] Marcación ${deterministicDocId} reflejada en pantalla en 0ms!`);
                         } catch (fase1Err) {
-                            // La escritura queda en la cola local de Firestore; se continúa con el enriquecimiento
                             console.warn("⚠️ [Fase 1] Confirmación del servidor demorada:", fase1Err.message);
                         }
                     }
@@ -175,9 +192,13 @@ export default function SyncManager() {
                     // Ahora que el registro ya está visible en En Vivo, resolvemos dirección y foto sin prisas
 
                     // Geocodificación inversa si hay coordenadas y la dirección aún no es válida
+                    const originalLocalidad = record.metadata?.localidad || "";
+                    const hadInvalidAddressAtCapture = !record.watermarkHasValidAddress || !isValidAddress(originalLocalidad);
+
                     if (hasCoords) {
                         if (!isValidAddress(localidad)) {
                             try {
+                                didCallNominatim = true;
                                 address = await fetchLocationName(latitud, longitud);
                                 if (isValidAddress(address)) {
                                     localidad = address;
@@ -198,22 +219,35 @@ export default function SyncManager() {
 
                     // ⚡ CORRECCIÓN INMEDIATA DE DIRECCIÓN: se escribe en Firestore apenas se resuelve,
                     // SIN esperar la subida de la foto (que puede tardar con red móvil inestable).
-                    if (hasCoords && addressResolved && localidad !== record.metadata?.localidad) {
+                    if (hasCoords && addressResolved && localidad !== originalLocalidad) {
                         try {
                             const addressUpdate = {
                                 localidad,
-                                usuario: finalMetadata.usuario
+                                usuario: finalMetadata.usuario,
+                                updatedAt: serverTimestamp()
                             };
-                            await withTimeout(setDoc(doc(db, collectionName, deterministicDocId), addressUpdate, { merge: true }), 10000, 'direccion');
                             if (record.mode === 'visita') {
-                                await withTimeout(setDoc(doc(db, 'attendance', deterministicDocId), addressUpdate, { merge: true }), 10000, 'direccion-visita');
+                                await resilientBatchSet([
+                                    { collectionName: 'visitas', docId: deterministicDocId, data: addressUpdate, merge: true },
+                                    { collectionName: 'attendance', docId: deterministicDocId, data: addressUpdate, merge: true }
+                                ], { sdkTimeoutMs: 3000, restTimeoutMs: 6000, label: 'sync-direccion-visita' });
+                            } else {
+                                await resilientSetDoc(collectionName, deterministicDocId, addressUpdate, {
+                                    merge: true,
+                                    sdkTimeoutMs: 3000,
+                                    restTimeoutMs: 6000,
+                                    label: 'sync-direccion'
+                                });
                             }
                             console.log(`📍 [Sync] Dirección corregida en ${collectionName}/${deterministicDocId}: ${localidad}`);
                         } catch (addrErr) {
                             console.warn("⚠️ [Sync] Corrección de dirección pendiente de confirmación:", addrErr.message);
                         }
-                        // Persistir la dirección resuelta localmente para no volver a geocodificar
-                        await updateOfflineRecord(record.id, { metadata: { ...record.metadata, localidad } });
+                        // Persistir la dirección resuelta localmente, marcando que la foto aún debe re-estamparse
+                        await updateOfflineRecord(record.id, {
+                            metadata: { ...record.metadata, localidad },
+                            needsWatermarkRefresh: true
+                        });
                     }
 
                     // Foto: reutilizar URL si ya se subió en un intento previo
@@ -224,8 +258,14 @@ export default function SyncManager() {
                         // record.image YA TIENE la marca de agua original completa (logo, fecha, coordenadas y badge)
                         let finalImage = record.image;
 
-                        // Solo re-aplicar marca de agua si la marcación original carecía de dirección y ahora se resolvió una nueva
-                        if (hasCoords && addressResolved && localidad && localidad !== record.metadata?.localidad) {
+                        // Re-aplicar marca de agua si la marcación original carecía de dirección válida y ahora ya tenemos una dirección real
+                        const shouldRestampWatermark = hasCoords && isValidAddress(localidad) && (
+                            hadInvalidAddressAtCapture ||
+                            record.needsWatermarkRefresh === true ||
+                            localidad !== originalLocalidad
+                        );
+
+                        if (shouldRestampWatermark) {
                             try {
                                 let watermarkMode = 'entry';
                                 if (record.mode === 'incident') watermarkMode = 'incident';
@@ -236,10 +276,16 @@ export default function SyncManager() {
                                 const baseImg = record.rawImage || record.image;
                                 finalImage = await addWatermarkToImage(baseImg, {
                                     employeeId: record.metadata?.usuario,
-                                    timestamp: (record.metadata?.fecha || '') + ' ' + (record.metadata?.hora || ''),
+                                    timestamp: record.watermarkTimestamp || ((record.metadata?.fecha || '') + ', ' + (record.metadata?.hora || '')),
                                     coords: `${latitud.toFixed(5)}, ${longitud.toFixed(5)}`,
+                                    locationLabel: record.locationLabel || 'UBICACION',
                                     locationName: localidad,
                                     mode: watermarkMode
+                                });
+                                await updateOfflineRecord(record.id, {
+                                    image: finalImage,
+                                    watermarkHasValidAddress: true,
+                                    needsWatermarkRefresh: false
                                 });
                             } catch (err) {
                                 console.warn("Error aplicando watermark corregido, conservando imagen original con marca:", err);
@@ -247,7 +293,8 @@ export default function SyncManager() {
                             }
                         }
 
-                        // Subir imagen a Storage usando uploadPhoto con timeout seguro de 20s
+                        // Subir imagen a Storage usando uploadPhoto con garantía atómica de fila en Firestore (25s)
+                        let photoUploadError = null;
                         try {
                             const category = record.mode === 'visita' ? 'Visita' : (record.mode === 'incident' ? 'incidente' : (finalMetadata.tipo || 'asistencia'));
                             photoURL = await withTimeout(uploadPhoto(
@@ -255,14 +302,68 @@ export default function SyncManager() {
                                 category,
                                 finalMetadata.usuario,
                                 finalMetadata.fecha,
-                                finalMetadata.hora
-                            ), 20000, 'foto');
+                                finalMetadata.hora,
+                                {
+                                    deterministicDocId,
+                                    collectionName,
+                                    tipoRegistro: finalMetadata.tipo,
+                                    localidad: localidad || 'Ubicación registrada offline',
+                                    latitud,
+                                    longitud,
+                                    gpsStatus: finalGpsStatus,
+                                    capturedAt: record.capturedAt,
+                                    observacion: finalMetadata.observacion,
+                                    descripcion: finalMetadata.descripcion,
+                                    ensureFirestoreRecord: true,
+                                    baseDocData: {
+                                        ...finalMetadata,
+                                        localidad: localidad || 'Ubicación registrada offline',
+                                        latitud,
+                                        longitud,
+                                        timestamp: finalTimestamp,
+                                        metodo: 'offline-sync',
+                                        sincronizadoAt: serverTimestamp(),
+                                        updatedAt: serverTimestamp(),
+                                        syncStatus: 'completado'
+                                    }
+                                }
+                            ), 25000, 'foto');
                             console.log(`✅ Foto sincronizada vía uploadPhoto: ${photoURL}`);
-                            // Guardar progreso: la foto ya no se vuelve a subir en próximos intentos
-                            await updateOfflineRecord(record.id, { uploadedPhotoURL: photoURL });
+                            // Guardar progreso: la foto ya no se vuelve a subir en próximos intentos y resetea fallos permanentes
+                            await updateOfflineRecord(record.id, { uploadedPhotoURL: photoURL, permanentFailures: 0 });
                         } catch (err) {
                             photoURL = null;
+                            photoUploadError = err;
                             console.error("Error subiendo foto en sincronización offline:", err);
+                        }
+
+                        if (photoUploadError) {
+                            const errMsg = (photoUploadError?.message || '').toLowerCase();
+                            const isNetworkFail = !navigator.onLine ||
+                                errMsg.includes('network') ||
+                                errMsg.includes('timeout') ||
+                                errMsg.includes('failed to fetch') ||
+                                errMsg.includes('unavailable') ||
+                                errMsg.includes('offline') ||
+                                errMsg.includes('abort');
+
+                            if (isNetworkFail) {
+                                console.warn(`⏳ [SyncManager] Fallo transitorio de red al subir foto del registro ${record.id}. Pausando cola FIFO para no adelantar fotos posteriores.`);
+                                // No incrementa fallos permanentes; falta de señal o celular apagado nunca penaliza una foto válida
+                                break;
+                            } else {
+                                const permFailures = (record.permanentFailures || 0) + 1;
+                                console.warn(`⚠️ [SyncManager] Fallo persistente #${permFailures} en registro ${record.id}`);
+                                if (permFailures >= 20) {
+                                    console.error(`🚨 [SyncManager] Registro ${record.id} alcanzó 20 fallos no recuperables. Se pone en cuarentena al final de la cola (sin borrar) para liberar nuevos registros.`);
+                                    await updateOfflineRecord(record.id, { permanentFailures: permFailures, quarantined: true });
+                                    // Pasa al final de la cola, permitimos continuar con el siguiente
+                                } else {
+                                    await updateOfflineRecord(record.id, { permanentFailures: permFailures });
+                                    // Mientras no alcance 20, protegemos el orden estricto deteniendo la cola
+                                    break;
+                                }
+                            }
                         }
                     }
 
@@ -275,19 +376,31 @@ export default function SyncManager() {
                         const photoOnlyUpdates = {
                             usuario: finalMetadata.usuario,
                             syncStatus: canFinish ? 'completado' : 'pendiente_enriquecimiento',
-                            sincronizadoAt: serverTimestamp()
+                            sincronizadoAt: serverTimestamp(),
+                            updatedAt: serverTimestamp()
                         };
                         if (photoURL) {
                             photoOnlyUpdates.fotoURL = photoURL;
+                            photoOnlyUpdates.photoPending = false;
                         }
                         if (isValidAddress(localidad)) {
                             photoOnlyUpdates.localidad = localidad;
                         }
 
                         console.log(`📸 [photoOnly] Actualizando ${collectionName}/${deterministicDocId}:`, photoOnlyUpdates);
-                        await withTimeout(setDoc(doc(db, collectionName, deterministicDocId), photoOnlyUpdates, { merge: true }), 15000, 'photoOnly');
                         if (record.mode === 'visita') {
-                            await withTimeout(setDoc(doc(db, 'attendance', deterministicDocId), photoOnlyUpdates, { merge: true }), 15000, 'photoOnly-visita');
+                            // Escritura atómica en 'visitas' y 'attendance' con fallback HTTPS REST
+                            await resilientBatchSet([
+                                { collectionName: 'visitas', docId: deterministicDocId, data: photoOnlyUpdates, merge: true },
+                                { collectionName: 'attendance', docId: deterministicDocId, data: photoOnlyUpdates, merge: true }
+                            ], { sdkTimeoutMs: 3500, restTimeoutMs: 7000, label: 'photoOnly-visita-batch' });
+                        } else {
+                            await resilientSetDoc(collectionName, deterministicDocId, photoOnlyUpdates, {
+                                merge: true,
+                                sdkTimeoutMs: 3500,
+                                restTimeoutMs: 7000,
+                                label: 'photoOnly'
+                            });
                         }
 
                         if (canFinish) {
@@ -295,7 +408,8 @@ export default function SyncManager() {
                             console.log(`✅ Registro photoOnly ${record.id} completado.`);
                         } else {
                             await updateOfflineRecord(record.id, { syncAttempts: attempts });
-                            console.warn(`⚠️ [photoOnly] Pendiente (foto: ${photoDone ? 'OK' : 'NO'}, dirección: ${addressResolved ? 'OK' : 'NO'}). Se reintentará.`);
+                            console.warn(`⚠️ [photoOnly] Registro ${record.id} pendiente de foto. Pausando cola FIFO para respetar orden cronológico.`);
+                            break;
                         }
                         continue;
                     }
@@ -313,7 +427,11 @@ export default function SyncManager() {
                     const isInternational = recordTz !== 'America/Bogota' || /España|Burgos|Madrid|Barcelona/i.test(finalMetadata.localidad || '');
 
                     try {
-                        const networkDate = await fetchServerDate();
+                        let networkDate = batchServerDate;
+                        if (networkDate && batchServerFetchMs > 0) {
+                            const elapsed = Date.now() - batchServerFetchMs;
+                            networkDate = new Date(networkDate.getTime() + elapsed);
+                        }
                         // Solo auditar si NO es marcación en otro huso horario internacional
                         if (!isInternational && networkDate && networkDate instanceof Date && !isNaN(networkDate.getTime()) && localDate) {
                             const diffMs = localDate.getTime() - networkDate.getTime();
@@ -335,6 +453,7 @@ export default function SyncManager() {
                         ...finalMetadata,
                         localidad: localidad,
                         sincronizadoAt: serverTimestamp(),
+                        updatedAt: serverTimestamp(),
                         sincronizadoAtLocal: new Date().toISOString(),
                         metodo: 'offline-sync',
                         latitud: latitud || finalMetadata.latitud || 0,
@@ -350,7 +469,11 @@ export default function SyncManager() {
                     
                     if (photoURL) {
                         docData.fotoURL = photoURL;
+                        docData.photoPending = false;
+                    } else if (record.savePhoto) {
+                        docData.photoPending = true;
                     }
+                    docData.syncStatus = canFinish ? 'completado' : 'pendiente_enriquecimiento';
 
                     // ── RESOLUCIÓN DE CONFLICTO: Fusión inteligente de registro manual y real ─────
                     // Si el modo es asistencia (Entrada/Salida), verificar si la empresa ya había creado
@@ -370,7 +493,7 @@ export default function SyncManager() {
                                 where('fecha', '==', finalMetadata.fecha),
                                 where('tipo', '==', finalMetadata.tipo)
                             );
-                            const conflictSnap = await withTimeout(getDocs(conflictQuery), 8000, 'conflictos');
+                            const conflictSnap = await withTimeout(getDocs(conflictQuery), 3500, 'conflictos');
 
                             if (!conflictSnap.empty) {
                                 for (const existingDoc of conflictSnap.docs) {
@@ -398,6 +521,7 @@ export default function SyncManager() {
                                         // provisional para que el informe no tenga dos Entradas o dos Salidas el mismo día.
                                         if (existingDoc.id !== deterministicDocId) {
                                             await deleteDoc(doc(db, 'attendance', existingDoc.id));
+                                            notifyVaultDeletionInCloud('merge_manual_attendance').catch(() => {});
                                             console.log(`🔄 [Sync] Registro manual provisional (${existingDoc.id}) fusionado exitosamente en el registro real con foto (${deterministicDocId}).`);
                                         }
                                     } else {
@@ -413,29 +537,33 @@ export default function SyncManager() {
                     }
                     // ── FIN RESOLUCIÓN DE CONFLICTO ──────────────────────────────────────────
 
-                    // Doble registro para visitas: Colección 'visitas' (original) y 'attendance' (visor)
+                    // Doble registro para visitas: Colección 'visitas' (original) y 'attendance' (visor) con fallback HTTPS REST
                     if (record.mode === 'visita') {
-                        // 1. Guardar en 'visitas' (formato original para informes de ruta)
-                        await withTimeout(setDoc(doc(db, 'visitas', deterministicDocId), docData), 15000, 'visitas');
-                        console.log(`✅ Registro original en 'visitas' guardado.`);
-
-                        // 2. Guardar en 'attendance' (formato para el visor de datos)
                         const attendanceData = { ...docData };
                         if (attendanceData.tipo === 'Llegada Cliente') attendanceData.tipo = 'En Cliente';
                         if (attendanceData.tipo === 'Salida Cliente') attendanceData.tipo = 'En Tránsito';
-                        
-                        await withTimeout(setDoc(doc(db, 'attendance', deterministicDocId), attendanceData), 15000, 'attendance-visita');
-                        console.log(`✅ Registro duplicado en 'attendance' guardado como: ${attendanceData.tipo}`);
+
+                        await resilientBatchSet([
+                            { collectionName: 'visitas', docId: deterministicDocId, data: docData, merge: true },
+                            { collectionName: 'attendance', docId: deterministicDocId, data: attendanceData, merge: true }
+                        ], { sdkTimeoutMs: 3500, restTimeoutMs: 7000, label: 'sync-visitas-batch' });
+                        console.log(`✅ Registro en 'visitas' y 'attendance' guardado como: ${attendanceData.tipo}`);
                     } else {
-                        // Guardado normal para asistencia e incidentes
-                        await withTimeout(setDoc(doc(db, collectionName, deterministicDocId), docData), 15000, 'registro');
+                        // Guardado normal para asistencia e incidentes (SDK + Fallback HTTPS REST)
+                        await resilientSetDoc(collectionName, deterministicDocId, docData, {
+                            merge: true,
+                            sdkTimeoutMs: 3500,
+                            restTimeoutMs: 7000,
+                            label: 'sync-registro'
+                        });
                     }
                     console.log(`✅ Documento ${deterministicDocId} guardado/actualizado.`);
 
                     // 6. Limpiar local o preservar en cola si falta la foto o la dirección real
                     if (!canFinish) {
-                        console.warn(`⚠️ [Sync] Pendiente para ${deterministicDocId} (foto: ${photoDone ? 'OK' : 'NO'}, dirección: ${addressResolved ? 'OK' : 'NO'}). Se preserva en cola como photoOnly.`);
+                        console.warn(`⚠️ [Sync] Pendiente para ${deterministicDocId} (foto: ${photoDone ? 'OK' : 'NO'}, dirección: ${addressResolved ? 'OK' : 'NO'}). Se preserva en cola como photoOnly y se pausa FIFO.`);
                         await updateOfflineRecord(record.id, { photoOnly: true, syncAttempts: attempts });
+                        break;
                     } else {
                         await deleteOfflineRecord(record.id);
                         console.log(`✅ Registro ${record.id} sincronizado con éxito.`);
@@ -475,16 +603,16 @@ export default function SyncManager() {
                     console.error(`❌ Error sincronizando registro ${record.id}:`, error);
                 }
                 
-                // Pausa de 1.5 segundos entre cada registro para respetar el rate limit de Nominatim (1 req/s)
-                console.log("⏱️ Pausando 1.5s antes del siguiente registro...");
-                await new Promise(resolve => setTimeout(resolve, 1500));
+                // Pausa de 1.5 segundos entre cada registro ÚNICAMENTE si se llamó a Nominatim para respetar su rate limit (1 req/s)
+                if (didCallNominatim) {
+                    console.log("⏱️ Pausando 1.5s por rate-limit de Nominatim...");
+                    await new Promise(resolve => setTimeout(resolve, 1500));
+                }
             }
         } catch (err) {
             console.error("❌ Error general en sincronización:", err);
         } finally {
-            setIsSyncing(false);
             isSyncingRef.current = false;
-            updateStatus();
             
             // Limpiar cache de sincronización
             const pendingAfterSync = await getPendingCount();
@@ -495,15 +623,13 @@ export default function SyncManager() {
     };
 
     useEffect(() => {
-        updateStatus();
-
         // Sync inicial si hay conexión
         if (navigator.onLine) {
             setTimeout(() => startSync(), 1500);
         }
 
         const handleOnline = () => {
-            setIsOnline(true);
+            
             enableNetwork(db).catch(() => {});
             startSync();
             // Reintentos escalonados rápidos para móviles
@@ -512,9 +638,7 @@ export default function SyncManager() {
             setTimeout(() => startSync(), 6000);
         };
 
-        const handleOffline = () => {
-            setIsOnline(false);
-        };
+        const handleOffline = () => {};
 
         const handleCustomTrigger = () => {
             if (navigator.onLine) {
@@ -539,8 +663,7 @@ export default function SyncManager() {
             if (navigator.onLine) {
                 startSync();
             }
-            updateStatus();
-        }, 10000); // 10s para mayor agilidad en campo
+            }, 10000); // 10s para mayor agilidad en campo
 
         return () => {
             window.removeEventListener('online', handleOnline);

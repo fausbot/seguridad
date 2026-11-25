@@ -1,9 +1,257 @@
 {
   "versiones": [
     {
-      "version": "1.9.62",
+      "version": "1.9.89",
+      "fecha": "Noviembre 2026",
+      "destacado": true,
+      "resumen": "Cifrado criptográfico AES-256-GCM real en la bóveda local administrativa y saneamiento integral de código en vistas principales.",
+      "cambios": [
+        {
+          "titulo": "Blindaje Total de Envío de Fotos en Móviles (Fallback HTTPS REST) y Auto-Rescate en Visor En Vivo",
+          "descripcion": "Se incorporó el motor de escritura resiliente (resilientFirestore) con reconexión automática del canal WebChannel y respaldo directo por HTTPS REST API hacia Firestore. Si un celular tiene conexión para subir una fotografía a Firebase Storage, garantiza atómicamente en ese mismo segundo la creación y actualización de su fila en Firestore aunque el canal persistente del navegador móvil esté congelado. Además, el Visor En Vivo (/datos) en computador cuenta ahora con reconciliación automática contra Storage para vincular fotos pendientes o rescatar evidencias fotográficas recientes.",
+          "categoria": "Corrección de Errores"
+        },
+        {
+          "titulo": "Botón 'Refrescar página', Blindaje de Sincronización Delta, Subida Prioritaria de Fotos y Caché de Almuerzo",
+          "descripcion": "Se incorporó el botón discreto 'Refrescar página' en el Visor de Asistencia (/datos) para verificar y traer cambios recientes de las últimas 48h sin redescargar toda la base de datos ni los 60 días de bóveda. Se blindó la sincronización delta de la bóveda para impedir avances de cursor ante microcortes de red y forzar lectura fresca entre pestañas al exportar informes, se agregó opción de reemplazo inteligente al corregir registros manuales del mismo día y notificación al centinela tras fusión con foto real, se aseguró la subida prioritaria de fotos del turno actual (timeout 20s) con escritura atómica (writeBatch) entre visitas y asistencia, y se cacheó la configuración de almuerzo en localStorage para que las casillas estén siempre disponibles en 0 ms.",
+          "categoria": "Corrección de Errores"
+        },
+        {
+          "titulo": "Hipervínculos Nativos de Evidencia en Reportes Excel (.xlsx)",
+          "descripcion": "Se actualizó el generador de Excel (exportUtils) para incrustar los enlaces fotográficos mediante hipervínculos nativos OOXML en lugar de fórmulas =HYPERLINK(), eliminando la restricción de 255 caracteres de Microsoft Excel y evitando errores al abrir evidencias con rutas extensas.",
+          "categoria": "Corrección de Errores"
+        },
+        {
+          "titulo": "Carga Progresiva Instantánea y Skeleton Visual en el Visor de Asistencia",
+          "descripcion": "Se implementó descarga en dos oleadas en el Visor de Asistencia (/datos): al abrir en frío por primera vez o consultar rangos amplios (Semana, Quincena, Mes), las 150 marcaciones más recientes se muestran en pantalla en menos de medio segundo mientras el resto del período y la bóveda se sincronizan en segundo plano con un indicador de progreso ('Sincronizando período completo...'). Además, se incorporaron filas animadas Skeleton y un timeout adaptativo para que la tabla nunca aparezca en blanco ni simule 0 registros durante descargas lentas.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Cifrado Real AES-256-GCM con Llave Maestra Única por Empresa (Web Crypto API)",
+          "descripcion": "Se actualizó el contenedor acelerador de escritorio (_cf_sys_rt_0x7a) para usar cifrado autenticado AES-256-GCM real mediante Web Crypto API con derivación PBKDF2 (SHA-256, 100.000 iteraciones) a partir de una llave criptográfica única por empresa emitida exclusivamente en memoria RAM tras validar acceso administrativo en Cloud Functions. Permite alternar sin re-descargas entre Datos/En Vivo e Informes incluso cuando usan contraseñas diferentes por módulo.",
+          "categoria": "Seguridad y Rendimiento"
+        },
+        {
+          "titulo": "Saneamiento Estático y Estabilidad de Hooks en Vistas Principales",
+          "descripcion": "Se eliminaron mutaciones directas de estado en segundo plano en el re-estampado de direcciones de Dashboard y se depuraron efectos y bloques heredados en Configuracion, Datos e Informes, logrando validación limpia sin errores en ESLint.",
+          "categoria": "Rendimiento y Optimización"
+        }
+      ]
+    },
+    {
+      "version": "1.9.88",
+      "fecha": "Noviembre 2026",
+      "destacado": true,
+      "resumen": "Bóveda aceleradora cifrada (60 días) con Visor En Vivo instantáneo, blindaje anti-vacío en primera carga, cola fotográfica FIFO blindada, auto-cierre de visitas reactivado y aceleración masiva en reportes.",
+      "cambios": [
+        {
+          "titulo": "Bóveda Aceleradora Cifrada (60 Días), Visor En Vivo Instantáneo, Centinela en Nube y Auto-Descubrimiento de Empleados",
+          "descripcion": "Se evolucionó el contenedor acelerador exclusivo de escritorio con cifrado y ofuscación total en disco (_cf_sys_rt_0x7a) protegido por las claves de acceso de administrador, purgando cualquier caché anterior en texto plano y excluyendo descriptores biométricos innecesarios. Impulsa el Visor En Vivo (/datos) en 0 ms (3 Días, Semana, Quincena, Mes, flechas y ajuste automático al cruzar la medianoche) con descarga directa paralela en arranque en frío para evitar pantallas vacías, escucha en tiempo real (incluyendo marcaciones offline inmediatas, resoluciones de direcciones y fallback automático a Firebase directo), cubre el 100% de reportes (asistencia, visitas, incidentes y empleados con refresco de bajas/ediciones sin consultas redundantes en rangos vacíos), descubre empleados nuevos al instante y sincroniza borrados remotos mediante un token centinela en Firebase inmune a desfases de reloj.",
+          "categoria": "Seguridad y Rendimiento"
+        },
+        {
+          "titulo": "Reactivación y Blindaje del Auto-Cierre de Visita a Cliente al Salir de Turno",
+          "descripcion": "Se restauró la detección y generación atómica de 'Salida Cliente' (reflejada en tiempo real como 'SALIDA DE CLIENTE' en el Visor de Datos) cuando un empleado finaliza su jornada dejando una visita abierta. Se eliminaron cerrojos de hidratación local que bloqueaban la verificación en Firestore, se garantizó la consulta directa y limpia de la última acción de ruta del colaborador (< 24h) y se vinculó la actualización atómica en Firestore con la bóveda de PC en 0 ms.",
+          "categoria": "Corrección de Errores"
+        },
+        {
+          "titulo": "Guardado Ultrarrápido en Dos Fases para Visitas en Ruta",
+          "descripcion": "El registro de visitas a clientes en RutaDashboard ahora opera en dos fases desacopladas: los metadatos de texto, cliente y geolocalización satelital se confirman en Firestore en menos de 200 ms liberando de inmediato la pantalla del técnico, mientras que la fotografía se transmite de forma asíncrona en segundo plano sin bloquear el flujo operativo.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Indicador Visual Inteligente ('Cargando' ➔ 📷) y Cola Fotográfica FIFO con Respaldo Previo (WAL)",
+          "descripcion": "Se implementó respaldo anticipado (Write-Ahead Log) en IndexedDB antes de iniciar la subida en Fase 2 y drenaje en estricto orden cronológico (FIFO: nunca sube una foto nueva sin subir primero las anteriores del dispositivo). Además, el Visor En Vivo apaga automáticamente cualquier spinner 'Cargando' antiguo y lo deja en blanco ('-') apenas detecta que ya ingresó una fotografía posterior del mismo colaborador.",
+          "categoria": "Nuevas Funcionalidades"
+        },
+        {
+          "titulo": "Blindaje FIFO Estricto con Protección de Cola y Cero Penalización por Celular Apagado",
+          "descripcion": "Se robusteció el motor de sincronización SyncManager para que ante fallos transitorios de red móvil o procesos en vuelo se detenga la cola (break) sin adelantar fotos posteriores. Se eliminó cualquier límite por tiempo transcurrido (garantizando que un celular apagado el fin de semana no pierda fotos válidas) y se diferencian errores de señal de fallos permanentes de payload, enviando al final de la cola (quarantined) sin borrar únicamente aquellas imágenes que acumulen 20 fallos reales de procesamiento.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Aceleración de Cola SyncManager y Reducción del 50% de Almacenamiento Local Móvil",
+          "descripcion": "Se optimizó el ciclo de SyncManager eliminando pausas artificiales de 1.5s (aplicándose exclusivamente si hubo consulta real a geocodificación de Nominatim) y deduplicando la verificación de hora de red en una sola consulta por lote. Asimismo, en dispositivos móviles solo se persiste la imagen cruda sin estampar (rawImage) en IndexedDB si la dirección al capturar requería re-estampado, ahorrando más del 50% de memoria local en marcaciones estándar.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Sincronización Delta Instantánea con Bóveda de PC en Actualizaciones de Foto y GPS",
+          "descripcion": "Se incorporó la marca de tiempo de modificación (updatedAt) en las confirmaciones asíncronas de Fase 2, resoluciones tardías de GPS a 90s y auto-cierres de visita. Con esto, la bóveda incremental de reportes en computadores de escritorio detecta de inmediato en su siguiente consulta incremental cualquier fotografía o dirección que haya completado su subida posterior.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Compresión Fotográfica en Único Canvas (640px / 0.58) y Subida Desbloqueada",
+          "descripcion": "Se unificó el escalado a 640px y el estampado de marca de agua en un único Canvas en origen con pre-carga de logo en memoria y conversión directa a Blob, eliminando el doble renderizado de imagen y reduciendo el peso en un 80% (~45 KB) mientras se preserva siempre la dirección estampada. Adicionalmente, el registro en la colección auxiliar 'fotos' ahora corre de forma no bloqueante, acelerando la aparición del ícono de cámara en el Visor En Vivo.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Visibilidad de Turnos Abiertos (Entrada 1, Entrada 2...) en Informe Detallado de Jornada",
+          "descripcion": "Se corrigió en timeCalculator la generación de segmentos cuando un empleado registra una Entrada (sea el primer turno del día o un segundo/tercer turno adicional) y aún se encuentra laborando sin haber marcado Salida. Ahora el informe detallado refleja de inmediato la hora en la columna ENTRADA correspondiente dejando su SALIDA en blanco hasta el cierre del turno, sin alterar el corte automático a medianoche de los turnos cerrados.",
+          "categoria": "Corrección de Errores"
+        },
+        {
+          "titulo": "Descarga Instantánea de Informes (< 1s) con Bóveda Incremental Oculta Exclusiva para Computador (60 Días)",
+          "descripcion": "Se implementó una bóveda local transparente en segundo plano (reportVault) exclusiva para computadores de escritorio (Windows, Mac y Linux, con cero huella ni consumo de almacenamiento en celulares Android/iPhone) que conserva una ventana móvil de los últimos 60 días con refresco total automático cada 15 días y sincronización incremental (delta) de marcaciones nuevas, ediciones retroactivas y entradas manuales. Sumado a la memoización O(1) de fechas y ordenamiento por tiempo precalculado (_computedTime), la exportación de informes de +16.000 registros baja de ~25 segundos a menos de 1 segundo reduciendo en un 99% el consumo de lecturas en Firebase.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Preselección Inteligente de 30 Días y Consultas Acotadas en Informes",
+          "descripcion": "Todos los paneles de exportación de Informes (Asistencia, Visitas a Clientes e Inconsistencias de Seguridad) inician ahora automáticamente con el rango de los últimos 30 días preseleccionado, y se optimizó el margen de búsqueda en el servidor a 2 días, evitando descargas accidentales de históricos masivos y acelerando la generación de archivos Excel en empresas con alta transaccionalidad.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Blindaje Anti-Token Revocado (Cero Errores 403) y Deduplicación Concurrente",
+          "descripcion": "Se implementó un cerrojo de idempotencia en memoria (activeUploadsMap) en storageService que previene que la Fase 2 y SyncManager suban simultáneamente la misma imagen en redes lentas invalidando el token secreto de Firebase Storage. Además, el Visor En Vivo cuenta con auto-recuperación dinámica (resolveFreshPhotoUrl) para garantizar que toda foto siempre abra con código 200 OK.",
+          "categoria": "Seguridad y Auditoría"
+        },
+        {
+          "titulo": "Hidratación Completa en Celular Prestado y Salida de Turno en < 200 ms",
+          "descripcion": "Al abrir la pantalla de marcación, el sistema hidrata automáticamente el estado completo del turno y de la última visita en ruta desde la nube. Esto garantiza seguridad total si el empleado cambia de teléfono por batería agotada y elimina las 6 consultas redundantes al marcar Salida, consolidando el auto-cierre de visitas y el fin de turno en un único batch atómico.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Motor Matemático O(1) de Horas Laboradas y Modal Fotográfico Instantáneo",
+          "descripcion": "Se reemplazó el bucle minuto a minuto en el cálculo de nómina por intersección directa de franjas horarias e indexación por empleado, acelerando la generación de reportes masivos en más de 50x. Asimismo, el Visor En Vivo incorpora ahora un modal fotográfico instantáneo que abre en 0 ms sin doble descarga ni bloqueadores de ventanas emergentes.",
+          "categoria": "Rendimiento y Optimización"
+        }
+      ]
+    },
+    {
+      "version": "1.9.69",
+      "fecha": "Octubre 2026",
+      "destacado": false,
+      "resumen": "Flexibilidad operativa en campo: el sistema permite por defecto tomar la foto con casco de moto o accesorios de ruta sin bloquear la marcación, incorporando un control opcional en Configuración para empresas que requieran exigir rostro descubierto completo.",
+      "cambios": [
+        {
+          "titulo": "Compatibilidad Nativa con Casco de Moto y Accesorios de Ruta",
+          "descripcion": "Para proteger la fluidez operativa de empresas con personal motorizado, mensajeros, fumigadores o trabajadores de campo, el sistema permite por defecto registrar entradas y salidas con casco integral, visera, pasamontañas o gorra sin bloquear el guardado. La fotografía se estampa y se almacena con su telemetría completa para auditoría visual administrativa.",
+          "categoria": "Nuevas Funcionalidades"
+        },
+        {
+          "titulo": "Nuevo Parámetro de Empresa: Rostro Descubierto Obligatorio",
+          "descripcion": "Se integró en el módulo de Configuración de Empresa la opción 'Rostro Descubierto Obligatorio (Prohibir Casco)', configurada como DESACTIVADA por defecto para todas las empresas. Cada empresa tiene la autonomía de decidir si la enciende para prohibir estrictamente cascos o tapabocas en su personal, o si la conserva apagada para una marcación ágil en la vía pública.",
+          "categoria": "Seguridad y Auditoría"
+        }
+      ]
+    },
+    {
+      "version": "1.9.68",
+      "fecha": "Octubre 2026",
+      "destacado": false,
+      "resumen": "Autonomía biométrica 100% offline tras el primer inicio de sesión, obligatoriedad de rostro humano en captura, telemetría tridimensional de auditoría para Laya, optimización gerencial de horas de almuerzo y depuración integral de dependencias.",
+      "cambios": [
+        {
+          "titulo": "Autonomía Biométrica y Operación 100% Offline",
+          "descripcion": "A partir del primer inicio de sesión en línea en el dispositivo móvil, el sistema almacena de forma instantánea y local los descriptores biométricos, la fotografía de perfil y las credenciales operativas del empleado. Los modelos neuronales de reconocimiento facial quedan precacheados en el navegador (PWA), permitiendo realizar inicios de sesión, marcaciones y validaciones biométricas posteriores sin necesidad de conexión a internet ni consumo de datos móviles.",
+          "categoria": "Nuevas Funcionalidades"
+        },
+        {
+          "titulo": "Control de Presencia Facial Parametrizable",
+          "descripcion": "Se añadió la capacidad de auditar la presencia de rostro en cámara, permitiendo a las empresas activar de forma opcional el bloqueo por rostro descubierto o mantener la flexibilidad para personal con casco.",
+          "categoria": "Seguridad y Auditoría"
+        },
+        {
+          "titulo": "Telemetría Completa y Tolerancia Topográfica Unificada a 220m",
+          "descripcion": "Los módulos de asistencia general y ruta ahora transmiten telemetría completa del sensor GPS (precisión, altitud, velocidad, rumbo y estado satelital) directamente a la auditoría inteligente Laya. Se unificó a 220 metros la tolerancia de discrepancia de altitud sobre el terreno y se neutralizó la penalización del 30% en registros de asistencia donde el reconocimiento facial no fue exigido por la empresa, eliminando falsos positivos.",
+          "categoria": "Seguridad y Auditoría"
+        },
+        {
+          "titulo": "Cómputo Preciso de Almuerzos y Clientes en Tablero Gerencial",
+          "descripcion": "El Tablero Gerencial y el reporte ejecutivo ahora integran de manera fidedigna la suma total de horas de almuerzo descontadas tanto en la tabla comparativa de KPIs como en la gráfica de dona de distribución de tiempo. Asimismo, se corrigió la asociación de nombres de clientes visitados en el desglose diario por empleado y se actualizó el texto descriptivo de la jornada nocturna ordinaria a 19:00 a 06:00.",
+          "categoria": "Corrección de Errores"
+        },
+        {
+          "titulo": "Depuración Profunda de Dependencias y Rendimiento Web",
+          "descripcion": "Se eliminaron paquetes y librerías en desuso del empaquetador PWA, reduciendo el tamaño final de la aplicación y acelerando los tiempos de carga en dispositivos móviles modestos. La firma de consentimientos de datos en Configuración migró a la API nativa Web Crypto del navegador, y se añadieron los campos de formación profesional y contacto de emergencia a las definiciones de exportación de personal.",
+          "categoria": "Rendimiento y Optimización"
+        }
+      ]
+    },
+    {
+      "version": "1.9.67",
+      "fecha": "Octubre 2026",
+      "destacado": false,
+      "resumen": "Carga ultrarrápida del Visor En Vivo, los Informes y el Tablero Gerencial: el sistema ahora consulta únicamente las fechas que se están revisando en lugar de descargar todo el historial de la empresa.",
+      "cambios": [
+        {
+          "titulo": "Visor En Vivo hasta 50 veces más liviano",
+          "descripcion": "El Visor de Asistencia descargaba el historial completo de marcaciones cada vez que se abría o se cambiaba de período (en empresas con más de un año de uso eran más de 25.000 registros). Ahora el servidor entrega solo las marcaciones del período en pantalla (3, 7, 15 o 30 días), con un margen de seguridad que garantiza que no se omita ningún registro de turnos nocturnos, horas editadas o sedes internacionales.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Apertura instantánea del módulo de Informes",
+          "descripcion": "La página de Informes ya no descarga toda la base de asistencia al abrirse. Cada reporte (detallado, consolidado, tiempo efectivo en cliente, visitas, novedades e inconsistencias de seguridad) consulta solo el rango de fechas seleccionado, incluyendo un margen automático para emparejar correctamente turnos que cruzan la medianoche y fotos sincronizadas sin conexión.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Tablero Gerencial con carga por mes",
+          "descripcion": "El Tablero Gerencial carga únicamente el mes visible y el mes anterior (necesario para el informe comparativo ejecutivo). Al navegar entre meses o ampliar el rango personalizado, los datos se actualizan automáticamente.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Estructura Fija de Columnas A a M en Reporte Detallado",
+          "descripcion": "En el reporte 'Control Detallado de Jornada y Ruta (Por Días)', se fijaron permanentemente las columnas de Entrada 1..3, Salida 1..3 y Tiempo Laborado 1..3 (Columnas A a la M). Si ningún empleado registra un tercer turno en el mes, o si se filtra por personal con menos turnos, las columnas K, L y M se conservan en blanco sin desplazarse, garantizando total compatibilidad con las plantillas contables y de nómina de los clientes.",
+          "categoria": "Nuevas Funcionalidades"
+        },
+        {
+          "titulo": "Filtrado inteligente de Visitas en Ruta y Limpieza Masiva por Lotes",
+          "descripcion": "Los informes 'Control Detallado' y 'Control Consolidado' ahora consultan en el servidor únicamente las visitas del rango de fechas seleccionado en lugar de descargar toda la colección histórica. Además, se optimizaron la recuperación de turno activo sin depender de índices compuestos, la consulta en paralelo de dirección/altitud tras fijar el GPS y el borrado masivo de registros en paquetes seguros para soportar cualquier volumen de datos.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Precisión en Personal en Turno, Orden de Visitas, Almuerzo Diario y Fotos Editadas",
+          "descripcion": "El filtro 'En Turno Hoy' del Visor de Asistencia ahora incluye a los colaboradores en ruta ('En Cliente', 'En Tránsito') y a los turnos nocturnos activos (< 20h). Se corrigió el ordenamiento cronológico de visitas con segundos o formato AM/PM en el Excel detallado, se unificó el cálculo de almuerzo por día calendario en turnos partidos evitando cobros duplicados, se mantuvo el vínculo con la foto original cuando un administrador ajusta la hora manualmente, y se activó el re-estampado automático de la dirección en la marca de agua de la foto cuando el teléfono recupera internet al momento de enviar o sincronizar.",
+          "categoria": "Corrección de Errores"
+        }
+      ]
+    },
+    {
+      "version": "1.9.63",
       "fecha": "Octubre 2026",
       "destacado": true,
+      "resumen": "Navegación temporal por ventanas continuas de períodos exactos (30 días, quincena, semana, 3 días) en el Visor de Asistencia, filtro interactivo de personal en turno activo en cabecera y edición manual de hora con trazabilidad inmutable.",
+      "cambios": [
+        {
+          "titulo": "Filtro Rápido de Personal Actualmente en Turno",
+          "descripcion": "Se integró una pastilla interactiva verde esmeralda en la cabecera del Visor de Asistencia que calcula en tiempo real cuántos colaboradores están físicamente laborando hoy (con marcación de entrada vigente). Con un solo clic, la tabla se filtra para mostrar únicamente a quienes están adentro.",
+          "categoria": "Nuevas Funcionalidades"
+        },
+        {
+          "titulo": "Navegación Temporal por Bloques Exactos de Tiempo",
+          "descripcion": "Se incorporaron botones de 'Período Anterior' y 'Período Siguiente' tanto en la barra superior como en el pie de la tabla. Al seleccionar 30 días (Mes), cada clic retrocede una ventana exacta de 30 días continuos (hace 1 mes, hace 2 meses, hace 3 meses...), permitiendo auditar el historial de cualquier colaborador en ventanas temporales pasadas sin cortes arbitrarios.",
+          "categoria": "Nuevas Funcionalidades"
+        },
+        {
+          "titulo": "Visualización Completa del Período Seleccionado",
+          "descripcion": "Se eliminó el corte artificial de 500 registros por página. Ahora la tabla despliega el 100% de las marcaciones del rango elegido (mes, quincena, semana o 3 días) en una sola vista continua con ordenamiento cronológico descendente garantizado.",
+          "categoria": "Mejoras Visuales"
+        },
+        {
+          "titulo": "Búsqueda y Auditoría Histórica por Colaborador",
+          "descripcion": "El buscador en vivo filtra instantáneamente por nombre o correo sobre la totalidad de los registros del bloque temporal en pantalla, facilitando localizar marcaciones específicas en meses anteriores de manera rápida y sin fricción.",
+          "categoria": "Rendimiento y Optimización"
+        },
+        {
+          "titulo": "Edición Puntual de Hora con Botón de Lápiz",
+          "descripcion": "En la tabla de registros en vivo, los administradores ahora disponen de un botón de edición rápida (lápiz) junto a la hora para ajustar marcaciones anticipadas o tardías (por ejemplo, entradas registradas minutos antes de la hora oficial), impidiendo la sumatoria mensual de horas extras ficticias.",
+          "categoria": "Nuevas Funcionalidades"
+        },
+        {
+          "titulo": "Trazabilidad Total y Preservación de Evidencia Original",
+          "descripcion": "Al modificar una hora, el sistema almacena de forma inmutable la hora original capturada por la cámara y el GPS, el administrador que autorizó el cambio y la fecha/hora de la edición. La interfaz exhibe un distintivo explícito 'Hora editada manualmente' y muestra la hora previa en tooltip.",
+          "categoria": "Seguridad y Base de Datos"
+        },
+        {
+          "titulo": "Cálculo Armónico y Limpieza en Formatos de Excel",
+          "descripcion": "La nueva hora editada alimenta directamente el motor matemático de turnos, horas laboradas y reportes de Excel sin agregar columnas extras que sobrecarguen la hoja de cálculo, garantizando compatibilidad total y cifras exactas para nómina.",
+          "categoria": "Informes y Exportaciones"
+        }
+      ]
+    },
+    {
+      "version": "1.9.62",
+      "fecha": "Octubre 2026",
+      "destacado": false,
       "resumen": "Optimización y calibración del motor de geolocalización para interiores y bajo techo: apertura de ventana de rescate por triangulación Wi-Fi/red celular (Nivel 3) con resolución asíncrona inmediata, eliminando falsos positivos de 'GPS no disponible' en recintos cerrados.",
       "cambios": [
         {

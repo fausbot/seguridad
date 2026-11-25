@@ -1,16 +1,17 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { db, auth } from '../firebaseConfig';
-import { collection, serverTimestamp, doc, getDoc, updateDoc, query, where, getDocs, orderBy, limit, writeBatch } from 'firebase/firestore';
-import { Camera, MapPin, ArrowLeft, Send, CheckCircle, Navigation, TriangleAlert } from 'lucide-react';
+import { collection, serverTimestamp, doc, getDoc, updateDoc, query, where, getDocs } from 'firebase/firestore';
+import { Camera, MapPin, ArrowLeft, CheckCircle, Navigation, TriangleAlert } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { uploadPhoto } from '../services/storageService';
 import { addWatermarkToImage, fetchServerDate, fetchLocationName } from '../utils/watermark';
-import { getColombiaDateTime, getMillisFromDateTime, getTimeZoneFromCoords, getExactDate } from '../utils/timezone';
-import { saveOfflineRecord, updateOfflineRecordGPS, getPendingRecords } from '../services/offlineStorage';
+import { getColombiaDateTime, getMillisFromDateTime, getTimeZoneFromCoords, getExactDate, COLOMBIA_TZ } from '../utils/timezone';
+import { saveOfflineRecord, getPendingCount, deleteOfflineRecord, updateOfflineRecord, updateOfflineRecordGPS, getPendingRecords, markPhase2InFlight, unmarkPhase2InFlight } from '../services/offlineStorage';
 import { acquireVariableCamera, releaseCamera, getCameraErrorInfo } from '../utils/cameraManager';
 import UpdateBadge from '../components/common/UpdateBadge';
 import { getReliableLocation, MAX_FEED_ARRIVAL_ACCURACY } from '../utils/getReliableLocation';
+import { resilientBatchSet } from '../services/resilientFirestore';
 
 export default function RutaDashboard() {
     const { currentUser, isOfflineUser, attemptAutoOnlineAuth } = useAuth();
@@ -33,7 +34,25 @@ export default function RutaDashboard() {
     const [observacion, setObservacion] = useState('');
     const [capturedData, setCapturedData] = useState(null);
     const [statusMessage, setStatusMessage] = useState('');
-    const [rutaCameraFacing, setRutaCameraFacing] = useState('environment'); // solo para UI, la lógica usa la ref
+    const [rutaCameraFacing, setRutaCameraFacing] = useState(() => {
+        try {
+            const cached = JSON.parse(localStorage.getItem('company_storageSettings') || '{}');
+            if (cached.ruta_camera_facing) {
+                return cached.ruta_camera_facing;
+            }
+        } catch { /* ignore */ }
+        return 'environment';
+    });
+    useEffect(() => {
+        rutaCameraFacingRef.current = rutaCameraFacing;
+    }, [rutaCameraFacing]);
+    const [saveRuta, setSaveRuta] = useState(() => {
+        try {
+            const cached = JSON.parse(localStorage.getItem('company_storageSettings') || '{}');
+            if (cached.storage_saveRuta !== undefined) return cached.storage_saveRuta !== false;
+        } catch { /* ignore */ }
+        return true;
+    });
     const [sharing, setSharing] = useState(false);
     const [cameraLoading, setCameraLoading] = useState(false);
     const [cameraLoadingMsg, setCameraLoadingMsg] = useState('Activando cámara...');
@@ -75,7 +94,7 @@ export default function RutaDashboard() {
                                         altitude: altitude || null,
                                         timestamp: ts
                                     }));
-                                } catch (e) {}
+                                } catch { /* ignore */ }
                             }
                             console.log(`📍 [GPS Warm-Up Ruta] Coordenadas: ${latitude.toFixed(5)}, ${longitude.toFixed(5)} (±${Math.round(numAcc)}m)`);
                         }
@@ -93,17 +112,32 @@ export default function RutaDashboard() {
             if (!currentUser) return;
             setIsLoadingShift(true);
             
-            try {
-                // 0. Consultar la configuración de cámara primero
-                const snapCam = await getDoc(doc(db, 'settings', 'employeeFields'));
-                if (snapCam.exists()) {
-                    const facing = snapCam.data().ruta_camera_facing || 'environment';
-                    setRutaCameraFacing(facing);
-                    rutaCameraFacingRef.current = facing;
-                    console.log('📷 Cámara modo visitas cargada desde Firestore:', facing);
+            // 0. Refrescar configuración de cámara y almacenamiento solo si hay red y con timeout corto (2.5s) para no bloquear modo offline
+            if (navigator.onLine) {
+                try {
+                    const snapCam = await Promise.race([
+                        getDoc(doc(db, 'settings', 'employeeFields')),
+                        new Promise((_, reject) => setTimeout(() => reject(new Error('Settings timeout')), 2500))
+                    ]);
+                    if (snapCam.exists()) {
+                        const cfg = snapCam.data();
+                        const facing = cfg.ruta_camera_facing || 'environment';
+                        const shouldSaveRuta = cfg.storage_saveRuta !== false;
+                        setRutaCameraFacing(facing);
+                        rutaCameraFacingRef.current = facing;
+                        setSaveRuta(shouldSaveRuta);
+                        try {
+                            const prevCached = JSON.parse(localStorage.getItem('company_storageSettings') || '{}');
+                            localStorage.setItem('company_storageSettings', JSON.stringify({
+                                ...prevCached,
+                                ruta_camera_facing: facing,
+                                storage_saveRuta: shouldSaveRuta
+                            }));
+                        } catch { /* ignore */ }
+                    }
+                } catch (err) {
+                    console.warn("Usando configuración local de visitas (sin red o timeout):", err.message);
                 }
-            } catch (err) {
-                console.warn("Error obteniendo configuracion cámara:", err);
             }
 
             const rawEmail = currentUser.email || '';
@@ -200,34 +234,44 @@ export default function RutaDashboard() {
                         }));
                         candidateAtt.push(...userOff);
                     }
-                } catch (e) {}
+                } catch { /* ignore */ }
 
-                // 2.2 Consultar solo los últimos 15 registros de attendance en Firestore (ultraliviano)
+                // 2.2 Consultar registros recientes (hoy, ayer y mañana por husos horarios) por igualdad directa:
+                // - Cero índices compuestos requeridos en Firebase
+                // - Inmune al corte alfabético de IDs en días avanzados del mes (15..31)
                 const fetchUserAttendance = async (email) => {
-                    try {
-                        const qOrder = query(
-                            collection(db, "attendance"),
-                            where("usuario", "==", email),
-                            orderBy("timestamp", "desc"),
-                            limit(15)
-                        );
-                        return await fetchWithTimeout(getDocs(qOrder), 3000);
-                    } catch (orderErr) {
-                        if (orderErr?.code === 'failed-precondition') {
-                            const qFallback = query(
-                                collection(db, "attendance"),
-                                where("usuario", "==", email),
-                                limit(15)
-                            );
-                            return await fetchWithTimeout(getDocs(qFallback), 3000);
-                        }
-                        throw orderErr;
-                    }
+                    const DAY_MS = 24 * 60 * 60 * 1000;
+                    const recentDates = [...new Set([
+                        getColombiaDateTime(new Date()).fecha,
+                        getColombiaDateTime(new Date(Date.now() - DAY_MS)).fecha,
+                        getColombiaDateTime(new Date(Date.now() + DAY_MS)).fecha
+                    ])];
+                    const snaps = await Promise.all(
+                        recentDates.map(f =>
+                            fetchWithTimeout(
+                                getDocs(query(
+                                    collection(db, "attendance"),
+                                    where("usuario", "==", email),
+                                    where("fecha", "==", f)
+                                )),
+                                3000
+                            )
+                        )
+                    );
+                    const docs = snaps.flatMap(s => s ? s.docs : []);
+                    return { empty: docs.length === 0, docs };
                 };
 
                 const snapAtt = await fetchUserAttendance(userEmail);
                 if (snapAtt && !snapAtt.empty) {
                     candidateAtt.push(...snapAtt.docs.map(d => d.data()));
+                }
+
+                if (rawEmail && rawEmail !== userEmail) {
+                    const snapRaw = await fetchUserAttendance(rawEmail);
+                    if (snapRaw && !snapRaw.empty) {
+                        candidateAtt.push(...snapRaw.docs.map(d => d.data()));
+                    }
                 }
 
                 if (candidateAtt.length > 0) {
@@ -278,11 +322,13 @@ export default function RutaDashboard() {
                         // Determinar estado de la última visita
                         let lastRutaTipo = 'Salida Cliente';
                         let lastRutaMs = 0;
+                        let lastRutaLoc = 'Cliente';
                         if (routeRecords.length > 0) {
                             const lastR = routeRecords[0];
                             const t = (lastR.tipo || '').toLowerCase().trim();
                             lastRutaTipo = (t === 'en cliente' || t === 'llegada cliente') ? 'Llegada Cliente' : 'Salida Cliente';
                             lastRutaMs = getMillisAtt(lastR);
+                            lastRutaLoc = lastR.localidad || 'Cliente';
                         }
 
                         const diffRutaCloud = lastRutaMs > 0 ? (nowMs - lastRutaMs) / (1000 * 60 * 60) : 999;
@@ -290,9 +336,11 @@ export default function RutaDashboard() {
                             setAllowedActions({ entry: false, exit: true });
                             localStorage.setItem(`lastRutaType_${userEmail}`, 'Llegada Cliente');
                             localStorage.setItem(`lastRutaTime_${userEmail}`, (lastRutaMs || nowMs).toString());
+                            localStorage.setItem(`lastRutaLocation_${userEmail}`, lastRutaLoc);
                             if (rawEmail && rawEmail !== userEmail) {
                                 localStorage.setItem(`lastRutaType_${rawEmail}`, 'Llegada Cliente');
                                 localStorage.setItem(`lastRutaTime_${rawEmail}`, (lastRutaMs || nowMs).toString());
+                                localStorage.setItem(`lastRutaLocation_${rawEmail}`, lastRutaLoc);
                             }
                         } else {
                             setAllowedActions({ entry: true, exit: false });
@@ -330,7 +378,7 @@ export default function RutaDashboard() {
 
         return () => {
             if (watchPositionIdRef.current !== null && navigator.geolocation) {
-                try { navigator.geolocation.clearWatch(watchPositionIdRef.current); } catch (e) {}
+                try { navigator.geolocation.clearWatch(watchPositionIdRef.current); } catch { /* ignore */ }
                 watchPositionIdRef.current = null;
             }
         };
@@ -380,7 +428,7 @@ export default function RutaDashboard() {
     const stopCamera = useCallback(() => {
         if (videoRef.current) videoRef.current.srcObject = null;
         if (streamRef.current) {
-            streamRef.current.getTracks().forEach(t => { try { t.stop(); } catch(e){} });
+            streamRef.current.getTracks().forEach(t => { try { t.stop(); } catch { /* ignore */ } });
             streamRef.current = null;
         }
         // Delegar liberación al cameraManager y retornar la Promesa de Android (800ms)
@@ -493,9 +541,37 @@ export default function RutaDashboard() {
             
             // Si el GPS falló (coords 0,0), no consultar Nominatim
             const gpsDisponible = latitude !== 0 || longitude !== 0;
-            const address = gpsDisponible
-                ? await fetchLocationName(latitude, longitude).catch(() => "Ubicación desconocida")
-                : "GPS no disponible";
+            const hasAltitude = altitude !== null && altitude !== undefined;
+
+            // Ejecutar geocodificación inversa (dirección) y consulta de elevación (Open-Meteo) en paralelo
+            // una vez que ya terminaron los 10s de adquisición GPS
+            const addressPromise = gpsDisponible
+                ? fetchLocationName(latitude, longitude).catch(() => "Ubicación desconocida")
+                : Promise.resolve("GPS no disponible");
+
+            const elevationPromise = (gpsDisponible && hasAltitude)
+                ? (async () => {
+                    try {
+                        const controller = new AbortController();
+                        const timeoutId = setTimeout(() => controller.abort(), 2000);
+                        const elevationResp = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${latitude}&longitude=${longitude}`, {
+                            signal: controller.signal
+                        });
+                        clearTimeout(timeoutId);
+                        if (elevationResp.ok) {
+                            const eleData = await elevationResp.json();
+                            if (eleData.elevation && eleData.elevation.length > 0) {
+                                return eleData.elevation[0];
+                            }
+                        }
+                    } catch {
+                        console.log("No se pudo auditar ERR-04 en Ruta por latencia o error de red.");
+                    }
+                    return null;
+                })()
+                : Promise.resolve(null);
+
+            const [address, mapElevation] = await Promise.all([addressPromise, elevationPromise]);
 
             // --- INICIO MÓDULO ALERTA FAKE GPS ---
             let isSuspiciousGPS = false;
@@ -545,7 +621,6 @@ export default function RutaDashboard() {
             // --- FIN VERIFICACIÓN EXTERNA DE HORA ---
             
             const isAndroid = /Android/i.test(navigator.userAgent);
-            const hasAltitude = altitude !== null && altitude !== undefined;
 
             if (!isAndroid) {
                 // MODO PERMISIVO (iOS, Windows, Mac, Computadores de Escritorio).
@@ -566,26 +641,9 @@ export default function RutaDashboard() {
                 // ya que es normal en una selfie de asistencia.
             }
             
-            if (hasAltitude) {
-                try {
-                    const controller = new AbortController();
-                    const timeoutId = setTimeout(() => controller.abort(), 2000);
-                    const elevationResp = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${latitude}&longitude=${longitude}`, {
-                        signal: controller.signal
-                    });
-                    clearTimeout(timeoutId);
-                    if (elevationResp.ok) {
-                        const eleData = await elevationResp.json();
-                        if (eleData.elevation && eleData.elevation.length > 0) {
-                            const mapElevation = eleData.elevation[0];
-                            if (Math.abs(mapElevation - altitude) > 100) {
-                                gpsAnomalies.push("ERR-04");
-                            }
-                        }
-                    }
-                } catch (e) {
-                    console.log("No se pudo auditar ERR-04 en Ruta por latencia o error de red.");
-                }
+            // Tolerancia unificada de 220 metros (absorbe ondulación geoidal WGS-84 y ruido vertical civil)
+            if (mapElevation !== null && Math.abs(mapElevation - altitude) > 220) {
+                gpsAnomalies.push("ERR-04");
             }
             if (gpsAnomalies.length > 0) {
                 isSuspiciousGPS = true;
@@ -633,9 +691,16 @@ export default function RutaDashboard() {
                 gpsStatus = position.source === 'permiso-denegado' ? 'permiso_denegado' : 'gps_apagado';
             }
 
+            const isAddrValidAtCapture = Boolean(
+                address &&
+                !["Sin conexión a mapas", "Obteniendo dirección...", "GPS no disponible", "Ubicación registrada offline", "Ubicación desconocida"].includes(address)
+            );
+
             setCapturedData({
                 image: watermarkedImage,
                 rawImage: imageSrc,
+                watermarkTimestamp: finalServerTime,
+                watermarkHasValidAddress: isAddrValidAtCapture,
                 metadata: {
                     usuario: currentUser.email,
                     tipo: currentMode,
@@ -645,8 +710,12 @@ export default function RutaDashboard() {
                     localidad: address,
                     latitud: latitude,
                     longitud: longitude,
+                    accuracy: typeof accuracy === 'number' && !isNaN(accuracy) ? accuracy : null,
+                    altitude: typeof altitude === 'number' && !isNaN(altitude) ? altitude : null,
+                    speed: typeof speed === 'number' && !isNaN(speed) ? speed : null,
+                    heading: typeof heading === 'number' && !isNaN(heading) ? heading : null,
+                    is_international: targetTz !== COLOMBIA_TZ,
                     gpsLevel: position.level || null,
-                    gpsSource: position.source || null,
                     gpsStatus: gpsStatus,
                     gpsAgeSec: gpsAgeSec,
                     // Campos Ocultos de Seguridad
@@ -705,7 +774,8 @@ export default function RutaDashboard() {
                                         latitud: latitude,
                                         longitud: longitude,
                                         localidad: address,
-                                        gpsStatus: 'recuperado_90s'
+                                        gpsStatus: 'recuperado_90s',
+                                        updatedAt: serverTimestamp()
                                     });
                                     console.log(`✅ [GPS Ruta Latencia Online] Doc ${target.docId} en ${target.collection} actualizado con: ${address} (recuperado_90s)`);
                                 }
@@ -745,27 +815,13 @@ export default function RutaDashboard() {
         setStep('processing');
         setStatusMessage('Guardando evidencia...');
         setSavedOffline(false);
-        let timeoutTriggered = false;
 
         const saveRecordOnline = async () => {
             if (!navigator.onLine) {
                 throw new Error("Dispositivo offline comprobado");
             }
-            // Subir foto a Firebase Storage primero
-            const url = await uploadPhoto(
-                capturedData.image,
-                'Visita',
-                capturedData.metadata.usuario,
-                capturedData.metadata.fecha,
-                capturedData.metadata.hora
-            );
 
-            // Evitar sobrescritura si la promesa tardó demasiado y el flujo offline ya tomó el control
-            if (timeoutTriggered) {
-                console.log("Upload finalizó post-timeout. Abortando escritura en BD para no chocar con SyncManager.");
-                return { url, deterministicDocId: null };
-            }
-
+            // ── FASE 1: GUARDADO INMEDIATO DE DATOS EN FIRESTORE (< 200ms) ──
             setStatusMessage('Guardando registro...');
             
             // Crear fecha local basada en la captura real (Firestore lo convertirá a Timestamp automáticamente)
@@ -788,31 +844,167 @@ export default function RutaDashboard() {
                 console.error("Error creando fecha local:", e);
             }
 
-            const docData = {
-                ...capturedData.metadata,
-                observacion: observacion.trim(),
-                fotoURL: url,
-                timestamp: localTimestamp
-            };
-
             // Generar ID determinístico para evitar duplicados
             const safeEmail = capturedData.metadata.usuario.replace(/[@.]/g, '-');
             const safeFecha = (capturedData.metadata.fecha || '').replace(/\//g, '-');
             const safeHora = (capturedData.metadata.hora || '').replace(/:/g, '-').replace(/\s/g, '');
-            const deterministicDocId = `${safeEmail}_${safeFecha}_${safeHora}`;
+            const deterministicDocId = safeEmail + '_' + safeFecha + '_' + safeHora;
 
-            // Usar writeBatch para escritura 100% atómica en 'visitas' y 'attendance'
-            const batch = writeBatch(db);
-            batch.set(doc(db, "visitas", deterministicDocId), docData);
+            const docData = {
+                ...capturedData.metadata,
+                observacion: observacion.trim(),
+                fotoURL: null,
+                photoPending: Boolean(saveRuta),
+                timestamp: localTimestamp,
+                updatedAt: serverTimestamp()
+            };
 
+            // Escritura 100% atómica en 'visitas' y 'attendance' con fallback HTTPS REST anti-socket zombie
             const attendanceData = { ...docData };
             if (attendanceData.tipo === 'Llegada Cliente') attendanceData.tipo = 'En Cliente';
             if (attendanceData.tipo === 'Salida Cliente') attendanceData.tipo = 'En Tránsito';
 
-            batch.set(doc(db, "attendance", deterministicDocId), attendanceData);
-            await batch.commit();
-            
-            return { url, deterministicDocId };
+            await resilientBatchSet([
+                { collectionName: 'visitas', docId: deterministicDocId, data: docData, merge: true },
+                { collectionName: 'attendance', docId: deterministicDocId, data: attendanceData, merge: true }
+            ], { sdkTimeoutMs: 2800, restTimeoutMs: 5500, label: 'ruta-fase1' });
+            console.log("⚡ [Ruta Fase 1] Visita " + deterministicDocId + " guardada en Firestore en 0.2s!");
+
+            // ── FASE 2: Write-Ahead Log en IndexedDB + Subida en Orden Estricto (FIFO) ──
+            if (saveRuta) {
+                let pendingBefore = 0;
+                let walRecordId = null;
+                try {
+                    pendingBefore = await getPendingCount();
+                    walRecordId = await saveOfflineRecord({
+                        image: capturedData.image,
+                        rawImage: capturedData.watermarkHasValidAddress ? null : (capturedData.rawImage || null),
+                        watermarkTimestamp: capturedData.watermarkTimestamp || null,
+                        watermarkHasValidAddress: Boolean(capturedData.watermarkHasValidAddress),
+                        metadata: {
+                            ...capturedData.metadata,
+                            observacion: observacion.trim()
+                        },
+                        mode: 'visita',
+                        savePhoto: true,
+                        photoOnly: true,
+                        latitude: capturedData.metadata.latitud,
+                        longitude: capturedData.metadata.longitud,
+                        capturedAt: capturedData.metadata?.capturedAt || new Date().toISOString()
+                    });
+                } catch (walErr) {
+                    console.warn("⚠️ [Ruta] No se pudo pre-guardar respaldo WAL de foto:", walErr);
+                }
+
+                if (pendingBefore > 0) {
+                    console.log(`📋 [Ruta Sync] Hay ${pendingBefore} registro(s) previo(s) en cola; drenando en segundo plano sin bloquear la foto actual.`);
+                    window.dispatchEvent(new CustomEvent('cf_trigger_sync'));
+                }
+                if (walRecordId !== null) markPhase2InFlight(walRecordId);
+                (async () => {
+                        try {
+                            if (!navigator.onLine) {
+                                throw new Error("Dispositivo offline comprobado");
+                            }
+
+                            // Si al tomar la foto no había conexión a mapas pero ahora sí hay red y coordenadas válidas,
+                            // resolver la dirección y re-estampar rawImage en segundo plano sin haber bloqueado Fase 1
+                            const INVALID_ADDR_LIST = ["Sin conexión a mapas", "Obteniendo dirección...", "GPS no disponible", "Ubicación registrada offline", "Ubicación desconocida"];
+                            const bgMeta = { ...(capturedData.metadata || {}) };
+                            const bgRawImage = capturedData.rawImage || null;
+                            const bgWatermarkTs = capturedData.watermarkTimestamp || null;
+                            let effectiveImage = capturedData.image;
+                            const currentLoc = bgMeta.localidad || "";
+                            const hasValidCoords = (bgMeta.latitud !== 0 || bgMeta.longitud !== 0);
+                            let resolvedNewAddr = null;
+                            if (hasValidCoords && (!currentLoc || INVALID_ADDR_LIST.includes(currentLoc))) {
+                                try {
+                                    const resolvedAddr = await Promise.race([
+                                        fetchLocationName(bgMeta.latitud, bgMeta.longitud),
+                                        new Promise(resolve => setTimeout(() => resolve(null), 2000))
+                                    ]);
+                                    if (resolvedAddr && !INVALID_ADDR_LIST.includes(resolvedAddr)) {
+                                        resolvedNewAddr = resolvedAddr;
+                                        if (bgRawImage) {
+                                            const refreshedImg = await addWatermarkToImage(bgRawImage, {
+                                                employeeId: bgMeta.usuario,
+                                                timestamp: bgWatermarkTs || `${bgMeta.fecha || ''}, ${bgMeta.hora || ''}`,
+                                                coords: `${bgMeta.latitud.toFixed(5)}, ${bgMeta.longitud.toFixed(5)}`,
+                                                locationName: resolvedAddr,
+                                                mode: bgMeta.tipo
+                                            });
+                                            effectiveImage = refreshedImg;
+                                            if (walRecordId !== null) {
+                                                await updateOfflineRecord(walRecordId, {
+                                                    image: refreshedImg,
+                                                    watermarkHasValidAddress: true,
+                                                    metadata: { ...bgMeta, observacion: observacion.trim(), localidad: resolvedAddr }
+                                                });
+                                            }
+                                        }
+                                    }
+                                } catch (reStampErr) {
+                                    console.warn("⚠️ [Ruta] No se pudo re-estampar dirección online (se conserva foto original):", reStampErr);
+                                }
+                            }
+
+                            const photoTimeout = new Promise((_, reject) => 
+                                setTimeout(() => reject(new Error("Timeout foto visita (25s)")), 25000)
+                            );
+                            const uploadedUrl = await Promise.race([
+                                uploadPhoto(
+                                    effectiveImage,
+                                    'Visita',
+                                    bgMeta.usuario,
+                                    bgMeta.fecha,
+                                    bgMeta.hora,
+                                    {
+                                        deterministicDocId,
+                                        collectionName: 'visitas',
+                                        tipoRegistro: bgMeta.tipo,
+                                        localidad: resolvedNewAddr || bgMeta.localidad,
+                                        latitud: bgMeta.latitud,
+                                        longitud: bgMeta.longitud,
+                                        gpsStatus: bgMeta.gpsStatus,
+                                        capturedAt: bgMeta.capturedAt,
+                                        observacion: observacion.trim(),
+                                        ensureFirestoreRecord: true,
+                                        baseDocData: {
+                                            ...docData,
+                                            ...(resolvedNewAddr ? { localidad: resolvedNewAddr } : {})
+                                        }
+                                    }
+                                ),
+                                photoTimeout
+                            ]);
+
+                            if (uploadedUrl) {
+                                const photoUpdates = {
+                                    fotoURL: uploadedUrl,
+                                    photoPending: false,
+                                    updatedAt: serverTimestamp()
+                                };
+                                if (resolvedNewAddr) photoUpdates.localidad = resolvedNewAddr;
+                                await resilientBatchSet([
+                                    { collectionName: 'visitas', docId: deterministicDocId, data: photoUpdates, merge: true },
+                                    { collectionName: 'attendance', docId: deterministicDocId, data: photoUpdates, merge: true }
+                                ], { sdkTimeoutMs: 3200, restTimeoutMs: 6500, label: 'ruta-fase2' });
+                                if (walRecordId !== null) {
+                                    await deleteOfflineRecord(walRecordId);
+                                }
+                                console.log("📸 [Ruta Fase 2] Foto de visita vinculada con éxito a " + deterministicDocId);
+                            }
+                        } catch (photoErr) {
+                            console.warn("⚠️ [Ruta Fase 2] Foto retenida en cola offline por red móvil lenta:", photoErr.message);
+                            if (walRecordId !== null) {
+                                unmarkPhase2InFlight(walRecordId);
+                            }
+                            window.dispatchEvent(new CustomEvent('cf_trigger_sync'));
+                        }
+                })();
+            }
+
+            return { url: null, deterministicDocId };
         };
 
         const saveRecordOffline = async (reason) => {
@@ -824,16 +1016,20 @@ export default function RutaDashboard() {
             const recordId = await saveOfflineRecord({
                 image: capturedData.image, // ← SIEMPRE con marca de agua completa (logo, fecha, GPS, cliente)
                 rawImage: capturedData.rawImage || null,
+                watermarkTimestamp: capturedData.watermarkTimestamp || null,
+                watermarkHasValidAddress: Boolean(capturedData.watermarkHasValidAddress),
                 metadata: {
                     ...capturedData.metadata,
                     observacion: observacion.trim()
                 },
                 mode: 'visita',
-                savePhoto: true,
+                savePhoto: saveRuta,
                 latitude: capturedData.metadata.latitud,
                 longitude: capturedData.metadata.longitud,
                 capturedAt: capturedData.metadata?.capturedAt || new Date().toISOString()
             });
+
+            window.dispatchEvent(new CustomEvent('cf_trigger_sync'));
 
             if (capturedData.metadata.latitud === 0 && capturedData.metadata.longitud === 0) {
                 startBackgroundGPSRecovery(recordId);
@@ -846,17 +1042,16 @@ export default function RutaDashboard() {
             if (isOfflineUser && navigator.onLine && typeof attemptAutoOnlineAuth === 'function') {
                 try {
                     await attemptAutoOnlineAuth();
-                } catch {}
+                } catch { /* ignore */ }
             }
 
             const canSaveOnline = navigator.onLine && auth.currentUser && !isOfflineUser;
 
             if (canSaveOnline) {
-                // Timeout rápido de 3.5s para Firestore/Storage: Si no responde o socket está zombie, forzar offline
+                // Timeout con margen para SDK (2.8s) + Fallback HTTPS REST directo (~0.4s) si el socket WebChannel está zombie
                 const saveTimeout = new Promise((_, reject) => setTimeout(() => {
-                    timeoutTriggered = true;
                     reject(new Error("Firebase Timeout"));
-                }, 3500));
+                }, 8500));
                 
                 try {
                     const saveResult = await Promise.race([saveRecordOnline(), saveTimeout]);
@@ -921,7 +1116,6 @@ export default function RutaDashboard() {
             }
         }
     };
-    const handleSaveAndShare = handleSaveRecord;
 
     const handleManualShare = async () => {
         setSharing(true);

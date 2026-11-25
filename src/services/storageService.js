@@ -10,13 +10,13 @@ import {
     ref,
     uploadBytes,
     getDownloadURL,
+    getMetadata,
     listAll,
     deleteObject,
     getBlob,
 } from 'firebase/storage';
 import {
     collection,
-    addDoc,
     getDocs,
     query,
     where,
@@ -26,10 +26,13 @@ import {
     doc
 } from 'firebase/firestore';
 import JSZip from 'jszip';
+import { resilientSetDoc, resilientBatchSet } from './resilientFirestore';
+import { getMillisFromDateTime } from '../utils/timezone';
+import { upsertVaultRecord } from './reportVault';
 
 // ─── Configuración (ajustable desde .env) ────────────────────────────────────
-const MAX_PHOTO_WIDTH = parseInt(import.meta.env.VITE_PHOTO_MAX_WIDTH || '800');
-const PHOTO_QUALITY = parseFloat(import.meta.env.VITE_PHOTO_QUALITY || '0.75');
+const MAX_PHOTO_WIDTH = parseInt(import.meta.env.VITE_PHOTO_MAX_WIDTH || '640');
+const PHOTO_QUALITY = parseFloat(import.meta.env.VITE_PHOTO_QUALITY || '0.58');
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const sanitizeEmail = (email) =>
@@ -47,12 +50,40 @@ export const buildPath = (tipo, year, month, email, fecha, hora) => {
     return `${folder}/${year}/${month}/${tipo}_${safeEmail}_${safeDate}_${safeTime}.jpg`;
 };
 
-// ─── Compresión Canvas ────────────────────────────────────────────────────────
+// ─── Conversión Directa DataURL -> Blob (0 ms, sin doble Canvas) ──────────────
+const dataUrlToBlob = (dataUrl) => {
+    const parts = dataUrl.split(',');
+    const mimeMatch = parts[0].match(/:(.*?);/);
+    const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const bstr = atob(parts[1]);
+    let n = bstr.length;
+    const u8arr = new Uint8Array(n);
+    while (n--) {
+        u8arr[n] = bstr.charCodeAt(n);
+    }
+    return new Blob([u8arr], { type: mime });
+};
+
+// ─── Compresión Canvas (con Fast-Path si watermark.js ya escaló a <= MAX_PHOTO_WIDTH) ─
 export const compressImage = (imageDataUrl) =>
     new Promise((resolve, reject) => {
+        if (imageDataUrl instanceof Blob) {
+            resolve(imageDataUrl);
+            return;
+        }
         const img = new Image();
         img.onload = () => {
             let { width, height } = img;
+            // Si la imagen ya viene redimensionada y comprimida desde watermark.js,
+            // evitar crear un segundo <canvas> y convertir directamente el Base64 a Blob.
+            if (width <= MAX_PHOTO_WIDTH && typeof imageDataUrl === 'string' && imageDataUrl.startsWith('data:image/jpeg')) {
+                try {
+                    resolve(dataUrlToBlob(imageDataUrl));
+                    return;
+                } catch {
+                    // Fallback al canvas si falla la decodificación directa
+                }
+            }
             if (width > MAX_PHOTO_WIDTH) {
                 height = Math.round((height * MAX_PHOTO_WIDTH) / width);
                 width = MAX_PHOTO_WIDTH;
@@ -72,55 +103,477 @@ export const compressImage = (imageDataUrl) =>
     });
 
 // ─── Subir foto + guardar metadatos en Firestore ──────────────────────────────
-export const uploadPhoto = async (imageDataUrl, tipo, email, fecha, hora) => {
+// ─── Deduplicación y Bloqueo de Subidas Concurrentes (Anti-Token Revocation) ──
+const activeUploadsMap = new Map();
+
+/**
+ * Obtiene una URL fresca y vigente para un archivo en Storage o resuelve
+ * una URL existente si el token fue revocado por sobreescritura (Error 403).
+ */
+export const resolveFreshPhotoUrl = async (pathOrUrl) => {
+    if (!pathOrUrl) return null;
     try {
-        const now = new Date();
-        const year = String(now.getFullYear());
-        const month = String(now.getMonth() + 1).padStart(2, '0');
-
-        const blob = await compressImage(imageDataUrl);
-        const storagePath = buildPath(tipo, year, month, email, fecha, hora);
-        const storageRef = ref(storage, storagePath);
-
-        const metadata = {
-            contentType: 'image/jpeg',
-            customMetadata: { tipo, email, fecha, hora, year, month },
-        };
-
-        await uploadBytes(storageRef, blob, metadata);
-        const url = await getDownloadURL(storageRef);
-        console.log("✅ Storage upload OK:", storagePath);
-
-        // Guardar metadatos en Firestore
-        const isAsistencia = tipo === 'asistencia' || tipo === 'Entrada' || tipo === 'Salida';
-        const isVisita = tipo === 'Visita';
-        const carpeta = isAsistencia ? 'asistencia' : (isVisita ? 'visitas' : 'incidentes');
-
-        try {
-            const docRef = await addDoc(collection(db, 'fotos'), {
-                tipo: isAsistencia ? 'asistencia' : (isVisita ? 'visita' : 'incidente'),
-                tipoOriginal: tipo,
-                email, fecha, hora, year, month, carpeta,
-                path: storagePath,
-                url,
-                timestamp: serverTimestamp(),
-            });
-            console.log("Firestore metadata OK:", docRef.id);
-        } catch (firestoreErr) {
-            console.error("Error registrando en Firestore:", firestoreErr);
+        let storageRef = null;
+        if (typeof pathOrUrl === 'string' && (pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://'))) {
+            try {
+                storageRef = ref(storage, pathOrUrl);
+            } catch {
+                const match = pathOrUrl.match(/\/o\/([^?]+)/);
+                if (match && match[1]) {
+                    const decodedPath = decodeURIComponent(match[1]);
+                    storageRef = ref(storage, decodedPath);
+                }
+            }
+        } else if (typeof pathOrUrl === 'string') {
+            storageRef = ref(storage, pathOrUrl);
         }
 
-        console.log(`✅ Foto registrada correctamente: ${storagePath}`);
-        return url;
+        if (storageRef) {
+            const freshUrl = await getDownloadURL(storageRef);
+            return freshUrl;
+        }
+    } catch (e) {
+        console.warn("⚠️ No se pudo resolver URL fresca de Storage:", e.message);
+    }
+    return typeof pathOrUrl === 'string' ? pathOrUrl : null;
+};
+
+// ─── Subir foto + garantizar fila en Firestore (SDK + Fallback HTTPS REST) ───
+export const uploadPhoto = async (imageDataUrl, tipo, email, fecha, hora, extraContext = null) => {
+    const uploadKey = `${tipo}_${email}_${fecha}_${hora}`.toLowerCase();
+    
+    // Si ya hay una subida en curso exactamente para este mismo registro, nos enganchamos a ella
+    // Evita carreras concurrentes entre la Fase 2 y SyncManager que invaliden el token en Firebase
+    if (activeUploadsMap.has(uploadKey)) {
+        console.log(`🔒 [Upload Deduplication] Enganchando a subida en progreso para ${uploadKey}`);
+        return await activeUploadsMap.get(uploadKey);
+    }
+
+    const uploadPromise = (async () => {
+        try {
+            const now = new Date();
+            let year = String(now.getFullYear());
+            let month = String(now.getMonth() + 1).padStart(2, '0');
+            if (fecha && typeof fecha === 'string') {
+                const fParts = fecha.split(/[/-]/);
+                if (fParts.length === 3) {
+                    const yCandidate = fParts[0].length === 4 ? fParts[0] : fParts[2];
+                    const mCandidate = fParts[1];
+                    if (/^\d{4}$/.test(yCandidate) && /^\d{1,2}$/.test(mCandidate)) {
+                        year = yCandidate;
+                        month = String(parseInt(mCandidate, 10)).padStart(2, '0');
+                    }
+                }
+            }
+
+            const blob = await compressImage(imageDataUrl);
+            const storagePath = buildPath(tipo, year, month, email, fecha, hora);
+            const storageRef = ref(storage, storagePath);
+
+            const safeDocEmail = (email || '').replace(/[@.]/g, '-');
+            const safeDocFecha = (fecha || '').replace(/\//g, '-');
+            const safeDocHora = (hora || '').replace(/:/g, '-').replace(/\s/g, '');
+            const deterministicDocId = extraContext?.deterministicDocId || `${safeDocEmail}_${safeDocFecha}_${safeDocHora}`;
+
+            const isAsistencia = tipo === 'asistencia' || tipo === 'Entrada' || tipo === 'Salida';
+            const isVisita = tipo === 'Visita';
+            const carpeta = isAsistencia ? 'asistencia' : (isVisita ? 'visitas' : 'incidentes');
+            const targetCollection = extraContext?.collectionName || (isVisita ? 'visitas' : (isAsistencia ? 'attendance' : 'incidents'));
+
+            const customMetadata = {
+                tipo: String(tipo || ''),
+                email: String(email || ''),
+                fecha: String(fecha || ''),
+                hora: String(hora || ''),
+                year,
+                month,
+                deterministicDocId,
+                collectionName: targetCollection,
+                autoRecoverable: 'true'
+            };
+
+            if (extraContext && typeof extraContext === 'object') {
+                if (extraContext.tipoRegistro) customMetadata.tipoRegistro = String(extraContext.tipoRegistro);
+                if (extraContext.localidad) customMetadata.localidad = String(extraContext.localidad).slice(0, 250);
+                if (extraContext.latitud !== undefined && extraContext.latitud !== null) customMetadata.latitud = String(extraContext.latitud);
+                if (extraContext.longitud !== undefined && extraContext.longitud !== null) customMetadata.longitud = String(extraContext.longitud);
+                if (extraContext.gpsStatus) customMetadata.gpsStatus = String(extraContext.gpsStatus);
+                if (extraContext.capturedAt) customMetadata.capturedAt = String(extraContext.capturedAt);
+                if (extraContext.observacion) customMetadata.observacion = String(extraContext.observacion).slice(0, 250);
+                if (extraContext.descripcion) customMetadata.descripcion = String(extraContext.descripcion).slice(0, 250);
+            }
+
+            const metadata = {
+                contentType: 'image/jpeg',
+                customMetadata,
+            };
+
+            await uploadBytes(storageRef, blob, metadata);
+            const url = await getDownloadURL(storageRef);
+            console.log("✅ Storage upload OK:", storagePath);
+
+            // 🛡️ GARANTÍA ATÓMICA EN VIVO: Apenas la foto llega a Storage, aseguramos de inmediato
+            // su fila en Firestore (por SDK o por HTTPS REST directo si el túnel WebChannel está congelado)
+            // para que sea imposible que exista la foto en Storage sin aparecer en el En Vivo.
+            if (extraContext?.ensureFirestoreRecord && extraContext?.baseDocData) {
+                try {
+                    const guaranteedDoc = {
+                        ...extraContext.baseDocData,
+                        fotoURL: url,
+                        photoPending: false,
+                        updatedAt: serverTimestamp()
+                    };
+                    if (targetCollection === 'visitas' || isVisita) {
+                        const visitAttendanceDoc = { ...guaranteedDoc };
+                        if (visitAttendanceDoc.tipo === 'Llegada Cliente') visitAttendanceDoc.tipo = 'En Cliente';
+                        if (visitAttendanceDoc.tipo === 'Salida Cliente') visitAttendanceDoc.tipo = 'En Tránsito';
+                        await resilientBatchSet([
+                            { collectionName: 'visitas', docId: deterministicDocId, data: guaranteedDoc, merge: true },
+                            { collectionName: 'attendance', docId: deterministicDocId, data: visitAttendanceDoc, merge: true }
+                        ], { sdkTimeoutMs: 3000, restTimeoutMs: 6500, label: 'uploadPhoto-visita-guarantee' });
+                    } else {
+                        await resilientSetDoc(targetCollection, deterministicDocId, guaranteedDoc, {
+                            merge: true,
+                            sdkTimeoutMs: 3000,
+                            restTimeoutMs: 6500,
+                            label: 'uploadPhoto-doc-guarantee'
+                        });
+                    }
+                    console.log(`🛡️ [uploadPhoto] Fila y fotoURL garantizadas en En Vivo (${targetCollection}/${deterministicDocId})`);
+                } catch (guaranteeErr) {
+                    console.warn(`⚠️ [uploadPhoto] Aviso en garantía inmediata de fila (${targetCollection}/${deterministicDocId}):`, guaranteeErr.message);
+                }
+            }
+
+            // Guardar metadatos en colección secundaria 'fotos' con ID determinístico y fallback REST
+            const fotoDocId = `${carpeta}_${deterministicDocId}`;
+            resilientSetDoc('fotos', fotoDocId, {
+                tipo: isAsistencia ? 'asistencia' : (isVisita ? 'visita' : 'incidente'),
+                tipoOriginal: tipo,
+                email,
+                usuario: email,
+                fecha,
+                hora,
+                year,
+                month,
+                carpeta,
+                path: storagePath,
+                url,
+                deterministicDocId,
+                ...(extraContext?.localidad ? { localidad: extraContext.localidad } : {}),
+                ...(extraContext?.latitud !== undefined ? { latitud: Number(extraContext.latitud) || 0 } : {}),
+                ...(extraContext?.longitud !== undefined ? { longitud: Number(extraContext.longitud) || 0 } : {}),
+                timestamp: serverTimestamp(),
+            }, { merge: true, sdkTimeoutMs: 3500, restTimeoutMs: 6000, label: 'fotos-meta' }).then(() => {
+                console.log("Firestore metadata OK:", fotoDocId);
+            }).catch((firestoreErr) => {
+                console.error("Error registrando en Firestore fotos:", firestoreErr);
+            });
+
+            console.log(`✅ Foto registrada correctamente: ${storagePath}`);
+            return url;
+        } catch (err) {
+            console.error("❌ Detalle de error en Storage:", {
+                code: err.code,
+                message: err.message,
+                serverResponse: err.customData?.serverResponse,
+                fullError: err
+            });
+            throw err;
+        } finally {
+            activeUploadsMap.delete(uploadKey);
+        }
+    })();
+
+    activeUploadsMap.set(uploadKey, uploadPromise);
+    return await uploadPromise;
+};
+
+// ─── Registro local de IDs eliminados explícitamente por el Admin ─────────────
+const ADMIN_DELETED_IDS_KEY = 'cf_admin_deleted_doc_ids';
+
+export const markDocIdDeletedByAdmin = (docId) => {
+    if (!docId) return;
+    try {
+        const raw = localStorage.getItem(ADMIN_DELETED_IDS_KEY);
+        const list = raw ? JSON.parse(raw) : [];
+        if (!list.includes(docId)) {
+            const next = [docId, ...list].slice(0, 300);
+            localStorage.setItem(ADMIN_DELETED_IDS_KEY, JSON.stringify(next));
+        }
+    } catch { /* ignorar */ }
+};
+
+export const isDocIdDeletedByAdmin = (docId) => {
+    if (!docId) return false;
+    try {
+        const raw = localStorage.getItem(ADMIN_DELETED_IDS_KEY);
+        if (!raw) return false;
+        const list = JSON.parse(raw);
+        return Array.isArray(list) && list.includes(docId);
+    } catch {
+        return false;
+    }
+};
+
+// Caché en memoria de listados recientes de Storage para evitar llamadas repetidas en En Vivo
+const _storageMonthListCache = new Map();
+const STORAGE_LIST_CACHE_TTL_MS = 35000;
+let _isReconcilingStorage = false;
+
+/**
+ * Parsea un nombre de archivo de Storage como:
+ *   "Entrada_stiwarrodriguez_tkc-com_24-11-2026_13-40-40.jpg"
+ *   "Visita_stiwarrodriguez_tkc-com_23-11-2026_07-49-10.jpg"
+ */
+const parseStoragePhotoFileName = (fileName) => {
+    if (!fileName || !fileName.toLowerCase().endsWith('.jpg')) return null;
+    const base = fileName.slice(0, -4);
+    const match = base.match(/^(Entrada|Salida|Visita|asistencia)_(.+)_(\d{1,2}-\d{1,2}-\d{4})_(\d{1,2}-\d{2}(?:-\d{2})?)$/i);
+    if (!match) return null;
+
+    const rawPrefix = match[1];
+    const safeEmailStorage = match[2]; // ej: stiwarrodriguez_tkc-com
+    const safeDate = match[3];         // ej: 24-11-2026
+    const safeTime = match[4];         // ej: 13-40-40
+
+    const safeEmailDoc = safeEmailStorage.replace(/_/g, '-').toLowerCase();
+    const deterministicDocId = `${safeEmailDoc}_${safeDate}_${safeTime}`;
+
+    const [dStr, mStr, yStr] = safeDate.split('-');
+    const fecha = `${String(parseInt(dStr, 10)).padStart(2, '0')}/${String(parseInt(mStr, 10)).padStart(2, '0')}/${yStr}`;
+    const timeParts = safeTime.split('-');
+    const hora = timeParts.length === 3
+        ? `${timeParts[0].padStart(2, '0')}:${timeParts[1].padStart(2, '0')}:${timeParts[2].padStart(2, '0')}`
+        : `${timeParts[0].padStart(2, '0')}:${timeParts[1].padStart(2, '0')}:00`;
+
+    const recordMs = getMillisFromDateTime(fecha, hora);
+    const normPrefix = rawPrefix.charAt(0).toUpperCase() + rawPrefix.slice(1).toLowerCase();
+
+    return {
+        prefix: normPrefix, // 'Entrada' | 'Salida' | 'Visita' | 'Asistencia'
+        safeEmailDoc,
+        safeDate,
+        safeTime,
+        fecha,
+        hora,
+        recordMs,
+        deterministicDocId
+    };
+};
+
+/**
+ * Reconciliador silencioso para el computador en el Visor "En Vivo" (/datos):
+ * 1. Si una fila existente en `attendance` no tiene `fotoURL` (o quedó en `photoPending: true` / "CARGANDO..."),
+ *    o es un registro manual (`ENTRADA MANUAL DE DATOS`) del mismo empleado, fecha y tipo para el cual sí subió
+ *    la foto real a Storage, le vincula automáticamente la `fotoURL` desde Storage.
+ * 2. Si existe una foto reciente en Storage con `autoRecoverable === 'true'` (o una foto huérfana de los últimos
+ *    5 días sin ningún registro de ese tipo en ese día para ese empleado) y no fue borrada por el admin,
+ *    reconstruye automáticamente la fila en `attendance` para que aparezca en el En Vivo.
+ */
+export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, windowEndMs, employeesMap = {}, forceRefresh = false } = {}) => {
+    if (_isReconcilingStorage || !Array.isArray(logs)) return { updatedCount: 0, recoveredLogs: [] };
+    _isReconcilingStorage = true;
+
+    let updatedCount = 0;
+    const recoveredLogs = [];
+
+    try {
+        const now = new Date();
+        const startD = windowStartMs ? new Date(windowStartMs) : new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+        const endD = windowEndMs ? new Date(windowEndMs) : now;
+
+        // Determinar meses a inspeccionar en Storage (usualmente 1 solo mes, máx 2 en cambio de mes)
+        const monthFolders = [];
+        const cur = new Date(startD.getFullYear(), startD.getMonth(), 1);
+        const endM = new Date(endD.getFullYear(), endD.getMonth(), 1);
+        while (cur <= endM) {
+            const y = String(cur.getFullYear());
+            const m = String(cur.getMonth() + 1).padStart(2, '0');
+            monthFolders.push(`asistencia/${y}/${m}`);
+            monthFolders.push(`visitas/${y}/${m}`);
+            cur.setMonth(cur.getMonth() + 1);
+        }
+
+        const storageItems = [];
+        for (const folderPath of monthFolders) {
+            const cached = !forceRefresh ? _storageMonthListCache.get(folderPath) : null;
+            if (cached && (Date.now() - cached.fetchedAt) < STORAGE_LIST_CACHE_TTL_MS) {
+                storageItems.push(...cached.items);
+                continue;
+            }
+            try {
+                const res = await listAll(ref(storage, folderPath));
+                const parsedItems = [];
+                for (const itemRef of res.items) {
+                    const parsed = parseStoragePhotoFileName(itemRef.name);
+                    if (parsed) {
+                        parsedItems.push({ ...parsed, itemRef, folderPath });
+                    }
+                }
+                _storageMonthListCache.set(folderPath, { fetchedAt: Date.now(), items: parsedItems });
+                storageItems.push(...parsedItems);
+            } catch {
+                // Carpeta aún no existe en este mes
+            }
+        }
+
+        if (storageItems.length === 0) {
+            return { updatedCount: 0, recoveredLogs: [] };
+        }
+
+        // Indexar los logs actuales por ID y por (safeEmailDoc + fecha + tipo)
+        const logsById = new Map();
+        const logsByUserDateType = new Map();
+
+        for (const log of logs) {
+            if (!log || !log.id) continue;
+            logsById.set(log.id.toLowerCase(), log);
+            const safeUser = (log.usuario || '').trim().toLowerCase().replace(/[@.]/g, '-');
+            const key = `${safeUser}|${log.fecha || ''}|${(log.tipo || '').toLowerCase()}`;
+            if (!logsByUserDateType.has(key)) {
+                logsByUserDateType.set(key, []);
+            }
+            logsByUserDateType.get(key).push(log);
+        }
+
+        const minWindowMs = (windowStartMs || (Date.now() - 7 * 24 * 60 * 60 * 1000)) - 12 * 60 * 60 * 1000;
+        const maxWindowMs = (windowEndMs || Date.now()) + 12 * 60 * 60 * 1000;
+        const recentRescueCutoffMs = Date.now() - 5 * 24 * 60 * 60 * 1000;
+
+        for (const item of storageItems) {
+            if (item.recordMs < minWindowMs || item.recordMs > maxWindowMs) continue;
+            const docIdLow = item.deterministicDocId.toLowerCase();
+
+            // 1. Coincidencia exacta de ID determinístico que aún no tiene fotoURL (ej: quedó en CARGANDO...)
+            const existingExactLog = logsById.get(docIdLow);
+            if (existingExactLog) {
+                if (!existingExactLog.fotoURL) {
+                    try {
+                        const url = await getDownloadURL(item.itemRef);
+                        if (url) {
+                            const updates = {
+                                fotoURL: url,
+                                photoPending: false,
+                                updatedAt: Timestamp.now()
+                            };
+                            if (item.prefix === 'Visita') {
+                                await resilientBatchSet([
+                                    { collectionName: 'visitas', docId: existingExactLog.id, data: updates, merge: true },
+                                    { collectionName: 'attendance', docId: existingExactLog.id, data: updates, merge: true }
+                                ], { sdkTimeoutMs: 3500, label: 'reconcile-visita-photo' });
+                                await upsertVaultRecord('visitas', existingExactLog.id, updates);
+                            } else {
+                                await resilientSetDoc('attendance', existingExactLog.id, updates, { merge: true, sdkTimeoutMs: 3500, label: 'reconcile-exact-photo' });
+                            }
+                            await upsertVaultRecord('attendance', existingExactLog.id, updates);
+                            existingExactLog.fotoURL = url;
+                            existingExactLog.photoPending = false;
+                            updatedCount++;
+                            console.log(`🔗 [En Vivo Auto-Link] Foto vinculada desde Storage a registro existente: ${existingExactLog.id}`);
+                        }
+                    } catch (linkErr) {
+                        console.warn(`⚠️ [En Vivo Auto-Link] No se pudo vincular foto a ${existingExactLog.id}:`, linkErr.message);
+                    }
+                }
+                continue;
+            }
+
+            // 2. La foto está en Storage pero NO existe el documento exacto `deterministicDocId` en `attendance`
+            if (isDocIdDeletedByAdmin(item.deterministicDocId)) continue;
+            if (item.prefix !== 'Entrada' && item.prefix !== 'Salida') continue;
+
+            const userDateTypeKey = `${item.safeEmailDoc}|${item.fecha}|${item.prefix.toLowerCase()}`;
+            const sameDayTypeLogs = logsByUserDateType.get(userDateTypeKey) || [];
+
+            // 2A. Si el administrador ya creó un registro manual ("ENTRADA MANUAL DE DATOS") para ese mismo día y tipo
+            // (como el caso de Stiwar el 24/11/2026) y ese registro manual no tiene fotoURL, vincularle la foto real de Storage.
+            const manualLogWithoutPhoto = sameDayTypeLogs.find(
+                l => (l.localidad || '') === 'ENTRADA MANUAL DE DATOS' && !l.fotoURL
+            );
+            if (manualLogWithoutPhoto) {
+                try {
+                    const url = await getDownloadURL(item.itemRef);
+                    if (url) {
+                        const updates = {
+                            fotoURL: url,
+                            photoPending: false,
+                            fotoRealHora: item.hora,
+                            updatedAt: Timestamp.now()
+                        };
+                        await resilientSetDoc('attendance', manualLogWithoutPhoto.id, updates, {
+                            merge: true,
+                            sdkTimeoutMs: 3500,
+                            label: 'reconcile-manual-photo'
+                        });
+                        await upsertVaultRecord('attendance', manualLogWithoutPhoto.id, updates);
+                        manualLogWithoutPhoto.fotoURL = url;
+                        manualLogWithoutPhoto.photoPending = false;
+                        updatedCount++;
+                        console.log(`📸 [En Vivo Auto-Link] Foto real (${item.hora}) vinculada al registro manual del mismo día: ${manualLogWithoutPhoto.id}`);
+                    }
+                } catch (manLinkErr) {
+                    console.warn(`⚠️ [En Vivo Auto-Link] Error vinculando foto a registro manual ${manualLogWithoutPhoto.id}:`, manLinkErr.message);
+                }
+                continue;
+            }
+
+            // 2B. Si NO existe ningún registro de ese tipo en ese día para ese empleado y la foto es reciente (<= 5 días),
+            // rescatar automáticamente la fila completa desde los metadatos de Storage para que aparezca en el En Vivo.
+            if (sameDayTypeLogs.length === 0 && item.recordMs >= recentRescueCutoffMs) {
+                try {
+                    const [meta, url] = await Promise.all([
+                        getMetadata(item.itemRef),
+                        getDownloadURL(item.itemRef)
+                    ]);
+                    const cm = meta?.customMetadata || {};
+                    const emailReal = (cm.email || '').trim().toLowerCase();
+                    if (!emailReal || !url) continue;
+
+                    const emp = employeesMap[emailReal] || {};
+                    const nombreCompleto = `${emp.nombre || emp.firstName || ''} ${emp.apellido || emp.lastName || ''}`.trim() || emailReal;
+                    const tsDate = item.recordMs > 0 ? new Date(item.recordMs) : new Date();
+
+                    const rescuedDoc = {
+                        usuario: emailReal,
+                        nombre: nombreCompleto,
+                        tipo: cm.tipoRegistro || item.prefix,
+                        fecha: item.fecha,
+                        hora: item.hora,
+                        localidad: cm.localidad || 'Evidencia fotográfica rescatada de Storage',
+                        latitud: cm.latitud !== undefined ? (Number(cm.latitud) || 0) : 0,
+                        longitud: cm.longitud !== undefined ? (Number(cm.longitud) || 0) : 0,
+                        gpsStatus: cm.gpsStatus || ((Number(cm.latitud) || 0) !== 0 ? 'exacto' : 'sin_gps'),
+                        fotoURL: url,
+                        photoPending: false,
+                        metodo: 'storage-auto-recovery',
+                        syncStatus: 'completado',
+                        timestamp: Timestamp.fromDate(tsDate),
+                        sincronizadoAt: Timestamp.now(),
+                        updatedAt: Timestamp.now()
+                    };
+
+                    await resilientSetDoc('attendance', item.deterministicDocId, rescuedDoc, {
+                        merge: true,
+                        sdkTimeoutMs: 3500,
+                        label: 'reconcile-rescue-orphan'
+                    });
+                    await upsertVaultRecord('attendance', item.deterministicDocId, rescuedDoc);
+                    recoveredLogs.push({ id: item.deterministicDocId, ...rescuedDoc, _computedTime: item.recordMs });
+                    updatedCount++;
+                    console.log(`🛟 [En Vivo Auto-Rescate] Foto huérfana rescatada de Storage e insertada en En Vivo: ${item.deterministicDocId}`);
+                } catch (rescueErr) {
+                    console.warn(`⚠️ [En Vivo Auto-Rescate] No se pudo rescatar foto huérfana ${item.deterministicDocId}:`, rescueErr.message);
+                }
+            }
+        }
+
+        return { updatedCount, recoveredLogs };
     } catch (err) {
-        console.error("❌ Detalle de error en Storage:", {
-            code: err.code,
-            message: err.message,
-            serverResponse: err.customData?.serverResponse,
-            fullError: err
-        });
-        // NO mostrar alert aquí — el llamador maneja el error (guardar offline, reintentar)
-        throw err;
+        console.warn('⚠️ [En Vivo Reconcile] Aviso en verificación de fotos de Storage:', err.message);
+        return { updatedCount, recoveredLogs };
+    } finally {
+        _isReconcilingStorage = false;
     }
 };
 
@@ -164,10 +617,7 @@ export const listPhotosByFilter = async ({ tipo, desde, hasta, filtroUsuario }) 
 
                 if (!resultsMap.has(data.path)) {
                     const sRef = ref(storage, data.path);
-                    let directUrl = data.url || null;
-                    if (!directUrl) {
-                        try { directUrl = await getDownloadURL(sRef); } catch { /* ignore */ }
-                    }
+                    const directUrl = data.url || null;
 
                     resultsMap.set(data.path, {
                         id: docSnap.id,
@@ -198,10 +648,10 @@ export const listPhotosByFilter = async ({ tipo, desde, hasta, filtroUsuario }) 
                 foldersToSearch.push(`asistencia/${year}/${month}`);
                 foldersToSearch.push(`asistencias/${year}/${month}`);
             }
-            if (tipo === 'incidente' || tipo === 'ambos') {
+            if (tipo === 'incidente' || tipo === 'incidentes' || tipo === 'ambos') {
                 foldersToSearch.push(`incidentes/${year}/${month}`);
             }
-            if (tipo === 'visitas' || tipo === 'ambos') {
+            if (tipo === 'visitas' || tipo === 'visita' || tipo === 'ruta' || tipo === 'ambos') {
                 foldersToSearch.push(`visitas/${year}/${month}`);
             }
             currentMonth.setMonth(currentMonth.getMonth() + 1);
@@ -237,8 +687,7 @@ export const listPhotosByFilter = async ({ tipo, desde, hasta, filtroUsuario }) 
                         continue;
                     }
 
-                    let directUrl = null;
-                    try { directUrl = await getDownloadURL(item); } catch { /* skip */ }
+                    const directUrl = null;
 
                     resultsMap.set(item.fullPath, {
                         name: item.name,

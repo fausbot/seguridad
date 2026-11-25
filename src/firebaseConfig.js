@@ -25,6 +25,7 @@ export const functions = getFunctions(app);
 
 // ── Firebase App Check (Protección invisible en segundo plano) ─────────────
 const recaptchaSiteKey = import.meta.env.VITE_RECAPTCHA_SITE_KEY;
+export let appCheckInstance = null;
 
 if (typeof window !== 'undefined' && recaptchaSiteKey) {
     if (import.meta.env.DEV) {
@@ -32,7 +33,7 @@ if (typeof window !== 'undefined' && recaptchaSiteKey) {
         self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
     }
     try {
-        initializeAppCheck(app, {
+        appCheckInstance = initializeAppCheck(app, {
             provider: new ReCaptchaEnterpriseProvider(recaptchaSiteKey),
             isTokenAutoRefreshEnabled: true // Renueva automáticamente el token de seguridad
         });
