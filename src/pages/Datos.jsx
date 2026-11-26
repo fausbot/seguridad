@@ -21,6 +21,7 @@ import { notifyVaultMutationInCloud } from '../services/reportVault';
 import { resolveFreshPhotoUrl, reconcileStoragePhotosForLiveLogs } from '../services/storageService';
 import { getTimeZoneFromCoords, getMillisFromDateTime } from '../utils/timezone';
 import { parseStringDate, shouldApplyLunchForShift, roundDateToNearest } from '../utils/timeCalculator';
+import { evaluateManualAttendanceConflict } from '../utils/manualEntryValidation';
 import { fetchLocationName } from '../utils/watermark';
 
 // Direcciones inválidas o provisionales que deben resolverse automáticamente con GPS en el Visor
@@ -708,115 +709,59 @@ export default function Datos() {
 
                 if (existingDocs.length > 0) {
                     const existingLogs = existingDocs.map(dSnap => ({ id: dSnap.id, ...dSnap.data() }));
-                    
-                    // 1. Verificar coincidencia exacta de tipo e ID/Hora
-                    const exactMatch = existingLogs.find(log => log.tipo === mType && log.hora === timeStr);
-                    if (exactMatch) {
+                    let evaluation = evaluateManualAttendanceConflict({
+                        existingLogs,
+                        newType: mType,
+                        newTimeStr: timeStr
+                    });
+
+                    if (evaluation.action === 'exact_match') {
                         if (!window.confirm(`Ya existe una ${mType} registrada exactamente a las ${mHour}:${mMinute} ${mAmPm} para este día. ¿Desea sobreescribirla con los nuevos datos?`)) {
                             setMSaving(false);
                             return;
                         }
-                    } else {
-                        // 1b. Si ya existe otra Entrada/Salida MANUAL en la misma fecha a otra hora,
-                        // ofrecer reemplazarla para no dejar dos salidas manuales duplicadas truncando las horas.
-                        const prevManualSameType = existingLogs.find(
-                            log => log.tipo === mType && (log.localidad || '') === 'ENTRADA MANUAL DE DATOS'
+                    } else if (evaluation.action === 'replace_manual') {
+                        const prevManualSameType = evaluation.prevManual;
+                        const shouldReplace = window.confirm(
+                            `Ya existe una ${mType} manual registrada para este empleado el ${dateStr} a las ${prevManualSameType.hora}.\n\n` +
+                            `¿Desea REEMPLAZAR esa ${mType} manual anterior por la nueva hora (${timeStr})?\n` +
+                            `(Aceptar = Reemplazar la manual anterior | Cancelar = Evaluar como turno adicional)`
                         );
-                        let replacedPrevManual = false;
-                        if (prevManualSameType) {
-                            const shouldReplace = window.confirm(
-                                `Ya existe una ${mType} manual registrada para este empleado el ${dateStr} a las ${prevManualSameType.hora}.\n\n` +
-                                `¿Desea REEMPLAZAR esa ${mType} manual anterior por la nueva hora (${timeStr})?\n` +
-                                `(Aceptar = Reemplazar la manual anterior | Cancelar = Evaluar como turno adicional)`
-                            );
-                            if (shouldReplace) {
-                                if (prevManualSameType.comentarioAdmin) {
-                                    inheritedManualFields.comentarioAdmin = prevManualSameType.comentarioAdmin;
-                                }
-                                if (prevManualSameType.applyLunch !== undefined) {
-                                    inheritedManualFields.applyLunch = prevManualSameType.applyLunch;
-                                }
-                                await deleteAttendanceLog(prevManualSameType.id);
-                                setAllLogs(prev => prev.filter(l => l.id !== prevManualSameType.id));
-                                setLogs(prev => prev.filter(l => l.id !== prevManualSameType.id));
-                                replacedPrevManual = true;
+                        if (shouldReplace) {
+                            if (prevManualSameType.comentarioAdmin) {
+                                inheritedManualFields.comentarioAdmin = prevManualSameType.comentarioAdmin;
                             }
-                        }
-
-                        if (!replacedPrevManual) {
-                            // 2. Verificar solapamiento con turnos existentes del mismo día
-                            const timeToMinutes = (tStr) => {
-                                if (!tStr) return 0;
-                                const raw = String(tStr).trim();
-                                const isPM = /p\.?\s*m\.?|pm/i.test(raw);
-                                const isAM = /a\.?\s*m\.?|am/i.test(raw);
-                                const clean = raw.replace(/[^0-9:]/g, '');
-                                const parts = clean.split(':');
-                                if (parts.length < 2) return 0;
-                                let h = parseInt(parts[0], 10);
-                                const m = parseInt(parts[1], 10);
-                                if (isNaN(h) || isNaN(m)) return 0;
-                                if (isPM && h < 12) h += 12;
-                                else if (isAM && h === 12) h = 0;
-                                return h * 60 + m;
-                            };
-                            const newTimeMins = timeToMinutes(timeStr);
-
-                            // Ordenamos cronológicamente
-                            existingLogs.sort((a, b) => timeToMinutes(a.hora) - timeToMinutes(b.hora));
-
-                            // Reconstruimos los turnos emparejados del día
-                            const existingShifts = [];
-                            let currentEntry = null;
-                            existingLogs.forEach(log => {
-                                if (log.tipo === 'Entrada') {
-                                    if (currentEntry) {
-                                        existingShifts.push({ entry: currentEntry, exit: null });
-                                    }
-                                    currentEntry = log;
-                                } else if (log.tipo === 'Salida') {
-                                    if (currentEntry) {
-                                        existingShifts.push({ entry: currentEntry, exit: log });
-                                        currentEntry = null;
-                                    } else {
-                                        existingShifts.push({ entry: null, exit: log });
-                                    }
-                                }
+                            if (prevManualSameType.applyLunch !== undefined) {
+                                inheritedManualFields.applyLunch = prevManualSameType.applyLunch;
+                            }
+                            await deleteAttendanceLog(prevManualSameType.id);
+                            setAllLogs(prev => prev.filter(l => l.id !== prevManualSameType.id));
+                            setLogs(prev => prev.filter(l => l.id !== prevManualSameType.id));
+                            evaluation = { action: 'allow' };
+                        } else {
+                            evaluation = evaluateManualAttendanceConflict({
+                                existingLogs,
+                                newType: mType,
+                                newTimeStr: timeStr,
+                                skipReplaceCheck: true
                             });
-                            if (currentEntry) {
-                                existingShifts.push({ entry: currentEntry, exit: null });
-                            }
+                        }
+                    }
 
-                            // Buscar solapamientos
-                            let overlapShift = null;
-                            for (const shift of existingShifts) {
-                                if (shift.entry && shift.exit) {
-                                    const entryMins = timeToMinutes(shift.entry.hora);
-                                    const exitMins = timeToMinutes(shift.exit.hora);
-                                    if (newTimeMins > entryMins && newTimeMins < exitMins) {
-                                        overlapShift = shift;
-                                        break;
-                                    }
-                                }
-                            }
-
-                            if (overlapShift) {
-                                const entryLabel = overlapShift.entry.hora;
-                                const exitLabel = overlapShift.exit.hora;
-                                if (!window.confirm(`⚠️ Advertencia de Solapamiento:\nLa hora seleccionada (${mHour}:${mMinute} ${mAmPm}) se encuentra dentro de un turno de trabajo ya registrado para este empleado en esta fecha (${entryLabel} a ${exitLabel}).\n\n¿Desea registrar esta ${mType} de todas formas?`)) {
-                                    setMSaving(false);
-                                    return;
-                                }
-                            }
-
-                            // Verificar si se está registrando una Entrada/Salida adicional a otra hora en la misma fecha
-                            const sameTypeLogs = existingLogs.filter(log => log.tipo === mType);
-                            if (sameTypeLogs.length > 0) {
-                                if (!window.confirm(`ℹ️ Registro de Turno Adicional:\nYa existe una ${mType} registrada en esta fecha a otra hora. Al adicionar esta nueva ${mType}, el sistema creará un turno de trabajo adicional para el empleado en este día.\n\n¿Desea continuar?`)) {
-                                    setMSaving(false);
-                                    return;
-                                }
-                            }
+                    if (evaluation.action === 'overlap') {
+                        const entryLabel = evaluation.overlapShift.entry.hora;
+                        const exitLabel = evaluation.overlapShift.exit.hora;
+                        if (!window.confirm(`⚠️ Advertencia de Solapamiento:\nLa hora seleccionada (${mHour}:${mMinute} ${mAmPm}) se encuentra dentro de un turno de trabajo ya registrado para este empleado en esta fecha (${entryLabel} a ${exitLabel}).\n\n¿Desea registrar esta ${mType} de todas formas?`)) {
+                            setMSaving(false);
+                            return;
+                        }
+                    } else if (evaluation.action === 'additional_shift') {
+                        const msg = mType === 'Salida'
+                            ? `ℹ️ Salida sin Entrada Abierta:\nYa existe otra Salida registrada en esta fecha y no hay una Entrada abierta pendiente antes de esta hora.\n\n¿Desea registrar esta Salida de todas formas?`
+                            : `ℹ️ Registro de Turno Adicional:\nYa existe una ${mType} registrada en esta fecha a otra hora. Al adicionar esta nueva ${mType}, el sistema creará un turno de trabajo adicional para el empleado en este día.\n\n¿Desea continuar?`;
+                        if (!window.confirm(msg)) {
+                            setMSaving(false);
+                            return;
                         }
                     }
                 }

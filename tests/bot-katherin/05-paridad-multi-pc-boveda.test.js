@@ -10,6 +10,7 @@ import {
     resolvePendingEditIds,
     shouldTriggerFullVaultResync
 } from '../../src/utils/vaultSyncHelpers.js';
+import { evaluateManualAttendanceConflict } from '../../src/utils/manualEntryValidation.js';
 
 describe('Bot Katherin 05 - Paridad Multi-PC de Bóveda, Lápiz y Relojes Desfasados', () => {
     test('computeSafeDeltaFromMs protege el traslape incluso justo tras Full Sync o con reloj local adelantado 2h', () => {
@@ -219,6 +220,53 @@ describe('Bot Katherin 05 - Paridad Multi-PC de Bóveda, Lápiz y Relojes Desfas
             recentEdits: [{ col: 'attendance', id: 'doc1', tk: 'edit_2' }],
             serverAtMs: 1795700000 * 1000
         });
+    });
+
+    test('evaluateManualAttendanceConflict no alerta turno adicional si Salida cierra una Entrada abierta tras Salida nocturna previa', () => {
+        // Escenario real: Salida 08:00:00 (fin de turno nocturno) + Entrada 16:00:00 -> registrar Salida 16:05:00
+        const logs = [
+            { id: '1', tipo: 'Salida', hora: '08:00:00', localidad: 'Cll 73' },
+            { id: '2', tipo: 'Entrada', hora: '16:00:00', localidad: 'Cll 73' }
+        ];
+        const res = evaluateManualAttendanceConflict({ existingLogs: logs, newType: 'Salida', newTimeStr: '16:05:00' });
+        assert.equal(res.action, 'allow');
+
+        // Incluso si la Salida de las 08:00 fue manual, NO debe pedir reemplazarla ni emitir alerta falsa
+        const manualLogs = [
+            { id: '1', tipo: 'Salida', hora: '08:00:00', localidad: 'ENTRADA MANUAL DE DATOS' },
+            { id: '2', tipo: 'Entrada', hora: '16:00:00', localidad: 'Cll 73' }
+        ];
+        assert.equal(
+            evaluateManualAttendanceConflict({ existingLogs: manualLogs, newType: 'Salida', newTimeStr: '16:05:00' }).action,
+            'allow'
+        );
+
+        // Si NO existe ninguna Entrada abierta antes de las 16:05, sí debe advertir Salida duplicada
+        const onlyExit = [{ id: '1', tipo: 'Salida', hora: '08:00:00', localidad: 'Cll 73' }];
+        assert.equal(
+            evaluateManualAttendanceConflict({ existingLogs: onlyExit, newType: 'Salida', newTimeStr: '16:05:00' }).action,
+            'additional_shift'
+        );
+
+        // Turno ya cerrado 08:00->12:00 + nueva Entrada 14:00 -> sí crea turno adicional
+        const closedMorning = [
+            { id: '1', tipo: 'Entrada', hora: '08:00:00', localidad: 'Oficina' },
+            { id: '2', tipo: 'Salida', hora: '12:00:00', localidad: 'Oficina' }
+        ];
+        assert.equal(
+            evaluateManualAttendanceConflict({ existingLogs: closedMorning, newType: 'Entrada', newTimeStr: '14:00:00' }).action,
+            'additional_shift'
+        );
+
+        // Turno ya cerrado 08:00->17:00 + Salida intermedia 12:00 -> sí detecta solapamiento
+        const closedFull = [
+            { id: '1', tipo: 'Entrada', hora: '08:00:00', localidad: 'Oficina' },
+            { id: '2', tipo: 'Salida', hora: '17:00:00', localidad: 'Oficina' }
+        ];
+        assert.equal(
+            evaluateManualAttendanceConflict({ existingLogs: closedFull, newType: 'Salida', newTimeStr: '12:00:00' }).action,
+            'overlap'
+        );
     });
 });
 
