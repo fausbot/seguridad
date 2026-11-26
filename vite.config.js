@@ -51,20 +51,20 @@ export default defineConfig(({ mode }) => {
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           skipWaiting: true,
           clientsClaim: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,jpeg}', 'models/**/*.{json,bin}'],
           runtimeCaching: [
             {
               // Modelos de reconocimiento facial (~7 MB). No entran en globPatterns (.bin/.json),
-              // así que se guardan aquí de forma persistente para garantizar el uso offline
-              // y evitar re-descargas por datos móviles. Si se actualizan los modelos,
-              // cambiar el sufijo de cacheName (v1 ? v2) para forzar la renovación.
+              // asÃ­ que se guardan aquÃ­ de forma persistente para garantizar el uso offline
+              // y evitar re-descargas por datos mÃ³viles. Si se actualizan los modelos,
+              // cambiar el sufijo de cacheName (v1 ? v2) para forzar la renovaciÃ³n.
               urlPattern: ({ url }) => url.pathname.startsWith('/models/'),
               handler: 'CacheFirst',
               options: {
                 cacheName: 'faceapi-models-v1',
                 expiration: {
                   maxEntries: 20,
-                  maxAgeSeconds: 60 * 60 * 24 * 365 // 1 año
+                  maxAgeSeconds: 60 * 60 * 24 * 365 // 1 aÃ±o
                 },
                 cacheableResponse: { statuses: [200] }
               }

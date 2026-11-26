@@ -29,3 +29,7 @@ Control de entrada/
 
 # Videos tutoriales (archivos grandes, exceden límite de GitHub)
 videos tutoriales/
+
+# Playwright reportes y artefactos de prueba
+playwright-report/
+test-results/

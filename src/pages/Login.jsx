@@ -9,7 +9,7 @@ import { saveOfflineCredentials, verifyOfflineCredentials } from '../services/of
 import UpdateBadge from '../components/common/UpdateBadge';
 
 export default function Login() {
-    const [email, setEmail] = useState('');
+    const [email, setEmail] = useState(() => localStorage.getItem('saved_email') || '');
     const [password, setPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
     const { login, logout, setOfflineUser } = useAuth();
@@ -19,9 +19,14 @@ export default function Login() {
     const [adminTarget, setAdminTarget] = useState(''); // '/registro' or '/admin'
     const [deferredPrompt, setDeferredPrompt] = useState(null);
     const [showInstallBtn, setShowInstallBtn] = useState(false);
-    const [isIOS, setIsIOS] = useState(false);
-    const [isAndroid, setIsAndroid] = useState(false);
-    const [isStandalone, setIsStandalone] = useState(false);
+    const [isIOS] = useState(() => {
+        const ua = window.navigator.userAgent.toLowerCase();
+        return ua.includes('iphone') || ua.includes('ipad') || ua.includes('ipod');
+    });
+    const [isAndroid] = useState(() => window.navigator.userAgent.toLowerCase().includes('android'));
+    const [isStandalone] = useState(() =>
+        window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true
+    );
     const [isLicenseValid, setIsLicenseValid] = useState(true);
     const [isOffline, setIsOffline] = useState(!navigator.onLine);
 
@@ -38,19 +43,6 @@ export default function Login() {
     }, []);
 
     useEffect(() => {
-        // Detectar si ya está instalada
-        if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true) {
-            setIsStandalone(true);
-        }
-
-        // Detectar SO
-        const userAgent = window.navigator.userAgent.toLowerCase();
-        if (userAgent.includes('iphone') || userAgent.includes('ipad') || userAgent.includes('ipod')) {
-            setIsIOS(true);
-        } else if (userAgent.includes('android')) {
-            setIsAndroid(true);
-        }
-
         window.addEventListener('beforeinstallprompt', (e) => {
             e.preventDefault();
             setDeferredPrompt(e);
@@ -116,11 +108,7 @@ export default function Login() {
         }
     };
 
-    useEffect(() => {
-        const savedEmail = localStorage.getItem('saved_email');
-        if (savedEmail) setEmail(savedEmail);
-        // Nota: la contraseña ya NO se precarga (seguridad PBKDF2)
-    }, []);
+    // Nota: el último email se inicializa directo en useState; la contraseña ya NO se precarga (seguridad PBKDF2)
 
     /** Códigos de error de Firebase que indican fallo de RED (no de credenciales) */
     const NETWORK_ERROR_CODES = [
@@ -146,17 +134,26 @@ export default function Login() {
             return;
         }
 
-        // ── INTENTO ONLINE ─────────────────────────────────────────────────────
+        // ── INTENTO ONLINE (con timeout de 4.5s contra "internet zombi" en sótanos) ──
         try {
-            const userCredential = await login(emailToUse, password);
+            const withLoginTimeout = (promise, ms = 4500) => Promise.race([
+                promise,
+                new Promise((_, reject) => setTimeout(() => {
+                    const timeoutErr = new Error('Tiempo de espera de red agotado');
+                    timeoutErr.code = 'auth/timeout';
+                    reject(timeoutErr);
+                }, ms))
+            ]);
+
+            const userCredential = await withLoginTimeout(login(emailToUse, password), 4500);
             const user = userCredential.user;
 
             // Verificar lista blanca en Firestore (BLOQUEO DE COLA DE BORRADO)
             const { db } = await import('../firebaseConfig');
-            const { collection, query, where, getDocs } = await import('firebase/firestore');
+            const { collection, query, where, getDocs, doc, getDoc } = await import('firebase/firestore');
 
-            const q = query(collection(db, 'employees'), where('email', '==', user.email));
-            const querySnapshot = await getDocs(q);
+            const q = query(collection(db, 'employees'), where('email', '==', emailToUse));
+            const querySnapshot = await withLoginTimeout(getDocs(q), 4000);
 
             if (querySnapshot.empty) {
                 await logout();
@@ -164,14 +161,51 @@ export default function Login() {
                 return;
             }
 
-            // LOGIN ONLINE EXITOSO: Guardar email y credenciales seguras para offline
+            const empData = querySnapshot.docs[0]?.data() || {};
+
+            // LOGIN ONLINE EXITOSO: Persistir todo el paquete offline (credenciales PBKDF2 + biometría + foto) de inmediato
             localStorage.setItem('saved_email', emailToUse);
-            // Guardar credenciales PBKDF2 (reemplaza el antiguo btoa inseguro)
             await saveOfflineCredentials(
                 emailToUse,
                 password,
-                user.displayName || querySnapshot.docs[0]?.data()?.nombre || ''
+                user.displayName || empData.nombre || `${empData.firstName || ''} ${empData.lastName || ''}`.trim()
             );
+
+            try {
+                if (empData.faceDescriptor) {
+                    localStorage.setItem(`face_descriptor_${emailToUse}`, JSON.stringify(Array.from(empData.faceDescriptor)));
+                }
+                const photoToCache = empData.fotoBase64_1 || empData.photoURL;
+                if (photoToCache) {
+                    localStorage.setItem(`employee_photo_${emailToUse}`, photoToCache);
+                }
+            } catch (cacheBioErr) {
+                console.warn('[Login] No se pudo guardar descriptor facial en caché local:', cacheBioErr);
+            }
+
+            // Pre-cachear configuración de empresa en segundo plano sin bloquear navegación
+            getDoc(doc(db, 'settings', 'employeeFields')).then((snapSet) => {
+                if (snapSet.exists()) {
+                    const d = snapSet.data();
+                    localStorage.setItem('company_storageSettings', JSON.stringify({
+                        ...d,
+                        storage_saveAsistencia: d.storage_saveAsistencia !== false,
+                        storage_saveIncidentes: d.storage_saveIncidentes !== false,
+                        storage_saveRuta: d.storage_saveRuta !== false,
+                        security_liveness: d.security_liveness === true,
+                        security_faceRecognition: d.security_faceRecognition !== false,
+                        security_requireFullFace: d.security_requireFullFace === true,
+                        ruta_active: d.ruta_active === true,
+                        calc_lunch: d.calc_lunch === true,
+                        calc_lunchMode: d.calc_lunchMode || 'general',
+                        calc_lunchMins: d.calc_lunchMins || 60,
+                        entry: d.ui_labelEntry || 'Registrar Entrada',
+                        exit: d.ui_labelExit || 'Registrar Salida',
+                        incident: d.ui_labelIncident || 'Reportar Novedad',
+                        security_faceThreshold: d.security_faceThreshold !== undefined ? d.security_faceThreshold : 0.63
+                    }));
+                }
+            }).catch(() => {});
 
             navigate('/dashboard');
         } catch (err) {
@@ -216,7 +250,14 @@ export default function Login() {
             return;
         }
 
-        // Verificación offline exitosa → inyectar usuario virtual
+        // Verificación offline exitosa → guardar credenciales en sessionStorage para re-autenticación silenciosa
+        try {
+            sessionStorage.setItem('_offline_pending_auth', JSON.stringify({ email: emailToUse, password }));
+        } catch (sessionErr) {
+            console.warn('[Login] No se pudo guardar pending_auth en sessionStorage:', sessionErr);
+        }
+
+        // Inyectar usuario virtual
         setOfflineUser({ email: result.email, displayName: result.displayName });
         navigate('/dashboard');
     };

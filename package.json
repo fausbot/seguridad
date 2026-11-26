@@ -5,10 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host",
+    "prebuild": "npm test",
     "build": "vite build",
+    "postbuild": "node scripts/run-mobile-e2e-if-enabled.mjs",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "node --test tests/bot-katherin/*.test.js src/utils/getReliableLocation.test.js"
+    "test": "node --test --test-isolation=none tests/bot-katherin/*.test.js tests/bot-empleado/*.test.js src/utils/getReliableLocation.test.js",
+    "test:celular": "npx playwright test",
+    "test:celular:ver": "npx playwright test --headed --slow-mo=400"
   },
   "dependencies": {
     "@esbuild/win32-x64": "^0.28.0",
@@ -31,6 +35,7 @@
   "devDependencies": {
     "@_davideast/stitch-mcp": "^0.5.1",
     "@eslint/js": "^9.39.1",
+    "@playwright/test": "^1.65.1",
     "@tailwindcss/postcss": "^4.1.18",
     "@types/react": "^19.2.5",
     "@types/react-dom": "^19.2.3",
@@ -39,6 +44,7 @@
     "eslint": "^9.39.1",
     "eslint-plugin-react-hooks": "^7.0.1",
     "eslint-plugin-react-refresh": "^0.4.24",
+    "fake-indexeddb": "^6.2.8",
     "globals": "^16.5.0",
     "postcss": "^8.5.6",
     "tailwindcss": "^4.1.18",
