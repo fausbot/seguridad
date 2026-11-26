@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 
 if (process.env.SKIP_MOBILE_E2E === '1') {
-    console.log('⏭️ [Build Guard] SKIP_MOBILE_E2E=1 activo — omitiendo prueba de celular simulado.');
+    console.log('⏭️ [Build Guard] Celular simulado ya validado en este lote (SKIP_MOBILE_E2E=1) — continuando deploy rápido.');
     process.exit(0);
 }
 

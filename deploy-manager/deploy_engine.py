@@ -81,7 +81,7 @@ def _inject_version_to_env(env_path: str, root_env_path: str, new_version: str):
             print(f"[Aviso] No se pudo inyectar versión en {path}: {e}")
 
 
-def _generate_bat(project: dict, cors_file: str = "") -> str:
+def _generate_bat(project: dict, cors_file: str = "", skip_mobile_e2e: bool = False) -> str:
     """
     Produces a BAT script based on the project's config,
     replicating the original DEPLOY_VERTIAGUAS.bat logic.
@@ -92,6 +92,7 @@ def _generate_bat(project: dict, cors_file: str = "") -> str:
     project_root   = project["project_root"]
     storage_bucket = (project.get("storage_bucket") or "").strip()
     apply_cors     = bool(project.get("apply_cors", True))
+    mobile_e2e_env = "set SKIP_MOBILE_E2E=1" if skip_mobile_e2e else "set SKIP_MOBILE_E2E="
 
     if project["deploy_hosting"]:
         host_line = f"""REM Asegurar aprovisionamiento del sitio hosting para proyectos creados post 15-oct-2026
@@ -174,6 +175,7 @@ copy /Y "{env_path}" "{project_root}\\.env"
 
 REM 4. Build
 echo [2/4] Construyendo la aplicacion (npm run build)...
+{mobile_e2e_env}
 call npm run build
 if errorlevel 1 (
     echo [ERROR] El build fallo.
@@ -221,6 +223,7 @@ def run_deploy(
     on_line: Callable[[str, str], None],   # (text, tag)  tag = info|success|error
     on_done: Callable[[bool], None],        # success bool
     new_version: str = "",
+    skip_mobile_e2e: bool = False,
 ):
     """
     Runs the deploy in a background thread.
@@ -259,7 +262,7 @@ def run_deploy(
                 cors_file = _write_cors_temp_file()
 
             # 3. Generate and write temp BAT
-            bat_content = _generate_bat(project, cors_file=cors_file or "")
+            bat_content = _generate_bat(project, cors_file=cors_file or "", skip_mobile_e2e=skip_mobile_e2e)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(bat_content)
 
@@ -366,6 +369,7 @@ def run_deploy_queue(
             on_version_bumped(new_version)
 
         all_ok = True
+        validated_roots = set()
         for i, p in enumerate(projects):
             event = threading.Event()
             result_holder = [True]
@@ -377,8 +381,17 @@ def run_deploy_queue(
 
             if on_project_start:
                 on_project_start(p["name"])
-            run_deploy(p, on_line, project_on_done, new_version=new_version)
+            root_key = os.path.normcase(os.path.abspath(p["project_root"]))
+            skip_mobile = root_key in validated_roots
+            if skip_mobile:
+                on_line(
+                    f"⚡  [{p['name']}] Celular simulado ya validado para este código en este lote — corriendo solo pruebas rápidas (~2s).\n",
+                    "info"
+                )
+            run_deploy(p, on_line, project_on_done, new_version=new_version, skip_mobile_e2e=skip_mobile)
             event.wait()  # wait for this project to finish before starting next
+            if result_holder[0]:
+                validated_roots.add(root_key)
 
             if not result_holder[0]:
                 all_ok = False
