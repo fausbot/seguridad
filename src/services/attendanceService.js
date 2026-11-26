@@ -582,18 +582,53 @@ export const bulkDeleteByDateRange = async (startDate, endDate) => {
         return logDate >= start && logDate <= end;
     });
 
-    if (toDelete.length === 0) return 0;
+    // También eliminar visitas correspondientes en la colección 'visitas' para mantener paridad en la nube
+    const visitasSnap = await getDocsInTimestampRange('visitas', {
+        startISO: startDate || null,
+        endISO: endDate || null,
+        bufferBeforeDays: 7,
+        bufferAfterDays: 7
+    }).catch(() => ({ docs: [] }));
+
+    const visitasToDelete = (visitasSnap.docs || []).filter(d => {
+        const data = d.data();
+        let logDate = null;
+        if (data.fecha) {
+            logDate = parseSpanishDate(data.fecha);
+        } else if (data.timestamp) {
+            logDate = typeof data.timestamp.toDate === 'function'
+                ? data.timestamp.toDate()
+                : (data.timestamp instanceof Date ? data.timestamp : new Date(data.timestamp));
+        }
+        if (!logDate) return false;
+        return logDate >= start && logDate <= end;
+    });
+
+    if (toDelete.length === 0 && visitasToDelete.length === 0) return 0;
 
     const deletedIds = toDelete.map(docSnap => docSnap.id);
-    await executeBatchDeletes(toDelete.map(docSnap => docSnap.ref));
-    markDocIdsDeletedInCloud(deletedIds).catch(() => {});
-    if (deletedIds.length > 150 && start && end) {
+    const deletedVisitIds = visitasToDelete.map(docSnap => docSnap.id);
+    const allDeletedIds = Array.from(new Set([...deletedIds, ...deletedVisitIds]));
+
+    if (toDelete.length > 0) {
+        await executeBatchDeletes(toDelete.map(docSnap => docSnap.ref));
+    }
+    if (visitasToDelete.length > 0) {
+        await executeBatchDeletes(visitasToDelete.map(docSnap => docSnap.ref));
+    }
+
+    markDocIdsDeletedInCloud(allDeletedIds).catch(() => {});
+    if (allDeletedIds.length > 150 && start && end) {
         markDeletedRangeInCloud(start.getTime(), end.getTime()).catch(() => {});
     }
-    await deleteVaultRecords(COLLECTION, deletedIds);
-    await deleteVaultRecords('visitas', deletedIds, false);
+    if (deletedIds.length > 0) {
+        await deleteVaultRecords(COLLECTION, deletedIds);
+    }
+    if (allDeletedIds.length > 0) {
+        await deleteVaultRecords('visitas', allDeletedIds, false);
+    }
 
-    return toDelete.length;
+    return toDelete.length || visitasToDelete.length;
 };
 
 

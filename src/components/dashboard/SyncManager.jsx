@@ -78,7 +78,16 @@ export default function SyncManager() {
                 console.warn("⏳ [SyncManager] No se pudo obtener hora NTP inicial:", timeErr);
             }
 
+            const currentAuthEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+            const refreshedAuthIds = new Set();
+
             for (const record of pending) {
+                // Evitar bloqueo mutuo en teléfonos compartidos: solo sincronizar registros del usuario autenticado
+                const recordOwner = (record.metadata?.usuario || '').trim().toLowerCase();
+                if (recordOwner && currentAuthEmail && recordOwner !== currentAuthEmail) {
+                    console.log(`👤 [SyncManager] Registro ${record.id} pertenece a ${recordOwner} (sesión actual: ${currentAuthEmail}). Se mantiene en espera sin bloquear la cola.`);
+                    continue;
+                }
                 // Si el registro actual está subiendo en Fase 2 en primer plano, omitirlo en esta pasada
                 // para no duplicar la subida y permitir drenar los demás registros pendientes.
                 if (isPhase2InFlight(record.id)) {
@@ -127,7 +136,10 @@ export default function SyncManager() {
                     const safeEmail = (finalMetadata.usuario || '').replace(/[@.]/g, '-');
                     const safeFecha = (finalMetadata.fecha || '').replace(/\//g, '-');
                     const safeHora = (finalMetadata.hora || '').replace(/:/g, '-').replace(/\s/g, '');
-                    const deterministicDocId = `${safeEmail}_${safeFecha}_${safeHora}`;
+                    const baseDocId = `${safeEmail}_${safeFecha}_${safeHora}`;
+                    const deterministicDocId = (finalMetadata.isAutoExit === true || record.isAutoExit === true)
+                        ? `${baseDocId}_autoclose`
+                        : baseDocId;
 
                     // 3. Convertir fecha/hora capturada a un objeto Timestamp nativo de Firestore
                     let localDate = null;
@@ -397,14 +409,19 @@ export default function SyncManager() {
                             const errMsg = (photoUploadError?.message || '').toLowerCase();
                             const errCode = (photoUploadError?.code || '').toLowerCase();
 
-                            // Si el token expiró tras horas en suspensión, refrescar token sin penalizar la foto
-                            if (errCode === 'storage/unauthenticated' || errCode === 'storage/unauthorized') {
-                                console.warn(`🔐 [SyncManager] Token vencido al subir foto del registro ${record.id}. Renovando token...`);
+                            // Si el token expiró tras horas en suspensión, intentar renovarlo una sola vez por registro;
+                            // si vuelve a fallar con unauthorized/unauthenticated (ej: regla de tamaño/MIME), contarlo como fallo persistente.
+                            const isAuthErr = errCode === 'storage/unauthenticated' || errCode === 'storage/unauthorized';
+                            if (isAuthErr && !record.tokenRefreshedForAuthError && !refreshedAuthIds.has(record.id)) {
+                                console.warn(`🔐 [SyncManager] Error de autorización al subir foto del registro ${record.id}. Renovando token...`);
+                                refreshedAuthIds.add(record.id);
                                 await auth.currentUser?.getIdToken(true).catch(() => {});
+                                await updateOfflineRecord(record.id, { tokenRefreshedForAuthError: true }).catch(() => {});
                                 break;
                             }
 
-                            const isNetworkFail = !navigator.onLine ||
+                            const isNetworkFail = !isAuthErr && (
+                                !navigator.onLine ||
                                 errCode === 'storage/retry-limit-exceeded' ||
                                 errCode === 'storage/unknown' ||
                                 errCode === 'storage/canceled' ||
@@ -414,7 +431,8 @@ export default function SyncManager() {
                                 errMsg.includes('failed to fetch') ||
                                 errMsg.includes('unavailable') ||
                                 errMsg.includes('offline') ||
-                                errMsg.includes('abort');
+                                errMsg.includes('abort')
+                            );
 
                             if (isNetworkFail) {
                                 console.warn(`⏳ [SyncManager] Fallo transitorio de red al subir foto del registro ${record.id}. Pausando cola FIFO para no adelantar fotos posteriores.`);
@@ -607,6 +625,14 @@ export default function SyncManager() {
                         const timeKey = isVisita ? 'lastRutaTime_' : 'lastAttendanceTime_';
 
                         for (const k of keys) {
+                            // No resucitar una visita cerrada si ya existe una Salida general posterior o simultánea
+                            if (isVisita) {
+                                const lastAttType = (localStorage.getItem(`lastAttendanceType_${k}`) || '').trim().toLowerCase();
+                                const lastAttTime = parseInt(localStorage.getItem(`lastAttendanceTime_${k}`) || '0', 10);
+                                if (lastAttType === 'salida' && lastAttTime >= recordMs) {
+                                    continue;
+                                }
+                            }
                             const prev = parseInt(localStorage.getItem(`${timeKey}${k}`) || '0', 10);
                             if (recordMs >= prev) {
                                 safeLocalSet(`${typeKey}${k}`, finalMetadata.tipo);
@@ -626,6 +652,33 @@ export default function SyncManager() {
 
                 } catch (error) {
                     console.error(`❌ Error sincronizando registro ${record.id}:`, error);
+                    const errCode = (error?.code || '').toLowerCase();
+                    const errMsg = (error?.message || '').toLowerCase();
+                    const isTransientNetwork = !navigator.onLine ||
+                        errCode === 'unavailable' ||
+                        errCode === 'deadline-exceeded' ||
+                        errCode === 'unauthenticated' ||
+                        errMsg.includes('network') ||
+                        errMsg.includes('timeout') ||
+                        errMsg.includes('failed to fetch') ||
+                        errMsg.includes('offline') ||
+                        errMsg.includes('abort') ||
+                        errMsg.includes('401');
+
+                    if (!isTransientNetwork) {
+                        const permFailures = (record.permanentFailures || 0) + 1;
+                        if (permFailures >= 20) {
+                            console.error(`🚨 [SyncManager] Registro ${record.id} alcanzó 20 fallos persistentes de Firestore. Enviando a cuarentena sin bloquear nuevos registros.`);
+                            await updateOfflineRecord(record.id, {
+                                permanentFailures: permFailures,
+                                quarantined: true,
+                                lastQuarantineRetryAt: Date.now()
+                            });
+                            continue;
+                        } else {
+                            await updateOfflineRecord(record.id, { permanentFailures: permFailures });
+                        }
+                    }
                     // Detener cola FIFO para no adelantar un registro posterior sobre uno pendiente de confirmar en Firestore
                     break;
                 }

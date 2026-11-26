@@ -512,11 +512,18 @@ export const processDetailedDailyReport = (shifts, visitas, config) => {
         const fmtTimeHHMM = (d) => `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
 
         const validVisits = [];
+        const isOpenShift = !seg.originalShift?.exit;
         segVisitas.forEach(v => {
             const entryDt = parseStringDate(v.fecha, v.horaLlegada);
             let exitDt = parseStringDate(v.fechaSalida || v.fecha, v.horaSalida);
 
             if (!entryDt) return;
+
+            // Si el turno aún está abierto (sin salida), no mutar horaSalida de visitas reales
+            // ni inventar intervalos de traslado/servicio hasta que exista hora de salida.
+            if (isOpenShift) {
+                return;
+            }
 
             // 1. Acotar inicio al turno: si empezó antes de segStart, inicia en segStart
             const effectiveEntry = entryDt < segStart ? new Date(segStart.getTime()) : entryDt;
@@ -645,9 +652,13 @@ export const processDetailedDailyReport = (shifts, visitas, config) => {
                 } else if (explicitOverride === false) {
                     shouldDeduct = false;
                 } else {
+                    const shiftEntryDate = seg.originalShift?.entry?.fecha
+                        ? parseStringDate(seg.originalShift.entry.fecha, '00:00:00')
+                        : null;
+                    const lunchRefDate = shiftEntryDate || segDate;
                     shouldDeduct = isTargetSegment &&
                         totalRaw >= lunchMins &&
-                        shouldApplyLunchForShift(evalTotalRaw, segDate, { ...config, applyLunchOverride: undefined });
+                        shouldApplyLunchForShift(evalTotalRaw, lunchRefDate, { ...config, applyLunchOverride: undefined });
                 }
             }
             if (shouldDeduct) {

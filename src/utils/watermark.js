@@ -315,6 +315,7 @@ export const fetchServerDate = async () => {
         const validDate = results.find(d => d && !isNaN(d.getTime()));
         if (validDate) {
             validDate.isNetworkTime = true; // Confirma que viene de la red
+            validDate.fetchedAtDeviceMs = Date.now();
             updateClockCalibration(validDate);
             return validDate;
         }

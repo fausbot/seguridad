@@ -25,13 +25,15 @@ export default function AdminPasswordModal({ isOpen, onClose, onSuccess, target 
             const result = await verifyPasswordFn({ password: password, target: target });
 
             if (result.data.success) {
-                // 1. Autenticación oficial de Administrador en Firebase Auth
+                // 1. Autenticación oficial de Administrador en Firebase Auth (sin abrir vista sin token válido)
                 if (result.data.customToken) {
                     try {
                         await signInWithCustomToken(auth, result.data.customToken);
                         console.log("🛡️ [AdminPasswordModal] Sesión de Administrador autenticada en Firebase Auth.");
                     } catch (tokenErr) {
                         console.warn("⚠️ [AdminPasswordModal] Error firmando token admin:", tokenErr);
+                        setError('No se pudo activar la sesión de Administrador en Firebase. Intente nuevamente.');
+                        return;
                     }
                 } else if (result.data.hasClaims && auth.currentUser) {
                     try {
@@ -39,12 +41,18 @@ export default function AdminPasswordModal({ isOpen, onClose, onSuccess, target 
                         console.log("🛡️ [AdminPasswordModal] Token de Firebase Auth refrescado con claim admin: true.");
                     } catch (refreshErr) {
                         console.warn("⚠️ [AdminPasswordModal] Error recargando token:", refreshErr);
+                        setError('No se pudo refrescar el permiso de Administrador. Intente nuevamente.');
+                        return;
                     }
-                } else if (result.data.fallback && auth.currentUser) {
+                } else {
+                    if (!auth.currentUser) {
+                        setError('No se pudo activar el permiso de Administrador. Reintente o recargue la página.');
+                        return;
+                    }
                     try {
                         const tokenRes = await auth.currentUser.getIdTokenResult(true);
                         if (!tokenRes?.claims?.admin) {
-                            setError('No se pudo asignar el permiso de Administrador en la sesión actual. Cierra sesión de empleado e ingresa como Administrador.');
+                            setError('No se pudo activar el permiso de Administrador. Reintente o recargue la página.');
                             return;
                         }
                     } catch {

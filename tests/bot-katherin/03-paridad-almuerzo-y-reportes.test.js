@@ -128,7 +128,7 @@ describe('Bot Katherin 03 - Paridad de almuerzo, redondeo y reportes detallados'
         assert.equal(detailed[0].rawBuckets.totalMins, 0);
     });
 
-    test('Tablero Gerencial no descuenta almuerzo por defecto cuando calc_lunch está indefinido o false', () => {
+    test('Tablero Gerencial respeta calc_lunch por defecto y permite simular almuerzo cuando se activa toggle explícito', () => {
         const shifts = [
             {
                 email: 'op@tkc.com',
@@ -136,18 +136,77 @@ describe('Bot Katherin 03 - Paridad de almuerzo, redondeo y reportes detallados'
                 exit: { usuario: 'op@tkc.com', fecha: '25/11/2026', hora: '17:00:00', tipo: 'Salida' }
             }
         ];
-        const res = computeGerencialDashboardData({
+        const resDefault = computeGerencialDashboardData({
             shifts,
             visitas: [],
             employeesMap: { 'op@tkc.com': { nombre: 'Op', apellido: 'Test' } },
             timeConfig: {},
             rangeStart: new Date(2026, 10, 1),
+            rangeEnd: new Date(2026, 10, 30)
+        });
+        assert.equal(resDefault.employeesList.length, 1);
+        assert.equal(resDefault.employeesList[0].horasNetas, 10);
+        assert.equal(resDefault.employeesList[0].horasAlmuerzo, 0);
+
+        const resForcedLunch = computeGerencialDashboardData({
+            shifts,
+            visitas: [],
+            employeesMap: { 'op@tkc.com': { nombre: 'Op', apellido: 'Test' } },
+            timeConfig: { calc_lunch: false, calc_lunchMins: 60 },
+            rangeStart: new Date(2026, 10, 1),
             rangeEnd: new Date(2026, 10, 30),
             applyLunchOverride: true
         });
-        assert.equal(res.employeesList.length, 1);
-        assert.equal(res.employeesList[0].horasNetas, 10);
-        assert.equal(res.employeesList[0].horasAlmuerzo, 0);
+        assert.equal(resForcedLunch.employeesList[0].horasNetas, 9);
+        assert.equal(resForcedLunch.employeesList[0].horasAlmuerzo, 1);
+    });
+
+    test('Paridad de almuerzo en turno nocturno Viernes 21:00 a Sábado 06:00 (con Sábado configurado en 0h)', () => {
+        const cfg = {
+            calc_lunch: true,
+            calc_lunchMins: 60,
+            calc_lunchMode: 'general',
+            calc_dailyWorkdayConfig: {
+                '5': { hours: 8, mins: 0 }, // Viernes 8h
+                '6': { hours: 0, mins: 0 }  // Sábado 0h
+            }
+        };
+        const shift = {
+            email: 'noct@tkc.com',
+            nombre: 'Nocturno Viernes',
+            entry: { email: 'noct@tkc.com', nombre: 'Nocturno Viernes', fecha: '20/11/2026', hora: '21:00:00', tipo: 'Entrada' }, // Viernes
+            exit: { email: 'noct@tkc.com', nombre: 'Nocturno Viernes', fecha: '21/11/2026', hora: '06:00:00', tipo: 'Salida' }     // Sábado
+        };
+
+        const calcStd = calculateLaborHours(parseStringDate('20/11/2026', '21:00:00'), parseStringDate('21/11/2026', '06:00:00'), cfg);
+        const det = processDetailedDailyReport([shift], [], cfg);
+        const totalDetailedMins = det.reduce((acc, d) => acc + (d.rawBuckets?.totalMins || 0), 0);
+        const totalDetailedLunchMins = det.reduce((acc, d) => acc + (d.rawBuckets?.lunchMins || 0), 0);
+        assert.equal(calcStd.raw.totalMins, 480, 'Motor estándar debe descontar 1h de almuerzo (8h netas)');
+        assert.equal(totalDetailedLunchMins, 60, 'Motor detallado debe descontar 1h de almuerzo evaluando según fecha de entrada (Viernes)');
+        assert.equal(totalDetailedMins, 480, 'Paridad exacta de 8h netas entre ambos motores');
+    });
+
+    test('Turno abierto sin salida no muta horaSalida de visitas reales ni genera auto-cierre falso', () => {
+        const openShift = {
+            email: 'abierto@tkc.com',
+            nombre: 'Abierto',
+            entry: { email: 'abierto@tkc.com', nombre: 'Abierto', fecha: '25/11/2026', hora: '08:00:00', tipo: 'Entrada' },
+            exit: null
+        };
+        const visitas = [
+            {
+                usuario: 'abierto@tkc.com',
+                fecha: '25/11/2026',
+                horaLlegada: '09:00:00',
+                fechaSalida: '25/11/2026',
+                horaSalida: '10:30:00',
+                direccion: 'Cliente Norte'
+            }
+        ];
+        processDetailedDailyReport([openShift], visitas, { calc_lunch: false });
+        assert.equal(visitas[0].horaSalida, '10:30:00');
+        assert.equal(visitas[0].autoClosed, undefined);
     });
 });
 

@@ -222,12 +222,12 @@ export const computeGerencialDashboardData = ({
     timeConfig = {},
     rangeStart = null,
     rangeEnd = null,
-    applyLunchOverride = true
+    applyLunchOverride = undefined
 }) => {
-    // 1. Configuración efectiva (respetando switch de almuerzo y default false si calc_lunch no está activo)
+    // 1. Configuración efectiva (si hay override explícito en el tablero, predomina; si no, sigue calc_lunch de Configuración)
     const effectiveTimeConfig = {
         ...timeConfig,
-        calc_lunch: applyLunchOverride ? Boolean(timeConfig.calc_lunch) : false
+        calc_lunch: applyLunchOverride !== undefined ? Boolean(applyLunchOverride) : Boolean(timeConfig.calc_lunch)
     };
 
     // 2. Emparejar visitas si vienen crudas

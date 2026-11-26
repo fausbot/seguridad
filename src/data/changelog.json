@@ -25,6 +25,11 @@
           "titulo": "Control Directo en Modos Adicionales (Tablero Gerencial y Visitas a Clientes)",
           "descripcion": "En Configuración → Modos Adicionales se añadió un botón directo para mostrar u ocultar el Tablero Gerencial dentro de Informes y se eliminó la contraseña previa del Modo Visitas a Clientes para activarlo o desactivarlo al instante.",
           "categoria": "Configuración y Usabilidad"
+        },
+        {
+          "titulo": "Blindaje Total de 30 Días en Campo y Nómina Nocturna",
+          "descripcion": "Se agilizó la actualización PWA al iniciar sesión para evitar recargas repetidas, se reforzó la recuperación automática de almacenamiento local e IndexedDB en iOS/Android y se aisló cualquier error persistente o de dispositivos compartidos para nunca frenar la cola offline. En oficina y reportes, se garantizó la paridad exacta del almuerzo en turnos nocturnos Viernes→Sábado, la protección total de horas editadas manualmente tras puentes festivos, comparativos completos para cortes 26–25 en Tablero Gerencial, el control de acceso al desactivar Modo Visitas y la visibilidad de avisos de licencia en escritorio.",
+          "categoria": "Corrección de Errores"
         }
       ]
     },

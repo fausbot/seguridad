@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { Settings, Shield, Eye, EyeOff, WifiOff, Calendar } from 'lucide-react';
 import AdminPasswordModal from '../components/AdminPasswordModal';
 import { fetchLicenseStatus } from '../services/licenseService';
-import { saveOfflineCredentials, verifyOfflineCredentials } from '../services/offlineAuth';
+import { saveOfflineCredentials, verifyOfflineCredentials, clearOfflineCredentials } from '../services/offlineAuth';
 import UpdateBadge from '../components/common/UpdateBadge';
 import { safeLocalSet, cacheEmployeePhoto } from '../utils/safeStorage';
 
@@ -13,7 +13,7 @@ export default function Login() {
     const [email, setEmail] = useState(() => localStorage.getItem('saved_email') || '');
     const [password, setPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
-    const { login, logout, setOfflineUser, setIsVerifyingLogin } = useAuth();
+    const { login, logout, setOfflineUser, isVerifyingLogin, setIsVerifyingLogin } = useAuth();
     const navigate = useNavigate();
     const [error, setError] = useState('');
     const [showAdminModal, setShowAdminModal] = useState(false);
@@ -50,10 +50,10 @@ export default function Login() {
             setShowInstallBtn(true);
         });
 
-        // Verificar la licencia antes de permitir el ingreso
+        // Verificar la licencia antes de permitir el ingreso (solo bloquear online con verificación real)
         const checkLicense = async () => {
             const status = await fetchLicenseStatus();
-            if (status && status.decoded && (!status.decoded.isValid || status.decoded.isExpired)) {
+            if (navigator.onLine && !status?.fromCache && status?.decoded && (!status.decoded.isValid || status.decoded.isExpired)) {
                 setIsLicenseValid(false);
             }
         };
@@ -61,7 +61,7 @@ export default function Login() {
 
         // Sincronización silenciosa de versión instalada
         const currentVersion = import.meta.env.VITE_APP_VERSION || '1.0.0';
-        localStorage.setItem('app_version', currentVersion);
+        safeLocalSet('app_version', currentVersion);
     }, []);
 
     const handleInstallClick = async () => {
@@ -96,14 +96,17 @@ export default function Login() {
                     k.startsWith('lastRuta') ||
                     k.startsWith('offline_') ||
                     k.startsWith('face_') ||
-                    k.startsWith('employee_')
+                    k.startsWith('employee_') ||
+                    k.startsWith('company_storageSettings') ||
+                    k === '_x_cf_s' ||
+                    k === 'cf_cached_license_token'
                 )) {
                     preserveKeys[k] = localStorage.getItem(k);
                 }
             }
             localStorage.clear();
             Object.entries(preserveKeys).forEach(([k, v]) => {
-                if (v !== null && v !== undefined) localStorage.setItem(k, v);
+                if (v !== null && v !== undefined) safeLocalSet(k, v);
             });
             window.location.reload(true);
         }
@@ -120,6 +123,7 @@ export default function Login() {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        if (isVerifyingLogin) return;
 
         if (!isLicenseValid) {
             setError('Acceso bloqueado: La licencia del sistema se encuentra caducada.');
@@ -161,6 +165,7 @@ export default function Login() {
                 const querySnapshot = await withLoginTimeout(getDocs(q), 4000);
 
                 if (querySnapshot.empty) {
+                    await clearOfflineCredentials(emailToUse);
                     await logout();
                     setError('Acceso denegado: Usuario no autorizado o dado de baja.');
                     return;
@@ -401,9 +406,10 @@ export default function Login() {
                     {isLicenseValid ? (
                         <button
                             type="submit"
-                            className="w-full flex justify-center py-3 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition duration-150"
+                            disabled={isVerifyingLogin}
+                            className="w-full flex justify-center py-3 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition duration-150 disabled:opacity-60 disabled:cursor-not-allowed"
                         >
-                            Ingresar
+                            {isVerifyingLogin ? 'Ingresando...' : 'Ingresar'}
                         </button>
                     ) : (
                         <div className="w-full text-center py-3 px-4 border border-red-400 rounded-lg bg-red-50 text-red-700 text-sm font-bold">

@@ -85,10 +85,13 @@ let inMemoryClockAnchor = null;
 export const updateClockCalibration = (networkDate) => {
     if (!networkDate || !(networkDate instanceof Date) || isNaN(networkDate.getTime())) return 0;
     const nowDevice = Date.now();
-    const offsetMs = networkDate.getTime() - nowDevice;
+    const refDeviceMs = (typeof networkDate.fetchedAtDeviceMs === 'number' && networkDate.fetchedAtDeviceMs > 0)
+        ? networkDate.fetchedAtDeviceMs
+        : nowDevice;
+    const offsetMs = networkDate.getTime() - refDeviceMs;
     inMemoryClockAnchor = {
         offsetMs,
-        serverTime: networkDate.getTime(),
+        serverTime: networkDate.getTime() + Math.max(0, nowDevice - refDeviceMs),
         perfAnchor: typeof performance !== 'undefined' ? performance.now() : 0,
         calibratedAt: nowDevice
     };

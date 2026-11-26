@@ -117,11 +117,16 @@ export default function TableroGerencial() {
         const lastDay = new Date(year, month + 1, 0).getDate();
         let startISO = `${prev.getFullYear()}-${pad(prev.getMonth() + 1)}-01`;
         let endISO = `${year}-${pad(month + 1)}-${pad(lastDay)}`;
+        // En corte personalizado (ej. 26->25), ampliar startISO al inicio del periodo comparativo anterior
+        if (presetPeriodo === 'custom' && /^\d{4}-\d{2}-\d{2}$/.test(startDate) && /^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+            const prevCustom = shiftCustomDateRangeByMonths(startDate, endDate, -1);
+            if (prevCustom.startDate && prevCustom.startDate < startISO) startISO = prevCustom.startDate;
+        }
         // Comparación lexicográfica válida para formato ISO YYYY-MM-DD
         if (/^\d{4}-\d{2}-\d{2}$/.test(startDate) && startDate < startISO) startISO = startDate;
         if (/^\d{4}-\d{2}-\d{2}$/.test(endDate) && endDate > endISO) endISO = endDate;
         return { startISO, endISO };
-    }, [currentYearMonth, startDate, endDate]);
+    }, [currentYearMonth, presetPeriodo, startDate, endDate]);
 
     const loadData = useCallback(async () => {
         setLoading(true);
@@ -1358,7 +1363,7 @@ export default function TableroGerencial() {
                         kpis: processedData?.kpis,
                         employeesList: processedData?.employeesList || [],
                         basePeriodHours: processedData?.basePeriodHours || 0,
-                        monthLabel,
+                        monthLabel: presetPeriodo === 'custom' && startDate && endDate ? `${startDate} a ${endDate}` : monthLabel,
                         startDate,
                         endDate
                     }}

@@ -30,9 +30,15 @@ service cloud.firestore {
 
     // ─── 3. CAMPOS DE EMPLEADOS ────────────────────────────────────────────────
     // Parámetros operativos y visuales de la empresa.
-    // Lectura y escritura pública/operativa para configuración de interfaz y registro.
+    // Lectura pública/operativa para configuración de interfaz y registro.
+    // Escritura blindada: Solo el Administrador (o centinela de fusión manual de empleados).
     match /settings/employeeFields {
-      allow read, write: if true;
+      allow read: if true;
+      allow write: if isAdmin() || (
+        signedIn() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['_vSyncAt', '_vSyncMs', '_vSyncToken', '_vSyncReason']) &&
+        request.resource.data._vSyncReason == 'merge_manual_attendance'
+      );
     }
 
     // ─── 4. COLA DE BORRADO ───────────────────────────────────────────────────

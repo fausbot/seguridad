@@ -29,7 +29,7 @@ import {
 } from 'firebase/firestore';
 import JSZip from 'jszip';
 import { resilientSetDoc, resilientBatchSet } from './resilientFirestore';
-import { upsertVaultRecord } from './reportVault';
+import { upsertVaultRecord, deleteVaultRecords } from './reportVault';
 import {
     normalizeEmailKey,
     normalizeDateKey,
@@ -408,7 +408,9 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
         } catch {
             // Continuar con caché local
         }
-        const isInDeletedRange = (ms) => deletedRanges.some(r => r && ms >= r.startMs && ms <= r.endMs);
+        const isInDeletedRange = (ms) => deletedRanges.some(
+            r => r && ms >= r.startMs && ms <= r.endMs && (!r.deletedAt || ms <= r.deletedAt)
+        );
 
         // Determinar meses a inspeccionar en Storage (usualmente 1 solo mes, máx 2 en cambio de mes)
         const monthFolders = [];
@@ -561,6 +563,13 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
 
                     const targetDocId = cm.deterministicDocId || item.deterministicDocId;
                     if (deletedIdsSet.has(String(targetDocId).toLowerCase())) continue;
+
+                    // Protección tras puentes festivos: si el documento YA existe en Firestore (por ejemplo, fuera de la
+                    // ventana delta de 48h o con una hora editada manualmente por Katherin), jamás sobrescribir ni revertir.
+                    const existingCloudSnap = await getDoc(doc(db, 'attendance', targetDocId));
+                    if (existingCloudSnap.exists()) {
+                        continue;
+                    }
 
                     const emp = employeesMap[emailReal] || {};
                     const nombreCompleto = `${emp.nombre || emp.firstName || ''} ${emp.apellido || emp.lastName || ''}`.trim() || emailReal;
@@ -972,6 +981,7 @@ export const syncDatabaseWithStorage = async (onProgress) => {
             chunksInc.push(snapInc.docs.slice(i, i + 10));
         }
 
+        const deletedIncidentIds = [];
         for (const chunk of chunksInc) {
             await Promise.all(chunk.map(async (docSnap) => {
                 const data = docSnap.data();
@@ -988,6 +998,7 @@ export const syncDatabaseWithStorage = async (onProgress) => {
                         if (isNotFound) {
                             try {
                                 await deleteDoc(doc(db, 'incidents', docSnap.id));
+                                deletedIncidentIds.push(docSnap.id);
                                 deleted++;
                             } catch (e) {
                                 console.error(`No se pudo borrar el incidente ${docSnap.id}:`, e);
@@ -998,6 +1009,9 @@ export const syncDatabaseWithStorage = async (onProgress) => {
                 checked++;
             }));
             if (onProgress) onProgress(checked, total, deleted);
+        }
+        if (deletedIncidentIds.length > 0) {
+            await deleteVaultRecords('incidents', deletedIncidentIds).catch(() => {});
         }
     } catch (err) {
         console.error("❌ Error en limpieza de incidentes:", err);

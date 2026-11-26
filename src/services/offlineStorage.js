@@ -50,19 +50,51 @@ export const initDB = async () => {
     return dbPromise;
 };
 
+const isClosedDbError = (err) => {
+    const name = (err?.name || '').toLowerCase();
+    const msg = (err?.message || '').toLowerCase();
+    return (
+        name === 'invalidstateerror' ||
+        name === 'transactioninactiveerror' ||
+        name === 'unknownerror' ||
+        msg.includes('closing') ||
+        msg.includes('closed') ||
+        msg.includes('terminated') ||
+        msg.includes('connection')
+    );
+};
+
+/**
+ * Ejecuta una operación sobre IndexedDB y, si iOS Safari cerró silenciosamente
+ * el handle tras suspensión profunda, resetea el singleton y reintenta una vez.
+ */
+const withDB = async (operation) => {
+    try {
+        const db = await initDB();
+        return await operation(db);
+    } catch (err) {
+        if (!isClosedDbError(err)) throw err;
+        console.warn('⚠️ [IndexedDB] Conexión invalidada en suspensión. Reabriendo handle...');
+        dbPromise = null;
+        const db = await initDB();
+        return await operation(db);
+    }
+};
+
 /**
  * Guarda un registro de asistencia localmente
  * @param {Object} data Objeto con imagen, metadatos y configuración de guardado
  */
 export const saveOfflineRecord = async (data) => {
-    const db = await initDB();
-    const id = await db.add(STORE_NAME, {
-        ...data,
-        capturedAt: data.capturedAt || data.metadata?.capturedAt || new Date().toISOString(),
-        status: 'pending'
+    return withDB(async (db) => {
+        const id = await db.add(STORE_NAME, {
+            ...data,
+            capturedAt: data.capturedAt || data.metadata?.capturedAt || new Date().toISOString(),
+            status: 'pending'
+        });
+        console.log(`📦 Registro guardado offline con ID: ${id}`);
+        return id;
     });
-    console.log(`📦 Registro guardado offline con ID: ${id}`);
-    return id;
 };
 
 /**
@@ -72,13 +104,14 @@ export const saveOfflineRecord = async (data) => {
  * al final de la cola para permitir el flujo normal de fotos nuevas, pero NUNCA se eliminan.
  */
 export const getPendingRecords = async () => {
-    const db = await initDB();
-    const all = await db.getAll(STORE_NAME);
-    return all.sort((a, b) => {
-        const qA = a.quarantined ? 1 : 0;
-        const qB = b.quarantined ? 1 : 0;
-        if (qA !== qB) return qA - qB;
-        return (a.id || 0) - (b.id || 0);
+    return withDB(async (db) => {
+        const all = await db.getAll(STORE_NAME);
+        return all.sort((a, b) => {
+            const qA = a.quarantined ? 1 : 0;
+            const qB = b.quarantined ? 1 : 0;
+            if (qA !== qB) return qA - qB;
+            return (a.id || 0) - (b.id || 0);
+        });
     });
 };
 
@@ -88,18 +121,20 @@ export const getPendingRecords = async () => {
  */
 export const deleteOfflineRecord = async (id) => {
     unmarkPhase2InFlight(id);
-    const db = await initDB();
-    await db.delete(STORE_NAME, id);
-    console.log(`🗑️ Registro offline ${id} eliminado tras sincronización.`);
+    return withDB(async (db) => {
+        await db.delete(STORE_NAME, id);
+        console.log(`🗑️ Registro offline ${id} eliminado tras sincronización.`);
+    });
 };
 
 /**
  * Cuenta cuántos registros hay pendientes
  */
 export const getPendingCount = async () => {
-    const db = await initDB();
-    const count = await db.count(STORE_NAME);
-    return count;
+    return withDB(async (db) => {
+        const count = await db.count(STORE_NAME);
+        return count;
+    });
 };
 
 /**
@@ -110,25 +145,26 @@ export const getPendingCount = async () => {
  */
 export const updateOfflineRecordGPS = async (id, latitude, longitude, gpsStatus = 'recuperado_90s') => {
     try {
-        const db = await initDB();
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
-        const record = await store.get(id);
-        
-        if (record) {
-            record.latitude = latitude;
-            record.longitude = longitude;
-            if (record.metadata) {
-                record.metadata.latitud = latitude;
-                record.metadata.longitud = longitude;
-                record.metadata.gpsStatus = gpsStatus;
+        await withDB(async (db) => {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            const store = tx.objectStore(STORE_NAME);
+            const record = await store.get(id);
+
+            if (record) {
+                record.latitude = latitude;
+                record.longitude = longitude;
+                if (record.metadata) {
+                    record.metadata.latitud = latitude;
+                    record.metadata.longitud = longitude;
+                    record.metadata.gpsStatus = gpsStatus;
+                }
+                await store.put(record);
+                console.log(`📍 Registro offline ${id} actualizado con nuevas coordenadas: ${latitude}, ${longitude} (${gpsStatus})`);
+            } else {
+                console.warn(`⚠️ [IndexedDB] Registro offline con ID ${id} no encontrado para actualizar GPS.`);
             }
-            await store.put(record);
-            console.log(`📍 Registro offline ${id} actualizado con nuevas coordenadas: ${latitude}, ${longitude} (${gpsStatus})`);
-        } else {
-            console.warn(`⚠️ [IndexedDB] Registro offline con ID ${id} no encontrado para actualizar GPS.`);
-        }
-        await tx.done;
+            await tx.done;
+        });
     } catch (error) {
         console.error(`Error actualizando coordenadas para registro ${id}:`, error);
     }
@@ -141,18 +177,19 @@ export const updateOfflineRecordGPS = async (id, latitude, longitude, gpsStatus 
  */
 export const updateOfflineRecord = async (id, updates) => {
     try {
-        const db = await initDB();
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
-        const record = await store.get(id);
-        if (record) {
-            Object.assign(record, updates);
-            await store.put(record);
-            console.log(`📦 Registro offline ${id} actualizado:`, Object.keys(updates));
-        } else {
-            console.warn(`⚠️ [IndexedDB] Registro offline con ID ${id} no encontrado para actualizar.`);
-        }
-        await tx.done;
+        await withDB(async (db) => {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            const store = tx.objectStore(STORE_NAME);
+            const record = await store.get(id);
+            if (record) {
+                Object.assign(record, updates);
+                await store.put(record);
+                console.log(`📦 Registro offline ${id} actualizado:`, Object.keys(updates));
+            } else {
+                console.warn(`⚠️ [IndexedDB] Registro offline con ID ${id} no encontrado para actualizar.`);
+            }
+            await tx.done;
+        });
     } catch (error) {
         console.error(`Error actualizando registro offline ${id}:`, error);
     }

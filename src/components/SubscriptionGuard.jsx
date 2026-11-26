@@ -13,10 +13,13 @@ export default function SubscriptionGuard({ children }) {
         const verify = async () => {
             try {
                 const result = await fetchLicenseStatus();
-                // Validamos si hay token decodificado, si es válido y no expirado.
+                // Validamos primero contingencia offline / caché para no bloquear empleados en campo si el token local venció tras renovarse en nube.
                 if (result && result.decoded && result.decoded.isValid && !result.decoded.isExpired) {
                     setStatus('valid');
-                } else if (result.decoded && result.decoded.isExpired) {
+                } else if (!navigator.onLine || result?.error || result?.fromCache) {
+                    // Modo offline / contingencia de red: no bloquear la app
+                    setStatus('valid');
+                } else if (result && result.decoded && result.decoded.isExpired) {
                     setStatus('invalid');
                     const phoneInfo = result.decoded.providerPhone ? ` Tel: ${result.decoded.providerPhone}` : '';
                     setMessage(`Su licencia expiró el ${result.decoded.expirationDate}. Contacte a ${result.decoded.providerName}.${phoneInfo}`);
@@ -24,12 +27,29 @@ export default function SubscriptionGuard({ children }) {
                     setStatus('invalid');
                     setMessage("Sistema sin licencia o código corrupto. Active una licencia en Configuración.");
                 }
-            } catch (error) {
-                setStatus('invalid');
-                setMessage("Servicio de validación inalcanzable.");
+            } catch {
+                if (!navigator.onLine) {
+                    setStatus('valid');
+                } else {
+                    setStatus('invalid');
+                    setMessage("Servicio de validación inalcanzable.");
+                }
             }
         };
         verify();
+
+        const handleLicenseUpdated = (event) => {
+            const decoded = event.detail?.decoded;
+            if (decoded && decoded.isValid && !decoded.isExpired) {
+                setStatus('valid');
+                setMessage('');
+            } else {
+                verify();
+            }
+        };
+
+        window.addEventListener('cf_license_updated', handleLicenseUpdated);
+        return () => window.removeEventListener('cf_license_updated', handleLicenseUpdated);
     }, []);
 
     return (
@@ -44,7 +64,7 @@ export default function SubscriptionGuard({ children }) {
                 }}
             />
             {status === 'invalid' && (
-                <div className="bg-red-600 text-white text-center py-3 px-4 font-bold shadow-md z-50 relative w-full text-sm flex md:hidden flex-col sm:flex-row items-center justify-center gap-3">
+                <div className="bg-red-600 text-white text-center py-3 px-4 font-bold shadow-md z-50 relative w-full text-sm flex flex-col sm:flex-row items-center justify-center gap-3">
                     <span>⚠️ AVISO DE LICENCIA: {message}</span>
                     <button
                         onClick={() => setShowAdminModal(true)}

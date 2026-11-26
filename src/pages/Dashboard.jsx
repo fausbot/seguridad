@@ -59,9 +59,12 @@ export default function Dashboard() {
     const handleStartRef = useRef(null);
     const isSavingRef = useRef(false);
     const isStartingCameraRef = useRef(false);
+    const isCapturingRef = useRef(false);
+    const cameraSessionIdRef = useRef(0);
     const saveTimedOutRef = useRef(false);
     const lastStatusCheckRef = useRef(0);
     const checkLastStatusRef = useRef(null);
+    const refreshCompanySettingsRef = useRef(null);
 
     const [mode, setMode] = useState(null); // 'entry', 'exit', 'incident'
     const [pendingMode, setPendingMode] = useState(null); // modo a usar cuando se reintenta
@@ -230,7 +233,7 @@ export default function Dashboard() {
             localStorage.clear();
             // Restaurar estado de asistencia protegido
             Object.entries(preserveKeys).forEach(([k, v]) => {
-                if (v !== null && v !== undefined) localStorage.setItem(k, v);
+                if (v !== null && v !== undefined) safeLocalSet(k, v);
             });
             window.location.reload(true);
         }
@@ -312,7 +315,7 @@ export default function Dashboard() {
             // ── 3. VERIFICAR LICENCIA (usa caché local automáticamente si no hay red) ──
             try {
                 const licStatus = await fetchLicenseStatus();
-                if (licStatus && licStatus.decoded && (!licStatus.decoded.isValid || licStatus.decoded.isExpired)) {
+                if (navigator.onLine && !licStatus?.fromCache && licStatus?.decoded && (!licStatus.decoded.isValid || licStatus.decoded.isExpired)) {
                     setIsLicenseValid(false);
                 }
             } catch (licErr) {
@@ -320,49 +323,50 @@ export default function Dashboard() {
             }
 
             // ── 4. SINCRONIZACIÓN REMOTA OPCIONAL (solo si hay conexión activa) ──
-            if (!navigator.onLine) return;
+            const refreshCompanySettings = async () => {
+                if (!navigator.onLine) return;
+                try {
+                    const snapSettings = await fetchWithTimeout(getDoc(doc(db, 'settings', 'employeeFields')), 3000);
+                    if (snapSettings.exists()) {
+                        const d = snapSettings.data();
+                        const newSettings = {
+                            storage_saveAsistencia: d.storage_saveAsistencia !== false,
+                            storage_saveIncidentes: d.storage_saveIncidentes !== false,
+                            storage_saveRuta: d.storage_saveRuta !== false,
+                            security_liveness: d.security_liveness === true,
+                            security_faceRecognition: d.security_faceRecognition !== false,
+                            security_requireFullFace: d.security_requireFullFace === true,
+                            ruta_active: d.ruta_active === true,
+                            calc_lunch: d.calc_lunch === true,
+                            calc_lunchMode: d.calc_lunchMode || 'general',
+                            calc_lunchMins: d.calc_lunchMins || 60
+                        };
+                        setStorageSettings(newSettings);
+                        const newLabels = {
+                            entry: d.ui_labelEntry || "Registrar Entrada",
+                            exit: d.ui_labelExit || "Registrar Salida",
+                            incident: d.ui_labelIncident || "Reportar Novedad"
+                        };
+                        setButtonLabels(newLabels);
+                        if (d.security_faceThreshold !== undefined) {
+                            setFaceThreshold(d.security_faceThreshold);
+                        }
 
-            try {
-                const snapSettings = await fetchWithTimeout(getDoc(doc(db, 'settings', 'employeeFields')), 3000);
-                if (snapSettings.exists()) {
-                    const d = snapSettings.data();
-                    const newSettings = {
-                        storage_saveAsistencia: d.storage_saveAsistencia !== false,
-                        storage_saveIncidentes: d.storage_saveIncidentes !== false,
-                        storage_saveRuta: d.storage_saveRuta !== false,
-                        security_liveness: d.security_liveness === true,
-                        security_faceRecognition: d.security_faceRecognition !== false,
-                        security_requireFullFace: d.security_requireFullFace === true,
-                        ruta_active: d.ruta_active === true,
-                        calc_lunch: d.calc_lunch === true,
-                        calc_lunchMode: d.calc_lunchMode || 'general',
-                        calc_lunchMins: d.calc_lunchMins || 60
-                    };
-                    setStorageSettings(newSettings);
-                    const newLabels = {
-                        entry: d.ui_labelEntry || "Registrar Entrada",
-                        exit: d.ui_labelExit || "Registrar Salida",
-                        incident: d.ui_labelIncident || "Reportar Novedad"
-                    };
-                    setButtonLabels(newLabels);
-                    if (d.security_faceThreshold !== undefined) {
-                        setFaceThreshold(d.security_faceThreshold);
-                    }
-
-                    try {
-                        localStorage.setItem('company_storageSettings', JSON.stringify({
+                        safeLocalSet('company_storageSettings', JSON.stringify({
                             ...d,
                             ...newSettings,
                             ...newLabels,
                             security_faceThreshold: d.security_faceThreshold !== undefined ? d.security_faceThreshold : 0.63
                         }));
-                    } catch (cacheErr) {
-                        console.warn("[Dashboard] Error actualizando cache de company_storageSettings:", cacheErr);
                     }
+                } catch (settingsErr) {
+                    console.warn("[Dashboard] Sin acceso a settings remotos (usando configuración en caché):", settingsErr.message);
                 }
-            } catch (settingsErr) {
-                console.warn("[Dashboard] Sin acceso a settings remotos (usando configuración en caché):", settingsErr.message);
-            }
+            };
+            refreshCompanySettingsRef.current = refreshCompanySettings;
+
+            if (!navigator.onLine) return;
+            await refreshCompanySettings();
 
             if (userEmailNorm) {
                 try {
@@ -496,16 +500,16 @@ export default function Dashboard() {
                 if (normalizedType === 'salida') {
                     setAllowedActions({ entry: true, exit: false });
                     if (saveToLS) {
-                        localStorage.setItem(`lastAttendanceType_${userEmail}`, 'Salida');
-                        if (rawEmail && rawEmail !== userEmail) localStorage.setItem(`lastAttendanceType_${rawEmail}`, 'Salida');
-                        localStorage.setItem(`lastAttendanceTime_${userEmail}`, recordMs > 0 ? recordMs.toString() : now.toString());
-                        if (rawEmail && rawEmail !== userEmail) localStorage.setItem(`lastAttendanceTime_${rawEmail}`, recordMs > 0 ? recordMs.toString() : now.toString());
-                        localStorage.removeItem(`lastRutaType_${userEmail}`);
-                        if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaType_${rawEmail}`);
-                        localStorage.removeItem(`lastRutaLocation_${userEmail}`);
-                        if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaLocation_${rawEmail}`);
-                        localStorage.removeItem(`lastRutaTime_${userEmail}`);
-                        if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaTime_${rawEmail}`);
+                        safeLocalSet(`lastAttendanceType_${userEmail}`, 'Salida');
+                        if (rawEmail && rawEmail !== userEmail) safeLocalSet(`lastAttendanceType_${rawEmail}`, 'Salida');
+                        safeLocalSet(`lastAttendanceTime_${userEmail}`, recordMs > 0 ? recordMs.toString() : now.toString());
+                        if (rawEmail && rawEmail !== userEmail) safeLocalSet(`lastAttendanceTime_${rawEmail}`, recordMs > 0 ? recordMs.toString() : now.toString());
+                        safeLocalRemove(`lastRutaType_${userEmail}`);
+                        if (rawEmail && rawEmail !== userEmail) safeLocalRemove(`lastRutaType_${rawEmail}`);
+                        safeLocalRemove(`lastRutaLocation_${userEmail}`);
+                        if (rawEmail && rawEmail !== userEmail) safeLocalRemove(`lastRutaLocation_${rawEmail}`);
+                        safeLocalRemove(`lastRutaTime_${userEmail}`);
+                        if (rawEmail && rawEmail !== userEmail) safeLocalRemove(`lastRutaTime_${rawEmail}`);
                     }
                     return;
                 }
@@ -523,24 +527,24 @@ export default function Dashboard() {
                         console.warn(`⏰ Más de ${RESET_HOURS}h desde la última ${tipo}. Reiniciando a Entrada.`);
                         setAllowedActions({ entry: true, exit: false });
                         if (saveToLS) {
-                            localStorage.setItem(`lastAttendanceType_${userEmail}`, 'Salida');
-                            if (rawEmail && rawEmail !== userEmail) localStorage.setItem(`lastAttendanceType_${rawEmail}`, 'Salida');
-                            localStorage.setItem(`lastAttendanceTime_${userEmail}`, now.toString());
-                            if (rawEmail && rawEmail !== userEmail) localStorage.setItem(`lastAttendanceTime_${rawEmail}`, now.toString());
-                            localStorage.removeItem(`lastRutaType_${userEmail}`);
-                            if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaType_${rawEmail}`);
-                            localStorage.removeItem(`lastRutaLocation_${userEmail}`);
-                            if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaLocation_${rawEmail}`);
-                            localStorage.removeItem(`lastRutaTime_${userEmail}`);
-                            if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaTime_${rawEmail}`);
+                            safeLocalSet(`lastAttendanceType_${userEmail}`, 'Salida');
+                            if (rawEmail && rawEmail !== userEmail) safeLocalSet(`lastAttendanceType_${rawEmail}`, 'Salida');
+                            safeLocalSet(`lastAttendanceTime_${userEmail}`, now.toString());
+                            if (rawEmail && rawEmail !== userEmail) safeLocalSet(`lastAttendanceTime_${rawEmail}`, now.toString());
+                            safeLocalRemove(`lastRutaType_${userEmail}`);
+                            if (rawEmail && rawEmail !== userEmail) safeLocalRemove(`lastRutaType_${rawEmail}`);
+                            safeLocalRemove(`lastRutaLocation_${userEmail}`);
+                            if (rawEmail && rawEmail !== userEmail) safeLocalRemove(`lastRutaLocation_${rawEmail}`);
+                            safeLocalRemove(`lastRutaTime_${userEmail}`);
+                            if (rawEmail && rawEmail !== userEmail) safeLocalRemove(`lastRutaTime_${rawEmail}`);
                         }
                     } else {
                         setAllowedActions({ entry: false, exit: true });
                         if (saveToLS) {
-                            localStorage.setItem(`lastAttendanceType_${userEmail}`, 'Entrada');
-                            if (rawEmail && rawEmail !== userEmail) localStorage.setItem(`lastAttendanceType_${rawEmail}`, 'Entrada');
-                            localStorage.setItem(`lastAttendanceTime_${userEmail}`, recordMs > 0 ? recordMs.toString() : now.toString());
-                            if (rawEmail && rawEmail !== userEmail) localStorage.setItem(`lastAttendanceTime_${rawEmail}`, recordMs > 0 ? recordMs.toString() : now.toString());
+                            safeLocalSet(`lastAttendanceType_${userEmail}`, 'Entrada');
+                            if (rawEmail && rawEmail !== userEmail) safeLocalSet(`lastAttendanceType_${rawEmail}`, 'Entrada');
+                            safeLocalSet(`lastAttendanceTime_${userEmail}`, recordMs > 0 ? recordMs.toString() : now.toString());
+                            if (rawEmail && rawEmail !== userEmail) safeLocalSet(`lastAttendanceTime_${rawEmail}`, recordMs > 0 ? recordMs.toString() : now.toString());
                         }
                     }
                     return;
@@ -662,36 +666,38 @@ export default function Dashboard() {
                     applyLastState(lastTipo, recordMs, true);
 
                     // Hidratar estado completo de turno y ruta en localStorage (incluso en celular prestado)
-                    // para que al marcar Salida no sea necesario bloquear con 6 consultas a Firestore
+                    // solo si el turno sigue vigente (<= RESET_HOURS) para no resucitar turnos/visitas expirados.
                     const normLastTipo = (lastTipo || '').trim().toLowerCase();
-                    if (normLastTipo !== 'salida') {
+                    const diffHoursLast = recordMs > 0 ? (Date.now() - recordMs) / (1000 * 60 * 60) : 0;
+                    const isExpiredShift = normLastTipo !== 'salida' && diffHoursLast > RESET_HOURS;
+                    if (normLastTipo !== 'salida' && !isExpiredShift) {
                         const lastGeneralEntry = attendanceOnly.find(r => (r.tipo || '').trim().toLowerCase() === 'entrada');
                         const shiftEntryMs = lastGeneralEntry ? getRecordMillis(lastGeneralEntry) : recordMs;
                         if (shiftEntryMs > 0) {
-                            localStorage.setItem(`lastAttendanceTime_${userEmail}`, shiftEntryMs.toString());
+                            safeLocalSet(`lastAttendanceTime_${userEmail}`, shiftEntryMs.toString());
                             if (rawEmail && rawEmail !== userEmail) {
-                                localStorage.setItem(`lastAttendanceTime_${rawEmail}`, shiftEntryMs.toString());
+                                safeLocalSet(`lastAttendanceTime_${rawEmail}`, shiftEntryMs.toString());
                             }
                         }
 
                         if (normLastTipo === 'en cliente' || normLastTipo === 'llegada cliente') {
                             const routeLoc = lastDoc.localidad || 'Cliente';
-                            localStorage.setItem(`lastRutaType_${userEmail}`, 'Llegada Cliente');
-                            localStorage.setItem(`lastRutaTime_${userEmail}`, recordMs.toString());
-                            localStorage.setItem(`lastRutaLocation_${userEmail}`, routeLoc);
+                            safeLocalSet(`lastRutaType_${userEmail}`, 'Llegada Cliente');
+                            safeLocalSet(`lastRutaTime_${userEmail}`, recordMs.toString());
+                            safeLocalSet(`lastRutaLocation_${userEmail}`, routeLoc);
                             if (rawEmail && rawEmail !== userEmail) {
-                                localStorage.setItem(`lastRutaType_${rawEmail}`, 'Llegada Cliente');
-                                localStorage.setItem(`lastRutaTime_${rawEmail}`, recordMs.toString());
-                                localStorage.setItem(`lastRutaLocation_${rawEmail}`, routeLoc);
+                                safeLocalSet(`lastRutaType_${rawEmail}`, 'Llegada Cliente');
+                                safeLocalSet(`lastRutaTime_${rawEmail}`, recordMs.toString());
+                                safeLocalSet(`lastRutaLocation_${rawEmail}`, routeLoc);
                             }
                         } else if (normLastTipo === 'en tránsito' || normLastTipo === 'salida cliente' || normLastTipo === 'entrada') {
-                            localStorage.setItem(`lastRutaType_${userEmail}`, 'Salida Cliente');
-                            localStorage.setItem(`lastRutaTime_${userEmail}`, recordMs.toString());
-                            localStorage.removeItem(`lastRutaLocation_${userEmail}`);
+                            safeLocalSet(`lastRutaType_${userEmail}`, 'Salida Cliente');
+                            safeLocalSet(`lastRutaTime_${userEmail}`, recordMs.toString());
+                            safeLocalRemove(`lastRutaLocation_${userEmail}`);
                             if (rawEmail && rawEmail !== userEmail) {
-                                localStorage.setItem(`lastRutaType_${rawEmail}`, 'Salida Cliente');
-                                localStorage.setItem(`lastRutaTime_${rawEmail}`, recordMs.toString());
-                                localStorage.removeItem(`lastRutaLocation_${rawEmail}`);
+                                safeLocalSet(`lastRutaType_${rawEmail}`, 'Salida Cliente');
+                                safeLocalSet(`lastRutaTime_${rawEmail}`, recordMs.toString());
+                                safeLocalRemove(`lastRutaLocation_${rawEmail}`);
                             }
                         }
                     }
@@ -841,6 +847,7 @@ export default function Dashboard() {
 
     const startCamera = async (facingMode = 'user') => {
         setCameraError(null);
+        const mySession = ++cameraSessionIdRef.current;
 
         try {
             let stream;
@@ -856,9 +863,16 @@ export default function Dashboard() {
                 throw new Error("No se pudo iniciar el flujo de la cámara");
             }
 
+            // Si el usuario canceló o la app pasó a segundo plano mientras se abría la cámara, liberar de inmediato
+            if (mySession !== cameraSessionIdRef.current || document.hidden) {
+                stream.getTracks().forEach(t => { try { t.stop(); } catch { /* ignore */ } });
+                return;
+            }
+
             streamRef.current = stream;
             setCameraReady(true);
         } catch (error) {
+            if (mySession !== cameraSessionIdRef.current) return;
             const errInfo = getCameraErrorInfo(error, facingMode === 'environment' ? 'rear' : 'selfie');
             setCameraError(errInfo);
             setStatusMessage('');
@@ -926,6 +940,7 @@ export default function Dashboard() {
     }, [step]);
 
     const stopCamera = () => {
+        cameraSessionIdRef.current += 1;
         // Detener el loop de liveness
         isLivenessRunningRef.current = false;
         if (livenessIntervalRef.current) {
@@ -953,7 +968,7 @@ export default function Dashboard() {
         blinkCountRef.current = 0;
     }, []);
 
-    // Liberar cámara al mandar la app a segundo plano y refrescar regla 20h al volver tras >5 min
+    // Liberar cámara al mandar la app a segundo plano y refrescar regla 20h + configuración al volver tras >5 min
     useEffect(() => {
         const handleVisibilityChange = () => {
             if (document.hidden && (step === 'camera' || streamRef.current)) {
@@ -961,6 +976,7 @@ export default function Dashboard() {
                 handleStopCamera();
             } else if (!document.hidden && step === 'idle' && (Date.now() - lastStatusCheckRef.current > 5 * 60 * 1000)) {
                 checkLastStatusRef.current?.();
+                refreshCompanySettingsRef.current?.();
             }
         };
         document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -1134,7 +1150,8 @@ export default function Dashboard() {
 
 
     const capture = useCallback(async () => {
-        if (isCapturing) return;
+        if (isCapturingRef.current || isCapturing) return;
+        isCapturingRef.current = true;
         setIsCapturing(true);
 
         try {
@@ -1193,9 +1210,9 @@ export default function Dashboard() {
             const facePromise = (mode === 'incident' || isVIP)
                 ? Promise.resolve(true)
                 : (savedDescriptor && faceRecognitionEnabled)
-                    ? faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.3 })).withFaceLandmarks().withFaceDescriptor()
+                    ? faceapi.detectSingleFace(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.3 })).withFaceLandmarks().withFaceDescriptor()
                     : (requireFullFace && faceapi.nets.tinyFaceDetector.isLoaded)
-                        ? faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.3 }))
+                        ? faceapi.detectSingleFace(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.3 }))
                         : Promise.resolve(true);
 
             const locationPromise = getReliableLocation({
@@ -1491,13 +1508,13 @@ export default function Dashboard() {
             stopCamera();
 
             setStep('preview');
-            setIsCapturing(false);
-
         } catch (error) {
             console.error(error);
             alert(`Error: ${error.message}`);
             stopCamera();
             setStep('idle');
+        } finally {
+            isCapturingRef.current = false;
             setIsCapturing(false);
         }
     }, [mode, currentUser, isCapturing, savedDescriptor, faceThreshold, storageSettings, isVIP, modelsLoaded]);
@@ -1577,11 +1594,8 @@ export default function Dashboard() {
                 if (shiftExitMs - clientEntryMs >= 60000) {
                     // Duró más de 1 minuto: 1 minuto antes del fin de turno
                     autoExitMs = shiftExitMs - 60000;
-                } else if (shiftExitMs > clientEntryMs) {
-                    // Duró menos de 1 minuto: ubicar 1 segundo antes de la salida de turno
-                    autoExitMs = Math.max(clientEntryMs + 1000, shiftExitMs - 1000);
                 } else {
-                    // Si por desfase están en el mismo segundo o invertidas: desplazar 1s para evitar colisión de docId con Salida
+                    // Duró menos de 1 minuto (o igual segundo): ubicar estrictamente 1 segundo antes de la salida de turno para evitar colisiones de docId
                     autoExitMs = shiftExitMs - 1000;
                 }
             } else {
@@ -1998,12 +2012,13 @@ export default function Dashboard() {
         let saveTimerId = null;
         try {
             // Si el usuario está en sesión offline pero tiene internet, intentar re-autenticación silenciosa
+            let reauthedOnline = false;
             if (isOfflineUser && navigator.onLine && typeof attemptAutoOnlineAuth === 'function') {
-                await attemptAutoOnlineAuth();
+                reauthedOnline = Boolean(await attemptAutoOnlineAuth().catch(() => false));
             }
 
             // Validar si es viable guardar online: requiere red y usuario autenticado en Firebase
-            const canSaveOnline = navigator.onLine && auth.currentUser && !isOfflineUser;
+            const canSaveOnline = navigator.onLine && Boolean(auth.currentUser) && (!isOfflineUser || reauthedOnline);
             if (!canSaveOnline) {
                 throw new Error(isOfflineUser ? "Sesión offline (guardado en cola local)" : "Dispositivo sin conexión a internet");
             }
@@ -2291,19 +2306,28 @@ export default function Dashboard() {
                 }
             }
 
-            const recordId = await saveOfflineRecord({
-                image: capturedData.image, // ← SIEMPRE guardar imagen con marca de agua original
-                rawImage: capturedData.rawImage || null,
-                watermarkTimestamp: capturedData.watermarkTimestamp || null,
-                locationLabel: capturedData.locationLabel || 'UBICACION',
-                watermarkHasValidAddress: Boolean(capturedData.watermarkHasValidAddress),
-                metadata: finalMetadata,
-                mode: mode,
-                savePhoto: savePhoto,
-                latitude: capturedData.metadata.latitud,
-                longitude: capturedData.metadata.longitud,
-                capturedAt: capturedData.metadata?.capturedAt || new Date().toISOString()
-            });
+            let recordId;
+            try {
+                recordId = await saveOfflineRecord({
+                    image: capturedData.image, // ← SIEMPRE guardar imagen con marca de agua original
+                    rawImage: capturedData.rawImage || null,
+                    watermarkTimestamp: capturedData.watermarkTimestamp || null,
+                    locationLabel: capturedData.locationLabel || 'UBICACION',
+                    watermarkHasValidAddress: Boolean(capturedData.watermarkHasValidAddress),
+                    metadata: finalMetadata,
+                    mode: mode,
+                    savePhoto: savePhoto,
+                    latitude: capturedData.metadata.latitud,
+                    longitude: capturedData.metadata.longitud,
+                    capturedAt: capturedData.metadata?.capturedAt || new Date().toISOString()
+                });
+            } catch (idbErr) {
+                console.error("Error guardando registro offline en Capa 3:", idbErr);
+                setStep('preview');
+                setStatusMessage('');
+                alert('No se pudo guardar el registro localmente (espacio insuficiente o almacenamiento bloqueado). Libera espacio e intenta nuevamente.');
+                return;
+            }
             if (capturedData.metadata.latitud === 0 && capturedData.metadata.longitud === 0) {
                 startBackgroundGPSRecovery(recordId);
             }
@@ -2519,7 +2543,7 @@ export default function Dashboard() {
                                     El registro de asistencia y novedades está temporalmente deshabilitado.
                                 </p>
                                 <p className="text-sm mt-4 text-red-500">
-                                    Use el botón CONFIG para activar una nueva licencia.
+                                    Solicite al administrador activar una nueva licencia desde el inicio de sesión.
                                 </p>
                             </div>
                         )}

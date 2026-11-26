@@ -209,18 +209,31 @@ exports.verifyAdminPassword = functionsV1.https.onCall(async (data, context) => 
             if (password.trim() === BOOTSTRAP_PASSWORD) {
                 const vaultKey = await getOrCreateVaultMasterSecret(db, configRef, configData);
                 try {
-                    if (context.auth && context.auth.uid) {
-                        const userRec = await admin.auth().getUser(context.auth.uid);
+                    if (context.auth && context.auth.uid === 'admin_session_user') {
+                        const userRec = await admin.auth().getUser('admin_session_user');
                         const existingClaims = userRec.customClaims || {};
-                        await admin.auth().setCustomUserClaims(context.auth.uid, {
-                            ...existingClaims,
-                            admin: true
-                        });
-                        console.log(`🛡️ [verifyAdminPassword-Bootstrap] Claim admin:true asignado a UID: ${context.auth.uid}`);
+                        if (existingClaims.admin !== true) {
+                            await admin.auth().setCustomUserClaims('admin_session_user', {
+                                ...existingClaims,
+                                admin: true
+                            });
+                        }
+                        console.log("🛡️ [verifyAdminPassword-Bootstrap] Sesión técnica admin_session_user verificada.");
                         return { success: true, hasClaims: true, ...(vaultKey ? { vaultKey } : {}) };
                     } else {
+                        try {
+                            await admin.auth().getUser("admin_session_user");
+                        } catch (uErr) {
+                            if (uErr.code === 'auth/user-not-found') {
+                                await admin.auth().createUser({
+                                    uid: "admin_session_user",
+                                    email: "admin@controlface.internal",
+                                    displayName: "Administrador ControlFace"
+                                });
+                            }
+                        }
                         const customToken = await admin.auth().createCustomToken("admin_session_user", { admin: true });
-                        console.log("🛡️ [verifyAdminPassword-Bootstrap] Custom token firmado generado.");
+                        console.log("🛡️ [verifyAdminPassword-Bootstrap] Custom token firmado para admin_session_user.");
                         return { success: true, customToken, ...(vaultKey ? { vaultKey } : {}) };
                     }
                 } catch (bErr) {
@@ -248,15 +261,18 @@ exports.verifyAdminPassword = functionsV1.https.onCall(async (data, context) => 
         const vaultKey = await getOrCreateVaultMasterSecret(db, configRef, configData);
 
         // Si la contraseña es válida, generar credenciales oficiales de Admin para Firebase Auth
+        // sin escalar privilegios permanentes sobre cuentas de empleados.
         try {
-            if (context.auth && context.auth.uid) {
-                const userRec = await admin.auth().getUser(context.auth.uid);
+            if (context.auth && context.auth.uid === 'admin_session_user') {
+                const userRec = await admin.auth().getUser('admin_session_user');
                 const existingClaims = userRec.customClaims || {};
-                await admin.auth().setCustomUserClaims(context.auth.uid, {
-                    ...existingClaims,
-                    admin: true
-                });
-                console.log(`🛡️ [verifyAdminPassword] Claim admin:true asignado a UID: ${context.auth.uid}`);
+                if (existingClaims.admin !== true) {
+                    await admin.auth().setCustomUserClaims('admin_session_user', {
+                        ...existingClaims,
+                        admin: true
+                    });
+                }
+                console.log("🛡️ [verifyAdminPassword] Sesión técnica admin_session_user verificada.");
                 return { success: true, hasClaims: true, ...(vaultKey ? { vaultKey } : {}) };
             } else {
                 try {
@@ -276,8 +292,6 @@ exports.verifyAdminPassword = functionsV1.https.onCall(async (data, context) => 
             }
         } catch (tokenErr) {
             console.error("⚠️ [verifyAdminPassword] Advertencia al generar credenciales admin:", tokenErr);
-            // Salvaguarda: Si hay retardo de IAM o no se puede firmar el token,
-            // garantizar que el administrador no quede bloqueado de sus pantallas.
             return { success: true, fallback: true, ...(vaultKey ? { vaultKey } : {}) };
         }
 
@@ -431,9 +445,12 @@ exports.createEmployeeSecure = functionsV1.https.onCall(async (data, context) =>
             throw new functionsV1.https.HttpsError("permission-denied", `Su licencia expiró el ${decoded.expirationDate}. Contacte a ${decoded.providerName}.`);
         }
 
-        // Contar Empleados Actuales
+        // Contar Empleados Actuales (excluyendo usuario técnico administrativo)
         const listUsersResult = await admin.auth().listUsers(1000);
-        const currentCount = listUsersResult.users.length;
+        const realUsers = listUsersResult.users.filter(
+            (u) => u.uid !== 'admin_session_user' && u.email !== 'admin@controlface.internal'
+        );
+        const currentCount = realUsers.length;
 
         // Validar Límite con Gabela (Buffer)
         const maxEmp = parseInt(decoded.maxEmployees, 10);
@@ -506,7 +523,7 @@ exports.scheduledPhantomCleanup = functionsV1.pubsub.schedule('0 0 1 * *')
     try {
         // 1. Limpiar colección 'fotos'
         const fotosSnap = await db.collection('fotos').get();
-        const batch = db.batch();
+        let batch = db.batch();
         let batchCount = 0;
 
         for (const docSnap of fotosSnap.docs) {
@@ -522,6 +539,7 @@ exports.scheduledPhantomCleanup = functionsV1.pubsub.schedule('0 0 1 * *')
             }
             if (batchCount > 400) {
                 await batch.commit();
+                batch = db.batch();
                 batchCount = 0;
             }
         }
@@ -532,7 +550,7 @@ exports.scheduledPhantomCleanup = functionsV1.pubsub.schedule('0 0 1 * *')
 
         // 2. Limpiar colección 'incidents' (novedades)
         const incSnap = await db.collection('incidents').get();
-        const batchInc = db.batch();
+        let batchInc = db.batch();
         let batchIncCount = 0;
 
         for (const docSnap of incSnap.docs) {
@@ -553,6 +571,7 @@ exports.scheduledPhantomCleanup = functionsV1.pubsub.schedule('0 0 1 * *')
             }
             if (batchIncCount > 400) {
                 await batchInc.commit();
+                batchInc = db.batch();
                 batchIncCount = 0;
             }
         }

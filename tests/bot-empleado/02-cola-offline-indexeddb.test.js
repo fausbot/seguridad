@@ -129,5 +129,30 @@ describe('Bot Empleado 02 - Cola Offline IndexedDB, orden FIFO, cuarentena y GPS
         const db2 = await initDB();
         assert.equal(db1, db2, 'initDB debe devolver la misma instancia singleton en memoria');
     });
+
+    test('withDB reabre automáticamente el handle si iOS Safari lo cerró en suspensión profunda', async () => {
+        await resetOfflineStore();
+        const db = await initDB();
+        const origCount = db.count.bind(db);
+        let calls = 0;
+
+        db.count = async (...args) => {
+            calls++;
+            if (calls === 1) {
+                const closedErr = new Error('The database connection is closing.');
+                closedErr.name = 'InvalidStateError';
+                throw closedErr;
+            }
+            return origCount(...args);
+        };
+
+        try {
+            const count = await getPendingCount();
+            assert.equal(count, 0);
+            assert.equal(calls, 1, 'Al detectar InvalidStateError debe abrir una conexión nueva en lugar de fallar');
+        } finally {
+            db.count = origCount;
+        }
+    });
 });
 

@@ -95,4 +95,38 @@ describe('Bot Empleado 01 - Configuración, modelos biométricos y zona horaria'
             });
         }
     });
+
+    test('getExactDate preserva fetchedAtDeviceMs para que esperar GPS/Nominatim (15s) no atrase la hora', () => {
+        const origDateNow = Date.now;
+        const origPerf = globalThis.performance;
+        const tServer = Date.UTC(2026, 10, 26, 14, 0, 0); // 09:00:00 AM Bogotá
+        let mockWall = tServer;
+        let mockPerf = 5000;
+
+        Date.now = () => mockWall;
+        Object.defineProperty(globalThis, 'performance', {
+            configurable: true,
+            value: { now: () => mockPerf }
+        });
+
+        try {
+            const captureInstant = new Date(tServer);
+            const networkDate = new Date(tServer);
+            networkDate.isNetworkTime = true;
+            networkDate.fetchedAtDeviceMs = tServer; // Medido en el instante real NTP (t=0s)
+
+            // Simular espera de 15s por GPS/Nominatim antes de llamar getExactDate
+            mockWall = tServer + 15000;
+            mockPerf = 5000 + 15000;
+
+            const exact = getExactDate(captureInstant, networkDate);
+            assert.equal(exact.getTime(), captureInstant.getTime(), 'Esperar 15s por GPS no debe restar 15s a la hora oficial');
+        } finally {
+            Date.now = origDateNow;
+            Object.defineProperty(globalThis, 'performance', {
+                configurable: true,
+                value: origPerf
+            });
+        }
+    });
 });

@@ -258,14 +258,13 @@ export default function Informes() {
 
     useEffect(() => {
         if (!adminAccess['/informes']) {
-            // Reemplazado navigate por return al home en auth no autorizado.
-            window.location.href = '/login';
+            navigate('/login');
             return;
         }
         Promise.resolve().then(() => {
             loadInitialData();
         });
-    }, [adminAccess]);
+    }, [adminAccess, navigate]);
 
     const handleManualCleanup = async () => {
         if (!storageConfig) return;
@@ -538,6 +537,9 @@ export default function Informes() {
                             ...v,
                             ...prev,
                             fotoURL: prev.fotoURL || v.fotoURL,
+                            audit_laya: prev.audit_laya || v.audit_laya,
+                            audit_sombra: prev.audit_sombra || v.audit_sombra,
+                            auditVerdict: prev.auditVerdict || v.auditVerdict,
                             laya: prev.laya || v.laya
                         });
                     }
@@ -1070,12 +1072,14 @@ export default function Informes() {
 
                 let filteredVisitasShifts = visitasShifts;
                 if (start || end) {
+                    const startBound = start ? new Date(start.getFullYear(), start.getMonth(), start.getDate(), 0, 0, 0, 0) : null;
+                    const endBound = end ? new Date(end.getFullYear(), end.getMonth(), end.getDate(), 23, 59, 59, 999) : null;
                     filteredVisitasShifts = visitasShifts.filter(vs => {
-                        const refDate = vs.entry ? vs.entry.fecha : vs.exit?.fecha;
-                        const d = parseSpanishDate(refDate);
-                        if (!d) return false;
-                        if (start && d < start) return false;
-                        if (end && d > end) return false;
+                        const sV = vs.entry ? parseStringDate(vs.entry.fecha, vs.entry.hora) : null;
+                        const eV = vs.exit ? parseStringDate(vs.exit.fecha, vs.exit.hora) : sV;
+                        if (!sV) return false;
+                        if (startBound && eV < startBound) return false;
+                        if (endBound && sV > endBound) return false;
                         return true;
                     });
                 }
@@ -1344,12 +1348,14 @@ export default function Informes() {
 
                 let filteredVisitasShifts = visitasShifts;
                 if (start || end) {
+                    const startBound = start ? new Date(start.getFullYear(), start.getMonth(), start.getDate(), 0, 0, 0, 0) : null;
+                    const endBound = end ? new Date(end.getFullYear(), end.getMonth(), end.getDate(), 23, 59, 59, 999) : null;
                     filteredVisitasShifts = visitasShifts.filter(vs => {
-                        const refDate = vs.entry ? vs.entry.fecha : vs.exit?.fecha;
-                        const d = parseSpanishDate(refDate);
-                        if (!d) return false;
-                        if (start && d < start) return false;
-                        if (end && d > end) return false;
+                        const sV = vs.entry ? parseStringDate(vs.entry.fecha, vs.entry.hora) : null;
+                        const eV = vs.exit ? parseStringDate(vs.exit.fecha, vs.exit.hora) : sV;
+                        if (!sV) return false;
+                        if (startBound && eV < startBound) return false;
+                        if (endBound && sV > endBound) return false;
                         return true;
                     });
                 }

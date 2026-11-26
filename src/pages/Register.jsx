@@ -101,6 +101,7 @@ export default function Register() {
 
     // ─── Cargar configuración de campos y estado de Licencia ─────────────────
     useEffect(() => {
+        if (!adminAccess['/registro']) return;
         const loadInitialData = async () => {
             try {
                 const snap = await getDoc(doc(db, 'settings', 'employeeFields'));
@@ -130,10 +131,11 @@ export default function Register() {
             }
         };
         loadInitialData();
-    }, []);
+    }, [adminAccess]);
 
     // ─── Cargar modelos de reconocimiento facial ──────────────────────────────
     useEffect(() => {
+        if (!adminAccess['/registro']) return;
         const loadModels = async () => {
             try {
                 if (faceapi.nets.tinyFaceDetector.isLoaded &&
@@ -155,7 +157,7 @@ export default function Register() {
             }
         };
         loadModels();
-    }, []);
+    }, [adminAccess]);
 
     useEffect(() => {
         if (!adminAccess['/registro']) navigate('/login');
@@ -460,7 +462,11 @@ export default function Register() {
                 }
             });
             optionalData.aceptaPoliticaDatos = true;
-            optionalData.fechaAceptacionPolitica = new Date().toISOString();
+            if (!policyAlreadyAccepted || !extraFields?.fechaAceptacionPolitica) {
+                optionalData.fechaAceptacionPolitica = new Date().toISOString();
+            } else {
+                optionalData.fechaAceptacionPolitica = extraFields.fechaAceptacionPolitica;
+            }
 
             const updateFn = httpsCallable(functions, 'updateEmployeeSecure');
             const result = await updateFn({
@@ -608,6 +614,8 @@ export default function Register() {
     const isWarningZone = licenseInfo?.decoded && (employeeCount >= licenseInfo.decoded.maxEmployees) && (employeeCount < licenseInfo.decoded.absoluteMaxEmployees);
     const isLicenseFull = licenseInfo?.decoded && (employeeCount >= licenseInfo.decoded.absoluteMaxEmployees);
     const blockCreation = isLicenseExpired || isLicenseFull || !licenseInfo?.decoded?.isValid;
+
+    if (!adminAccess['/registro']) return null;
 
     // ─── Render ───────────────────────────────────────────────────────────────
     return (

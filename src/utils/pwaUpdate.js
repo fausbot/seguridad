@@ -1,8 +1,10 @@
 import { registerSW } from 'virtual:pwa-register';
 import { hasPhase2InFlight } from '../services/offlineStorage';
+import { safeLocalSet } from './safeStorage';
 
 let updateSWFn = null;
 let isUpdateAvailable = false;
+let serverDetectedVersion = null;
 const listeners = new Set();
 
 /**
@@ -46,10 +48,14 @@ export function initPwaUpdate() {
             .then(data => {
                 if (data && data.version && (data.version !== currentVersion || data.version !== savedVersion)) {
                     console.log(`✨ [PWA] Nueva versión en servidor detectada: ${data.version} (instalada: ${currentVersion})`);
+                    serverDetectedVersion = data.version;
                     isUpdateAvailable = true;
                     notifyListeners();
+                    if ('serviceWorker' in navigator) {
+                        navigator.serviceWorker.getRegistration().then(r => r?.update()).catch(() => {});
+                    }
                 } else if (data && data.version === currentVersion) {
-                    localStorage.setItem('app_version', currentVersion);
+                    safeLocalSet('app_version', currentVersion);
                 }
             })
             .catch(() => {
@@ -96,26 +102,68 @@ export async function applyPwaUpdate() {
     }
 
     const currentVersion = import.meta.env.VITE_APP_VERSION || '1.0.0';
-    try {
-        localStorage.setItem('app_version', currentVersion);
-    } catch { /* ignore */ }
+    safeLocalSet('app_version', serverDetectedVersion || currentVersion);
 
-    if (updateSWFn) {
-        try {
-            await updateSWFn(true);
-        } catch (e) {
-            console.warn('[PWA] Error al llamar updateSWFn:', e);
-        }
-    }
+    let swActivated = false;
 
     if ('serviceWorker' in navigator) {
         try {
             const registration = await navigator.serviceWorker.getRegistration();
-            if (registration && registration.waiting) {
-                registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+            if (registration) {
+                await registration.update().catch(() => {});
+
+                // Si el nuevo SW todavía está descargando modelos (~7MB), esperar hasta 8s a que termine de instalar
+                if (!registration.waiting && registration.installing) {
+                    await new Promise((resolve) => {
+                        const inst = registration.installing;
+                        if (!inst || inst.state === 'installed' || inst.state === 'activated' || inst.state === 'redundant') {
+                            resolve();
+                            return;
+                        }
+                        const t = setTimeout(resolve, 8000);
+                        const onStateChange = () => {
+                            if (inst.state === 'installed' || inst.state === 'activated' || inst.state === 'redundant') {
+                                clearTimeout(t);
+                                inst.removeEventListener('statechange', onStateChange);
+                                resolve();
+                            }
+                        };
+                        inst.addEventListener('statechange', onStateChange);
+                    });
+                }
+
+                if (registration.waiting) {
+                    const waitController = new Promise((resolve) => {
+                        const t = setTimeout(resolve, 3500);
+                        navigator.serviceWorker.addEventListener('controllerchange', () => {
+                            clearTimeout(t);
+                            resolve();
+                        }, { once: true });
+                    });
+                    if (updateSWFn) {
+                        updateSWFn(true).catch(() => {});
+                    }
+                    registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+                    await waitController;
+                    swActivated = true;
+                } else if (serverDetectedVersion && serverDetectedVersion !== currentVersion && navigator.onLine) {
+                    // Si no hubo worker en espera pero el servidor publicó versión distinta,
+                    // purgar caché SW obsoleto para evitar bucle de recarga en /login.
+                    const cacheNames = await caches.keys().catch(() => []);
+                    await Promise.all(cacheNames.map((n) => caches.delete(n).catch(() => {})));
+                    await registration.unregister().catch(() => {});
+                }
             }
         } catch (e) {
-            console.warn('[PWA] Error enviando SKIP_WAITING:', e);
+            console.warn('[PWA] Error activando actualización de Service Worker:', e);
+        }
+    }
+
+    if (!swActivated && updateSWFn) {
+        try {
+            await updateSWFn(true);
+        } catch (e) {
+            console.warn('[PWA] Error al llamar updateSWFn:', e);
         }
     }
 

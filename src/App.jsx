@@ -18,9 +18,15 @@ const Turnos = React.lazy(() => import('./pages/Turnos'));
 const Novedades = React.lazy(() => import('./pages/Novedades'));
 import SyncManager from './components/dashboard/SyncManager';
 
+const isAdminSessionUser = (user) => Boolean(user) && (
+  user.uid === 'admin_session_user' ||
+  user.email?.includes('admin_session_user') ||
+  user.email?.includes('@controlface.internal')
+);
+
 function PrivateRoute({ children }) {
   const { currentUser } = useAuth();
-  return currentUser ? children : <Navigate to="/login" />;
+  return currentUser && !isAdminSessionUser(currentUser) ? children : <Navigate to="/login" />;
 }
 
 // Componente de carga simple
@@ -35,9 +41,7 @@ const LoadingFallback = () => (
 
 function App() {
   const { currentUser, isVerifyingLogin } = useAuth();
-  // Evitar que el usuario técnico de sesión admin (admin@controlface.internal) sea redirigido a /dashboard
-  const isEmployee = currentUser && !currentUser.email?.includes('admin_session_user') && !currentUser.email?.includes('@controlface.internal') && !isVerifyingLogin;
-
+  const isEmployee = Boolean(currentUser) && !isAdminSessionUser(currentUser) && !isVerifyingLogin;
   return (
     <Suspense fallback={<LoadingFallback />}>
       <SubscriptionGuard>
@@ -62,6 +66,7 @@ function App() {
           <Route path="/privacidad" element={<Privacidad />} />
           <Route path="/novedades" element={<Novedades />} />
           <Route path="/" element={<Navigate to={isEmployee ? "/dashboard" : "/login"} />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         <SyncManager />
       </SubscriptionGuard>

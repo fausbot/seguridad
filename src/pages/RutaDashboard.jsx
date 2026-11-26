@@ -30,6 +30,7 @@ export default function RutaDashboard() {
     const isSavingRef = useRef(false);
     const isCapturingRef = useRef(false);
     const isStartingCameraRef = useRef(false);
+    const cameraSessionIdRef = useRef(0);
     const lastStatusCheckRef = useRef(0);
     const checkVisitStatusRef = useRef(null);
 
@@ -118,9 +119,19 @@ export default function RutaDashboard() {
         const checkVisitStatus = async () => {
             lastStatusCheckRef.current = Date.now();
             if (!currentUser) return;
+
+            // Validar caché local inicial por si ruta_active ya fue desactivado
+            try {
+                const cachedSet = JSON.parse(localStorage.getItem('company_storageSettings') || '{}');
+                if (cachedSet.ruta_active === false && !navigator.onLine) {
+                    navigate('/dashboard', { replace: true });
+                    return;
+                }
+            } catch { /* ignore */ }
+
             setIsLoadingShift(true);
             
-            // 0. Refrescar configuración de cámara y almacenamiento solo si hay red y con timeout corto (2.5s) para no bloquear modo offline
+            // 0. Refrescar configuración de cámara, almacenamiento y activación de Modo Visitas si hay red (timeout 2.5s)
             if (navigator.onLine) {
                 try {
                     const snapCam = await Promise.race([
@@ -131,17 +142,23 @@ export default function RutaDashboard() {
                         const cfg = snapCam.data();
                         const facing = cfg.ruta_camera_facing || 'environment';
                         const shouldSaveRuta = cfg.storage_saveRuta !== false;
+                        const isRutaActive = cfg.ruta_active === true;
                         setRutaCameraFacing(facing);
                         rutaCameraFacingRef.current = facing;
                         setSaveRuta(shouldSaveRuta);
                         try {
                             const prevCached = JSON.parse(localStorage.getItem('company_storageSettings') || '{}');
-                            localStorage.setItem('company_storageSettings', JSON.stringify({
+                            safeLocalSet('company_storageSettings', JSON.stringify({
                                 ...prevCached,
+                                ruta_active: isRutaActive,
                                 ruta_camera_facing: facing,
                                 storage_saveRuta: shouldSaveRuta
                             }));
                         } catch { /* ignore */ }
+                        if (!isRutaActive) {
+                            navigate('/dashboard', { replace: true });
+                            return;
+                        }
                     }
                 } catch (err) {
                     console.warn("Usando configuración local de visitas (sin red o timeout):", err.message);
@@ -152,12 +169,12 @@ export default function RutaDashboard() {
             const userEmail = rawEmail.trim().toLowerCase();
 
             const clearRutaStorage = () => {
-                localStorage.removeItem(`lastRutaType_${userEmail}`);
-                if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaType_${rawEmail}`);
-                localStorage.removeItem(`lastRutaLocation_${userEmail}`);
-                if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaLocation_${rawEmail}`);
-                localStorage.removeItem(`lastRutaTime_${userEmail}`);
-                if (rawEmail && rawEmail !== userEmail) localStorage.removeItem(`lastRutaTime_${rawEmail}`);
+                safeLocalRemove(`lastRutaType_${userEmail}`);
+                if (rawEmail && rawEmail !== userEmail) safeLocalRemove(`lastRutaType_${rawEmail}`);
+                safeLocalRemove(`lastRutaLocation_${userEmail}`);
+                if (rawEmail && rawEmail !== userEmail) safeLocalRemove(`lastRutaLocation_${rawEmail}`);
+                safeLocalRemove(`lastRutaTime_${userEmail}`);
+                if (rawEmail && rawEmail !== userEmail) safeLocalRemove(`lastRutaTime_${rawEmail}`);
             };
 
             // ── 1. EVALUACIÓN LOCAL-FIRST (0 ms) ──────────────────────────────────
@@ -320,11 +337,11 @@ export default function RutaDashboard() {
 
                     if (isCloudShiftActive) {
                         // Persistir en este teléfono para que nunca más vuelva a la red en este turno
-                        localStorage.setItem(`lastAttendanceType_${userEmail}`, 'Entrada');
-                        localStorage.setItem(`lastAttendanceTime_${userEmail}`, (lastGeneralMs || nowMs).toString());
+                        safeLocalSet(`lastAttendanceType_${userEmail}`, 'Entrada');
+                        safeLocalSet(`lastAttendanceTime_${userEmail}`, (lastGeneralMs || nowMs).toString());
                         if (rawEmail && rawEmail !== userEmail) {
-                            localStorage.setItem(`lastAttendanceType_${rawEmail}`, 'Entrada');
-                            localStorage.setItem(`lastAttendanceTime_${rawEmail}`, (lastGeneralMs || nowMs).toString());
+                            safeLocalSet(`lastAttendanceType_${rawEmail}`, 'Entrada');
+                            safeLocalSet(`lastAttendanceTime_${rawEmail}`, (lastGeneralMs || nowMs).toString());
                         }
 
                         // Determinar estado de la última visita
@@ -342,21 +359,21 @@ export default function RutaDashboard() {
                         const diffRutaCloud = lastRutaMs > 0 ? (nowMs - lastRutaMs) / (1000 * 60 * 60) : 999;
                         if (lastRutaTipo === 'Llegada Cliente' && diffRutaCloud <= 16) {
                             setAllowedActions({ entry: false, exit: true });
-                            localStorage.setItem(`lastRutaType_${userEmail}`, 'Llegada Cliente');
-                            localStorage.setItem(`lastRutaTime_${userEmail}`, (lastRutaMs || nowMs).toString());
-                            localStorage.setItem(`lastRutaLocation_${userEmail}`, lastRutaLoc);
+                            safeLocalSet(`lastRutaType_${userEmail}`, 'Llegada Cliente');
+                            safeLocalSet(`lastRutaTime_${userEmail}`, (lastRutaMs || nowMs).toString());
+                            safeLocalSet(`lastRutaLocation_${userEmail}`, lastRutaLoc);
                             if (rawEmail && rawEmail !== userEmail) {
-                                localStorage.setItem(`lastRutaType_${rawEmail}`, 'Llegada Cliente');
-                                localStorage.setItem(`lastRutaTime_${rawEmail}`, (lastRutaMs || nowMs).toString());
-                                localStorage.setItem(`lastRutaLocation_${rawEmail}`, lastRutaLoc);
+                                safeLocalSet(`lastRutaType_${rawEmail}`, 'Llegada Cliente');
+                                safeLocalSet(`lastRutaTime_${rawEmail}`, (lastRutaMs || nowMs).toString());
+                                safeLocalSet(`lastRutaLocation_${rawEmail}`, lastRutaLoc);
                             }
                         } else {
                             setAllowedActions({ entry: true, exit: false });
-                            localStorage.setItem(`lastRutaType_${userEmail}`, 'Salida Cliente');
-                            localStorage.setItem(`lastRutaTime_${userEmail}`, (lastRutaMs || nowMs).toString());
+                            safeLocalSet(`lastRutaType_${userEmail}`, 'Salida Cliente');
+                            safeLocalSet(`lastRutaTime_${userEmail}`, (lastRutaMs || nowMs).toString());
                             if (rawEmail && rawEmail !== userEmail) {
-                                localStorage.setItem(`lastRutaType_${rawEmail}`, 'Salida Cliente');
-                                localStorage.setItem(`lastRutaTime_${rawEmail}`, (lastRutaMs || nowMs).toString());
+                                safeLocalSet(`lastRutaType_${rawEmail}`, 'Salida Cliente');
+                                safeLocalSet(`lastRutaTime_${rawEmail}`, (lastRutaMs || nowMs).toString());
                             }
                         }
                     } else {
@@ -398,12 +415,13 @@ export default function RutaDashboard() {
                 bgWatchIds.clear();
             }
         };
-    }, [currentUser]);
+    }, [currentUser, navigate]);
 
     const startCamera = async (selectedMode) => {
         setCameraError(null);
         setCameraLoading(true);
         setCameraLoadingMsg('Activando cámara...');
+        const mySession = ++cameraSessionIdRef.current;
 
         const preferredFacing = rutaCameraFacingRef.current || rutaCameraFacing || 'environment';
         console.log('📷 Iniciando cámara variable con facing:', preferredFacing);
@@ -422,9 +440,15 @@ export default function RutaDashboard() {
                 throw new Error("No se pudo iniciar el flujo de la cámara");
             }
 
+            if (mySession !== cameraSessionIdRef.current || document.hidden) {
+                stream.getTracks().forEach(t => { try { t.stop(); } catch { /* ignore */ } });
+                return;
+            }
+
             streamRef.current = stream;
             setStep('camera');
         } catch (error) {
+            if (mySession !== cameraSessionIdRef.current) return;
             setCameraLoading(false);
             const errInfo = getCameraErrorInfo(error, 'variable');
             setCameraError(errInfo);
@@ -443,6 +467,7 @@ export default function RutaDashboard() {
     }, [step]);
 
     const stopCamera = useCallback(() => {
+        cameraSessionIdRef.current += 1;
         if (videoRef.current) videoRef.current.srcObject = null;
         if (streamRef.current) {
             streamRef.current.getTracks().forEach(t => { try { t.stop(); } catch { /* ignore */ } });
@@ -1084,13 +1109,14 @@ export default function RutaDashboard() {
 
         try {
             // Si el usuario está en sesión offline pero tiene internet, intentar re-autenticación silenciosa
+            let reauthedOnline = false;
             if (isOfflineUser && navigator.onLine && typeof attemptAutoOnlineAuth === 'function') {
                 try {
-                    await attemptAutoOnlineAuth();
+                    reauthedOnline = Boolean(await attemptAutoOnlineAuth());
                 } catch { /* ignore */ }
             }
 
-            const canSaveOnline = navigator.onLine && auth.currentUser && !isOfflineUser;
+            const canSaveOnline = navigator.onLine && Boolean(auth.currentUser) && (!isOfflineUser || reauthedOnline);
 
             if (canSaveOnline) {
                 // Timeout con margen para SDK (2.8s) + Fallback HTTPS REST directo (~0.4s) si el socket WebChannel está zombie

@@ -11,6 +11,8 @@
  * - La clave de almacenamiento es opaca (_x_cf_s).
  */
 
+import { safeLocalSet } from '../utils/safeStorage.js';
+
 const STORAGE_KEY = '_x_cf_s';
 const ITERATIONS = 200_000;
 
@@ -70,9 +72,9 @@ function readStore() {
     }
 }
 
-/** Escribe el store completo en localStorage */
+/** Escribe el store completo en localStorage de forma segura */
 function writeStore(data) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    safeLocalSet(STORAGE_KEY, JSON.stringify(data));
 }
 
 // ── API pública ────────────────────────────────────────────────────────────────

@@ -23,32 +23,32 @@ service firebase.storage {
     // - Prohibida totalmente la lectura pública/anónima.
     // - Solo usuarios autenticados pueden consultar las fotos.
     // - Escritura blindada: Solo usuarios autenticados con imagen válida (< 5MB).
-    // - Borrado: Permitido para rutinas de purga y limpieza administrativa.
+    // - Borrado: Restringido exclusivamente al Administrador (purgas y limpieza).
     match /asistencia/{allPaths=**} {
       allow read: if signedIn();
       allow create, update: if signedIn() && isValidImage();
-      allow delete: if signedIn();
+      allow delete: if isAdmin();
     }
 
     // Compatibilidad para registros históricos en plural
     match /asistencias/{allPaths=**} {
       allow read: if signedIn();
       allow create, update: if signedIn() && isValidImage();
-      allow delete: if signedIn();
+      allow delete: if isAdmin();
     }
 
     // ─── 2. FOTOS DE INCIDENTES Y NOVEDADES ──────────────────────────────────
     match /incidentes/{allPaths=**} {
       allow read: if signedIn();
       allow create, update: if signedIn() && isValidImage();
-      allow delete: if signedIn();
+      allow delete: if isAdmin();
     }
 
     // ─── 3. FOTOS DE VISITAS A CLIENTES EN RUTA ──────────────────────────────
     match /visitas/{allPaths=**} {
       allow read: if signedIn();
       allow create, update: if signedIn() && isValidImage();
-      allow delete: if signedIn();
+      allow delete: if isAdmin();
     }
 
     // ─── 4. CERROJO POR DEFECTO ──────────────────────────────────────────────
