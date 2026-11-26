@@ -1,6 +1,29 @@
 {
   "versiones": [
     {
+      "version": "1.9.91",
+      "fecha": "Noviembre 2026",
+      "destacado": true,
+      "resumen": "Blindaje total de estabilidad continua (30 días), precisión horaria tras suspensión móvil, exactitud en Tablero Gerencial y gestión administrativa de visitas.",
+      "cambios": [
+        {
+          "titulo": "Estabilidad Continua en Móviles, Reloj tras Suspensión y Protección de Captura PWA",
+          "descripcion": "Se blindó el cálculo horario offline para detectar cuando el celular estuvo bloqueado en suspensión profunda evitando marcas con horas atrasadas, se difirió la inicialización de App Check cuando la app arranca sin señal para que las fotos suban al recuperar conexión, se reutilizó una única conexión segura a IndexedDB y se protegió localStorage frente a saturación de cuota en teléfonos compartidos. Asimismo, las actualizaciones PWA ahora esperan a finalizar envíos activos sin recargar bruscamente la cámara.",
+          "categoria": "Corrección de Errores"
+        },
+        {
+          "titulo": "Precisión en Tablero Gerencial, Cortes 26–25, Reportes y Bóveda Multi-Puente",
+          "descripcion": "El Tablero Gerencial aplica el mismo tope de seguridad de 20 horas ante salidas olvidadas, respeta la configuración real de almuerzo y desplaza correctamente los rangos de corte de nómina (26 al 25, incluso en cambio de año) al navegar entre meses. En Informes y /datos se corrigió el filtro por usuario en el reporte de visitas, se eliminaron filas duplicadas en inconsistencias, se sincronizó el cruce de fotos con guión bajo y se protegió la bóveda tras fines de semana largos.",
+          "categoria": "Corrección de Errores"
+        },
+        {
+          "titulo": "Permisos Administrativos en Caliente y Borrado Seguro de Visitas",
+          "descripcion": "Se corrigió la asignación de credenciales administrativas en Cloud Functions cuando el administrador inicia desde una sesión previa en el mismo navegador, se habilitó el borrado de visitas exclusivamente para administradores en reglas de seguridad de Firestore y se unificó la eliminación espejo en asistencia, visitas y bóveda local.",
+          "categoria": "Seguridad y Permisos"
+        }
+      ]
+    },
+    {
       "version": "1.9.90",
       "fecha": "Noviembre 2026",
       "destacado": true,

@@ -20,7 +20,7 @@ export default defineConfig(({ mode }) => {
       react(),
       writeVersionPlugin(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: [env.VITE_CLIENT_LOGO_URL, 'logo.jpg'],
         manifest: {
           name: env.VITE_PWA_NAME || 'Control de Asistencia',
@@ -49,9 +49,7 @@ export default defineConfig(({ mode }) => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
-          skipWaiting: true,
-          clientsClaim: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,jpeg}', 'models/**/*.{json,bin}'],
+          clientsClaim: true,          globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,jpeg}', 'models/**/*.{json,bin}'],
           runtimeCaching: [
             {
               // Modelos de reconocimiento facial (~7 MB). No entran en globPatterns (.bin/.json),

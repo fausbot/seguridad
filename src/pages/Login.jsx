@@ -7,12 +7,13 @@ import AdminPasswordModal from '../components/AdminPasswordModal';
 import { fetchLicenseStatus } from '../services/licenseService';
 import { saveOfflineCredentials, verifyOfflineCredentials } from '../services/offlineAuth';
 import UpdateBadge from '../components/common/UpdateBadge';
+import { safeLocalSet, cacheEmployeePhoto } from '../utils/safeStorage';
 
 export default function Login() {
     const [email, setEmail] = useState(() => localStorage.getItem('saved_email') || '');
     const [password, setPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
-    const { login, logout, setOfflineUser } = useAuth();
+    const { login, logout, setOfflineUser, setIsVerifyingLogin } = useAuth();
     const navigate = useNavigate();
     const [error, setError] = useState('');
     const [showAdminModal, setShowAdminModal] = useState(false);
@@ -135,6 +136,7 @@ export default function Login() {
         }
 
         // ── INTENTO ONLINE (con timeout de 4.5s contra "internet zombi" en sótanos) ──
+        setIsVerifyingLogin(true);
         try {
             const withLoginTimeout = (promise, ms = 4500) => Promise.race([
                 promise,
@@ -148,65 +150,75 @@ export default function Login() {
             const userCredential = await withLoginTimeout(login(emailToUse, password), 4500);
             const user = userCredential.user;
 
-            // Verificar lista blanca en Firestore (BLOQUEO DE COLA DE BORRADO)
-            const { db } = await import('../firebaseConfig');
-            const { collection, query, where, getDocs, doc, getDoc } = await import('firebase/firestore');
+            // Verificar lista blanca en Firestore (BLOQUEO DE COLA DE BORRADO) sin degradar a sesión offline si Auth ya tuvo éxito
+            let empData = {};
+            let employeeFetchSucceeded = false;
+            try {
+                const { db } = await import('../firebaseConfig');
+                const { collection, query, where, getDocs, doc, getDoc } = await import('firebase/firestore');
 
-            const q = query(collection(db, 'employees'), where('email', '==', emailToUse));
-            const querySnapshot = await withLoginTimeout(getDocs(q), 4000);
+                const q = query(collection(db, 'employees'), where('email', '==', emailToUse));
+                const querySnapshot = await withLoginTimeout(getDocs(q), 4000);
 
-            if (querySnapshot.empty) {
-                await logout();
-                setError('Acceso denegado: Usuario no autorizado o dado de baja.');
-                return;
+                if (querySnapshot.empty) {
+                    await logout();
+                    setError('Acceso denegado: Usuario no autorizado o dado de baja.');
+                    return;
+                }
+
+                empData = querySnapshot.docs[0]?.data() || {};
+                employeeFetchSucceeded = true;
+
+                // Pre-cachear configuración de empresa en segundo plano sin bloquear navegación
+                getDoc(doc(db, 'settings', 'employeeFields')).then((snapSet) => {
+                    if (snapSet.exists()) {
+                        const d = snapSet.data();
+                        safeLocalSet('company_storageSettings', JSON.stringify({
+                            ...d,
+                            storage_saveAsistencia: d.storage_saveAsistencia !== false,
+                            storage_saveIncidentes: d.storage_saveIncidentes !== false,
+                            storage_saveRuta: d.storage_saveRuta !== false,
+                            security_liveness: d.security_liveness === true,
+                            security_faceRecognition: d.security_faceRecognition !== false,
+                            security_requireFullFace: d.security_requireFullFace === true,
+                            ruta_active: d.ruta_active === true,
+                            calc_lunch: d.calc_lunch === true,
+                            calc_lunchMode: d.calc_lunchMode || 'general',
+                            calc_lunchMins: d.calc_lunchMins || 60,
+                            entry: d.ui_labelEntry || 'Registrar Entrada',
+                            exit: d.ui_labelExit || 'Registrar Salida',
+                            incident: d.ui_labelIncident || 'Reportar Novedad',
+                            security_faceThreshold: d.security_faceThreshold !== undefined ? d.security_faceThreshold : 0.63
+                        }));
+                    }
+                }).catch(() => {});
+            } catch (empErr) {
+                console.warn('[Login] No se pudo verificar employees por red lenta; manteniendo sesión Firebase Auth online:', empErr.message);
             }
 
-            const empData = querySnapshot.docs[0]?.data() || {};
-
-            // LOGIN ONLINE EXITOSO: Persistir todo el paquete offline (credenciales PBKDF2 + biometría + foto) de inmediato
-            localStorage.setItem('saved_email', emailToUse);
+            // LOGIN ONLINE EXITOSO: Persistir credenciales PBKDF2 y biometría disponible manteniendo sesión online real
+            safeLocalSet('saved_email', emailToUse);
             await saveOfflineCredentials(
                 emailToUse,
                 password,
-                user.displayName || empData.nombre || `${empData.firstName || ''} ${empData.lastName || ''}`.trim()
+                user.displayName || empData.nombre || `${empData.firstName || ''} ${empData.lastName || ''}`.trim() || emailToUse
             );
 
-            try {
-                if (empData.faceDescriptor) {
-                    localStorage.setItem(`face_descriptor_${emailToUse}`, JSON.stringify(Array.from(empData.faceDescriptor)));
+            if (employeeFetchSucceeded) {
+                try {
+                    if (empData.faceDescriptor) {
+                        safeLocalSet(`face_descriptor_${emailToUse}`, JSON.stringify(Array.from(empData.faceDescriptor)));
+                    }
+                    const photoToCache = empData.fotoBase64_1 || empData.photoURL;
+                    if (photoToCache) {
+                        cacheEmployeePhoto(emailToUse, photoToCache);
+                    }
+                } catch (cacheBioErr) {
+                    console.warn('[Login] No se pudo guardar descriptor facial en caché local:', cacheBioErr);
                 }
-                const photoToCache = empData.fotoBase64_1 || empData.photoURL;
-                if (photoToCache) {
-                    localStorage.setItem(`employee_photo_${emailToUse}`, photoToCache);
-                }
-            } catch (cacheBioErr) {
-                console.warn('[Login] No se pudo guardar descriptor facial en caché local:', cacheBioErr);
             }
 
-            // Pre-cachear configuración de empresa en segundo plano sin bloquear navegación
-            getDoc(doc(db, 'settings', 'employeeFields')).then((snapSet) => {
-                if (snapSet.exists()) {
-                    const d = snapSet.data();
-                    localStorage.setItem('company_storageSettings', JSON.stringify({
-                        ...d,
-                        storage_saveAsistencia: d.storage_saveAsistencia !== false,
-                        storage_saveIncidentes: d.storage_saveIncidentes !== false,
-                        storage_saveRuta: d.storage_saveRuta !== false,
-                        security_liveness: d.security_liveness === true,
-                        security_faceRecognition: d.security_faceRecognition !== false,
-                        security_requireFullFace: d.security_requireFullFace === true,
-                        ruta_active: d.ruta_active === true,
-                        calc_lunch: d.calc_lunch === true,
-                        calc_lunchMode: d.calc_lunchMode || 'general',
-                        calc_lunchMins: d.calc_lunchMins || 60,
-                        entry: d.ui_labelEntry || 'Registrar Entrada',
-                        exit: d.ui_labelExit || 'Registrar Salida',
-                        incident: d.ui_labelIncident || 'Reportar Novedad',
-                        security_faceThreshold: d.security_faceThreshold !== undefined ? d.security_faceThreshold : 0.63
-                    }));
-                }
-            }).catch(() => {});
-
+            setIsVerifyingLogin(false);
             navigate('/dashboard');
         } catch (err) {
             console.error('[Login] Error:', err);
@@ -228,6 +240,8 @@ export default function Login() {
                     setError('Error al ingresar. Verifique sus datos.');
                 }
             }
+        } finally {
+            setIsVerifyingLogin(false);
         }
     };
 

@@ -4,17 +4,50 @@ const DB_NAME = 'ControlAsistencia_OfflineDB';
 const STORE_NAME = 'pendingAttendance';
 const DB_VERSION = 1;
 
+// Registro en memoria de los IDs cuya Fase 2 está subiendo activamente en la pestaña actual.
+// Si el usuario cierra la app antes de que termine la subida, la memoria RAM se limpia pero el
+// registro permanece en IndexedDB para que SyncManager lo suba en orden FIFO al reabrir.
+const activePhase2RecordIds = new Set();
+export const markPhase2InFlight = (id) => { if (id !== undefined && id !== null) activePhase2RecordIds.add(id); };
+export const unmarkPhase2InFlight = (id) => { if (id !== undefined && id !== null) activePhase2RecordIds.delete(id); };
+export const isPhase2InFlight = (id) => activePhase2RecordIds.has(id);
+export const hasPhase2InFlight = () => activePhase2RecordIds.size > 0;
+
+let dbPromise = null;
+let lastIdbInstance = null;
+
 /**
- * Inicializa la base de datos IndexedDB
+ * Inicializa la base de datos IndexedDB reutilizando un singleton de conexión
+ * para evitar fugas de handles SQLite/IDB en iOS y Android tras días de uso continuo.
  */
 export const initDB = async () => {
-    return openDB(DB_NAME, DB_VERSION, {
+    const currentIdb = typeof globalThis !== 'undefined' ? globalThis.indexedDB : undefined;
+    if (dbPromise && currentIdb === lastIdbInstance) {
+        return dbPromise;
+    }
+
+    lastIdbInstance = currentIdb;
+    dbPromise = openDB(DB_NAME, DB_VERSION, {
         upgrade(db) {
             if (!db.objectStoreNames.contains(STORE_NAME)) {
                 db.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
             }
         },
+        blocked() {
+            dbPromise = null;
+        },
+        blocking() {
+            dbPromise = null;
+        },
+        terminated() {
+            dbPromise = null;
+        }
+    }).catch((err) => {
+        dbPromise = null;
+        throw err;
     });
+
+    return dbPromise;
 };
 
 /**
@@ -25,7 +58,7 @@ export const saveOfflineRecord = async (data) => {
     const db = await initDB();
     const id = await db.add(STORE_NAME, {
         ...data,
-        capturedAt: data.capturedAt || new Date().toISOString(),
+        capturedAt: data.capturedAt || data.metadata?.capturedAt || new Date().toISOString(),
         status: 'pending'
     });
     console.log(`📦 Registro guardado offline con ID: ${id}`);
@@ -33,11 +66,20 @@ export const saveOfflineRecord = async (data) => {
 };
 
 /**
- * Obtiene todos los registros pendientes de sincronización
+ * Obtiene todos los registros pendientes de sincronización en estricto orden FIFO
+ * (los más antiguos primero, garantizando que nunca suba una foto nueva antes que una vieja).
+ * Los registros en cuarentena (quarantined: true) tras 20 fallos no recuperables se colocan
+ * al final de la cola para permitir el flujo normal de fotos nuevas, pero NUNCA se eliminan.
  */
 export const getPendingRecords = async () => {
     const db = await initDB();
-    return await db.getAll(STORE_NAME);
+    const all = await db.getAll(STORE_NAME);
+    return all.sort((a, b) => {
+        const qA = a.quarantined ? 1 : 0;
+        const qB = b.quarantined ? 1 : 0;
+        if (qA !== qB) return qA - qB;
+        return (a.id || 0) - (b.id || 0);
+    });
 };
 
 /**
@@ -45,6 +87,7 @@ export const getPendingRecords = async () => {
  * @param {number} id ID del registro en IndexedDB
  */
 export const deleteOfflineRecord = async (id) => {
+    unmarkPhase2InFlight(id);
     const db = await initDB();
     await db.delete(STORE_NAME, id);
     console.log(`🗑️ Registro offline ${id} eliminado tras sincronización.`);
@@ -90,3 +133,28 @@ export const updateOfflineRecordGPS = async (id, latitude, longitude, gpsStatus 
         console.error(`Error actualizando coordenadas para registro ${id}:`, error);
     }
 };
+
+/**
+ * Actualiza campos de un registro pendiente en IndexedDB (ej: marcar como photoOnly si falló storage)
+ * @param {number} id ID del registro en IndexedDB
+ * @param {Object} updates Campos a actualizar
+ */
+export const updateOfflineRecord = async (id, updates) => {
+    try {
+        const db = await initDB();
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        const record = await store.get(id);
+        if (record) {
+            Object.assign(record, updates);
+            await store.put(record);
+            console.log(`📦 Registro offline ${id} actualizado:`, Object.keys(updates));
+        } else {
+            console.warn(`⚠️ [IndexedDB] Registro offline con ID ${id} no encontrado para actualizar.`);
+        }
+        await tx.done;
+    } catch (error) {
+        console.error(`Error actualizando registro offline ${id}:`, error);
+    }
+};
+

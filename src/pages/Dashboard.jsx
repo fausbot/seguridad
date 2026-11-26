@@ -19,6 +19,7 @@ import UpdateBadge from '../components/common/UpdateBadge';
 import { getReliableLocation, MAX_FEED_ARRIVAL_ACCURACY, MAX_WIFI_ACCURACY } from '../utils/getReliableLocation';
 import { upsertVaultRecord } from '../services/reportVault';
 import { resilientSetDoc, resilientBatchSet } from '../services/resilientFirestore';
+import { safeLocalSet, safeLocalRemove, cacheEmployeePhoto } from '../utils/safeStorage';
 
 // Mantiene toda la clasificación GPS en una función independiente para que
 // ningún control de seguridad pueda ejecutarse antes de tener sus valores.
@@ -58,6 +59,9 @@ export default function Dashboard() {
     const handleStartRef = useRef(null);
     const isSavingRef = useRef(false);
     const isStartingCameraRef = useRef(false);
+    const saveTimedOutRef = useRef(false);
+    const lastStatusCheckRef = useRef(0);
+    const checkLastStatusRef = useRef(null);
 
     const [mode, setMode] = useState(null); // 'entry', 'exit', 'incident'
     const [pendingMode, setPendingMode] = useState(null); // modo a usar cuando se reintenta
@@ -369,14 +373,14 @@ export default function Dashboard() {
                         if (data.faceDescriptor) {
                             const desc = new Float32Array(data.faceDescriptor);
                             setSavedDescriptor(desc);
-                            localStorage.setItem(`face_descriptor_${userEmailNorm}`, JSON.stringify(Array.from(desc)));
+                            safeLocalSet(`face_descriptor_${userEmailNorm}`, JSON.stringify(Array.from(desc)));
                         }
                         if (data.fotoBase64_1) {
                             setEmployeePhoto(data.fotoBase64_1);
-                            localStorage.setItem(`employee_photo_${userEmailNorm}`, data.fotoBase64_1);
+                            cacheEmployeePhoto(userEmailNorm, data.fotoBase64_1);
                         } else if (data.photoURL) {
                             setEmployeePhoto(data.photoURL);
-                            localStorage.setItem(`employee_photo_${userEmailNorm}`, data.photoURL);
+                            cacheEmployeePhoto(userEmailNorm, data.photoURL);
                         }
                     }
                 } catch (empErr) {
@@ -454,6 +458,7 @@ export default function Dashboard() {
         const RESET_HOURS = 20; // Horas sin marcar salida → se asume olvido y se reinicia a Entrada
 
         const checkLastStatus = async () => {
+            lastStatusCheckRef.current = Date.now();
             if (!currentUser) {
                 setLoadingState(false);
                 return;
@@ -708,6 +713,7 @@ export default function Dashboard() {
                 setLoadingState(false);
             }
         };
+        checkLastStatusRef.current = checkLastStatus;
         checkLastStatus();
 
         const bgWatchIds = bgWatchIdsRef.current;
@@ -947,12 +953,14 @@ export default function Dashboard() {
         blinkCountRef.current = 0;
     }, []);
 
-    // Liberar cámara al mandar la app a segundo plano (soluciona cámara ocupada)
+    // Liberar cámara al mandar la app a segundo plano y refrescar regla 20h al volver tras >5 min
     useEffect(() => {
         const handleVisibilityChange = () => {
-            if (document.hidden && step === 'camera') {
+            if (document.hidden && (step === 'camera' || streamRef.current)) {
                 console.log("App en segundo plano, liberando dispositivo de cámara...");
                 handleStopCamera();
+            } else if (!document.hidden && step === 'idle' && (Date.now() - lastStatusCheckRef.current > 5 * 60 * 1000)) {
+                checkLastStatusRef.current?.();
             }
         };
         document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -1179,6 +1187,9 @@ export default function Dashboard() {
             // Definimos las promesas para ganar tiempo
             const faceRecognitionEnabled = storageSettings.security_faceRecognition !== false;
             const requireFullFace = storageSettings.security_requireFullFace === true;
+            if (mode !== 'incident' && !isVIP && savedDescriptor && faceRecognitionEnabled && !modelsLoaded) {
+                throw new Error("Los modelos biométricos aún están cargando. Espera 1 segundo e intenta nuevamente.");
+            }
             const facePromise = (mode === 'incident' || isVIP)
                 ? Promise.resolve(true)
                 : (savedDescriptor && faceRecognitionEnabled)
@@ -1489,7 +1500,7 @@ export default function Dashboard() {
             setStep('idle');
             setIsCapturing(false);
         }
-    }, [mode, currentUser, isCapturing, savedDescriptor, faceThreshold, storageSettings, isVIP]);
+    }, [mode, currentUser, isCapturing, savedDescriptor, faceThreshold, storageSettings, isVIP, modelsLoaded]);
 
     // Auto-captura al completar la verificación de viveza
     useEffect(() => {
@@ -1558,8 +1569,8 @@ export default function Dashboard() {
      * NUNCA queda antes de la entrada al cliente ni antes de visitas previas.
      */
     const getSmartAutoExitTime = (shiftExitFecha, shiftExitHora, clientEntryMs) => {
+        const shiftExitMs = getMillisFromDateTime(shiftExitFecha, shiftExitHora) || Date.now();
         try {
-            const shiftExitMs = getMillisFromDateTime(shiftExitFecha, shiftExitHora) || Date.now();
             let autoExitMs;
 
             if (clientEntryMs && clientEntryMs > 0) {
@@ -1570,8 +1581,8 @@ export default function Dashboard() {
                     // Duró menos de 1 minuto: ubicar 1 segundo antes de la salida de turno
                     autoExitMs = Math.max(clientEntryMs + 1000, shiftExitMs - 1000);
                 } else {
-                    // Si por desfase están en el mismo segundo o invertidas: igualar a la salida de turno
-                    autoExitMs = shiftExitMs;
+                    // Si por desfase están en el mismo segundo o invertidas: desplazar 1s para evitar colisión de docId con Salida
+                    autoExitMs = shiftExitMs - 1000;
                 }
             } else {
                 autoExitMs = shiftExitMs - 60000;
@@ -1581,12 +1592,14 @@ export default function Dashboard() {
             return { fecha, hora, timestampMs: autoExitMs };
         } catch (e) {
             console.error("Error calculando hora inteligente de auto-cierre:", e);
-            return { fecha: shiftExitFecha, hora: shiftExitHora, timestampMs: Date.now() };
+            const fallbackMs = shiftExitMs - 1000;
+            const { fecha, hora } = getColombiaDateTime(new Date(fallbackMs));
+            return { fecha, hora, timestampMs: fallbackMs };
         }
     };
 
     const saveRecord = async () => {
-        if (!capturedData) return false;
+        if (!capturedData || saveTimedOutRef.current) return { success: false };
         setStep('processing');
         setStatusMessage('Guardando registro...');
 
@@ -1605,7 +1618,7 @@ export default function Dashboard() {
 
             // --- AUTO CERRAR VISITAS ABIERTAS (ONLINE) ---
             let generatedClientDocId = null;
-            if (mode === 'exit') {
+            if (mode === 'exit' && storageSettings?.ruta_active === true) {
                 const _normEm = (currentUser.email || '').trim().toLowerCase();
                 const nowMs = Date.now();
                 const MAX_VISIT_AGE_MS = 16 * 60 * 60 * 1000; // 16 horas límite
@@ -1782,7 +1795,14 @@ export default function Dashboard() {
                         const clientSafeEmail = currentUser.email.replace(/[@.]/g, '-');
                         const clientSafeFecha = clientExitFecha.replace(/\//g, '-');
                         const clientSafeHora = clientExitHora.replace(/:/g, '-').replace(/\s/g, '');
-                        const clientDeterministicDocId = `${clientSafeEmail}_${clientSafeFecha}_${clientSafeHora}`;
+                        let clientDeterministicDocId = `${clientSafeEmail}_${clientSafeFecha}_${clientSafeHora}`;
+                        if (clientDeterministicDocId === deterministicDocId) {
+                            clientDeterministicDocId = `${clientDeterministicDocId}_autoclose`;
+                        }
+
+                        if (saveTimedOutRef.current) {
+                            throw new Error("Firebase Timeout (ya delegado a cola offline)");
+                        }
 
                         // Guardar atómicamente el auto-cierre ('visitas' + 'attendance') Y la salida de turno (SDK + Fallback HTTPS REST)
                         const clientAttendanceData = {
@@ -1810,12 +1830,12 @@ export default function Dashboard() {
 
                         // Limpiar localStorage de visitas (normalizado)
                         const _normEmO = (currentUser.email || '').trim().toLowerCase();
-                        localStorage.setItem(`lastRutaType_${_normEmO}`, 'Salida Cliente');
-                        if (currentUser.email !== _normEmO) localStorage.setItem(`lastRutaType_${currentUser.email}`, 'Salida Cliente');
-                        localStorage.removeItem(`lastRutaLocation_${_normEmO}`);
-                        if (currentUser.email !== _normEmO) localStorage.removeItem(`lastRutaLocation_${currentUser.email}`);
-                        localStorage.removeItem(`lastRutaTime_${_normEmO}`);
-                        if (currentUser.email !== _normEmO) localStorage.removeItem(`lastRutaTime_${currentUser.email}`);
+                        safeLocalSet(`lastRutaType_${_normEmO}`, 'Salida Cliente');
+                        if (currentUser.email !== _normEmO) safeLocalSet(`lastRutaType_${currentUser.email}`, 'Salida Cliente');
+                        safeLocalRemove(`lastRutaLocation_${_normEmO}`);
+                        if (currentUser.email !== _normEmO) safeLocalRemove(`lastRutaLocation_${currentUser.email}`);
+                        safeLocalRemove(`lastRutaTime_${_normEmO}`);
+                        if (currentUser.email !== _normEmO) safeLocalRemove(`lastRutaTime_${currentUser.email}`);
                     } catch (visitErr) {
                         generatedClientDocId = null;
                         console.error("Error auto-cerrando visita online (delegando a respaldo offline):", visitErr);
@@ -1824,13 +1844,25 @@ export default function Dashboard() {
                 } else {
                     // Si no había visita abierta en este turno, asegurar que localStorage quede limpio
                     const _normEmO = (currentUser.email || '').trim().toLowerCase();
-                    localStorage.removeItem(`lastRutaType_${_normEmO}`);
-                    if (currentUser.email !== _normEmO) localStorage.removeItem(`lastRutaType_${currentUser.email}`);
-                    localStorage.removeItem(`lastRutaLocation_${_normEmO}`);
-                    if (currentUser.email !== _normEmO) localStorage.removeItem(`lastRutaLocation_${currentUser.email}`);
-                    localStorage.removeItem(`lastRutaTime_${_normEmO}`);
-                    if (currentUser.email !== _normEmO) localStorage.removeItem(`lastRutaTime_${currentUser.email}`);
+                    safeLocalRemove(`lastRutaType_${_normEmO}`);
+                    if (currentUser.email !== _normEmO) safeLocalRemove(`lastRutaType_${currentUser.email}`);
+                    safeLocalRemove(`lastRutaLocation_${_normEmO}`);
+                    if (currentUser.email !== _normEmO) safeLocalRemove(`lastRutaLocation_${currentUser.email}`);
+                    safeLocalRemove(`lastRutaTime_${_normEmO}`);
+                    if (currentUser.email !== _normEmO) safeLocalRemove(`lastRutaTime_${currentUser.email}`);
                 }
+            } else if (mode === 'exit') {
+                const _normEmO = (currentUser.email || '').trim().toLowerCase();
+                safeLocalRemove(`lastRutaType_${_normEmO}`);
+                if (currentUser.email !== _normEmO) safeLocalRemove(`lastRutaType_${currentUser.email}`);
+                safeLocalRemove(`lastRutaLocation_${_normEmO}`);
+                if (currentUser.email !== _normEmO) safeLocalRemove(`lastRutaLocation_${currentUser.email}`);
+                safeLocalRemove(`lastRutaTime_${_normEmO}`);
+                if (currentUser.email !== _normEmO) safeLocalRemove(`lastRutaTime_${currentUser.email}`);
+            }
+
+            if (saveTimedOutRef.current) {
+                throw new Error("Firebase Timeout (ya delegado a cola offline)");
             }
 
             if (mode === 'incident') {
@@ -1885,12 +1917,15 @@ export default function Dashboard() {
                     navigator.geolocation.clearWatch(watchId);
                     bgWatchIdsRef.current.delete(watchId);
 
-                    // 1. Persistir como última posición válida
-                    localStorage.setItem('lastKnownGps', JSON.stringify({
-                        latitude,
-                        longitude,
-                        timestamp: Date.now()
-                    }));
+                    // 1. Persistir como última posición válida solo si la precisión es satelital útil
+                    if (typeof accuracy === 'number' && accuracy <= MAX_FEED_ARRIVAL_ACCURACY) {
+                        safeLocalSet('lastKnownGps', JSON.stringify({
+                            latitude,
+                            longitude,
+                            accuracy,
+                            timestamp: Date.now()
+                        }));
+                    }
 
                     // 2. Si hay documentos Online en Firestore, resolver dirección y actualizar con fallback REST
                     if (onlineTargets.length > 0 && navigator.onLine) {
@@ -1959,6 +1994,7 @@ export default function Dashboard() {
 
         setSavedOffline(false); // Resetear bandera offline antes de cada intento
         let saveTimedOut = false;
+        saveTimedOutRef.current = false;
         let saveTimerId = null;
         try {
             // Si el usuario está en sesión offline pero tiene internet, intentar re-autenticación silenciosa
@@ -1976,6 +2012,7 @@ export default function Dashboard() {
             const saveTimeout = new Promise((_, reject) => {
                 saveTimerId = setTimeout(() => {
                     saveTimedOut = true;
+                    saveTimedOutRef.current = true;
                     reject(new Error("Firebase Timeout"));
                 }, 13000);
             });
@@ -2043,11 +2080,11 @@ export default function Dashboard() {
                     console.warn('⚠️ No se pudo pre-guardar respaldo WAL de foto:', walErr);
                 }
 
+                if (walRecordId !== null) markPhase2InFlight(walRecordId);
                 if (pendingBefore > 0) {
                     console.log(`📋 [Sync] Hay ${pendingBefore} registro(s) previo(s) en cola; drenando en segundo plano sin bloquear la foto actual.`);
                     window.dispatchEvent(new CustomEvent('cf_trigger_sync'));
                 }
-                if (walRecordId !== null) markPhase2InFlight(walRecordId);
                 (async () => {
                         try {
                             if (!navigator.onLine) {
@@ -2128,6 +2165,9 @@ export default function Dashboard() {
                             ]);
 
                             if (photoUrl) {
+                                if (walRecordId !== null) {
+                                    await updateOfflineRecord(walRecordId, { uploadedPhotoURL: photoUrl }).catch(() => {});
+                                }
                                 const docUpdates = {
                                     fotoURL: photoUrl,
                                     photoPending: false,
@@ -2168,27 +2208,8 @@ export default function Dashboard() {
                 finalMetadata.applyLunch = applyLunch;
             }
 
-            const recordId = await saveOfflineRecord({
-                image: capturedData.image, // ← SIEMPRE guardar imagen con marca de agua original
-                rawImage: capturedData.rawImage || null,
-                watermarkTimestamp: capturedData.watermarkTimestamp || null,
-                locationLabel: capturedData.locationLabel || 'UBICACION',
-                watermarkHasValidAddress: Boolean(capturedData.watermarkHasValidAddress),
-                metadata: finalMetadata,
-                mode: mode,
-                savePhoto: savePhoto,
-                latitude: capturedData.metadata.latitud,
-                longitude: capturedData.metadata.longitud,
-                capturedAt: capturedData.metadata?.capturedAt || new Date().toISOString()
-            });
-            if (capturedData.metadata.latitud === 0 && capturedData.metadata.longitud === 0) {
-                startBackgroundGPSRecovery(recordId);
-            }
-            // Disparar sincronización por si la red retornó inmediatamente
-            window.dispatchEvent(new CustomEvent('cf_trigger_sync'));
-
-            // --- AUTO CERRAR VISITAS ABIERTAS (OFFLINE) ---
-            if (mode === 'exit') {
+            // --- AUTO CERRAR VISITAS ABIERTAS (OFFLINE, antes de encolar Salida para preservar orden cronológico) ---
+            if (mode === 'exit' && storageSettings?.ruta_active === true) {
                 const _normEm2 = (currentUser.email || '').trim().toLowerCase();
                 const nowMs = Date.now();
                 const MAX_VISIT_AGE_MS = 16 * 60 * 60 * 1000;
@@ -2250,25 +2271,44 @@ export default function Dashboard() {
 
                         // Limpiar localStorage de visitas (normalizado)
                         const _normEmV = (currentUser.email || '').trim().toLowerCase();
-                        localStorage.setItem(`lastRutaType_${_normEmV}`, 'Salida Cliente');
-                        if (currentUser.email !== _normEmV) localStorage.setItem(`lastRutaType_${currentUser.email}`, 'Salida Cliente');
-                        localStorage.removeItem(`lastRutaLocation_${_normEmV}`);
-                        if (currentUser.email !== _normEmV) localStorage.removeItem(`lastRutaLocation_${currentUser.email}`);
-                        localStorage.removeItem(`lastRutaTime_${_normEmV}`);
-                        if (currentUser.email !== _normEmV) localStorage.removeItem(`lastRutaTime_${currentUser.email}`);
+                        safeLocalSet(`lastRutaType_${_normEmV}`, 'Salida Cliente');
+                        if (currentUser.email !== _normEmV) safeLocalSet(`lastRutaType_${currentUser.email}`, 'Salida Cliente');
+                        safeLocalRemove(`lastRutaLocation_${_normEmV}`);
+                        if (currentUser.email !== _normEmV) safeLocalRemove(`lastRutaLocation_${currentUser.email}`);
+                        safeLocalRemove(`lastRutaTime_${_normEmV}`);
+                        if (currentUser.email !== _normEmV) safeLocalRemove(`lastRutaTime_${currentUser.email}`);
                     } catch (visitErr) {
                         console.error("Error auto-cerrando visita offline:", visitErr);
                     }
                 } else {
                     // Si no había visita abierta en este turno, asegurar que localStorage quede limpio
-                    localStorage.removeItem(`lastRutaType_${_normEm2}`);
-                    localStorage.removeItem(`lastRutaType_${currentUser.email}`);
-                    localStorage.removeItem(`lastRutaLocation_${_normEm2}`);
-                    localStorage.removeItem(`lastRutaLocation_${currentUser.email}`);
-                    localStorage.removeItem(`lastRutaTime_${_normEm2}`);
-                    localStorage.removeItem(`lastRutaTime_${currentUser.email}`);
+                    safeLocalRemove(`lastRutaType_${_normEm2}`);
+                    safeLocalRemove(`lastRutaType_${currentUser.email}`);
+                    safeLocalRemove(`lastRutaLocation_${_normEm2}`);
+                    safeLocalRemove(`lastRutaLocation_${currentUser.email}`);
+                    safeLocalRemove(`lastRutaTime_${_normEm2}`);
+                    safeLocalRemove(`lastRutaTime_${currentUser.email}`);
                 }
             }
+
+            const recordId = await saveOfflineRecord({
+                image: capturedData.image, // ← SIEMPRE guardar imagen con marca de agua original
+                rawImage: capturedData.rawImage || null,
+                watermarkTimestamp: capturedData.watermarkTimestamp || null,
+                locationLabel: capturedData.locationLabel || 'UBICACION',
+                watermarkHasValidAddress: Boolean(capturedData.watermarkHasValidAddress),
+                metadata: finalMetadata,
+                mode: mode,
+                savePhoto: savePhoto,
+                latitude: capturedData.metadata.latitud,
+                longitude: capturedData.metadata.longitud,
+                capturedAt: capturedData.metadata?.capturedAt || new Date().toISOString()
+            });
+            if (capturedData.metadata.latitud === 0 && capturedData.metadata.longitud === 0) {
+                startBackgroundGPSRecovery(recordId);
+            }
+            // Disparar sincronización después de encolar auto-cierre + registro principal
+            window.dispatchEvent(new CustomEvent('cf_trigger_sync'));
         }
 
         setStep('success');
@@ -2284,23 +2324,21 @@ export default function Dashboard() {
             const normEm = rawEm.trim().toLowerCase();
             const recordMs = getMillisFromDateTime(capturedData?.metadata?.fecha, capturedData?.metadata?.hora) || Date.now();
             const nowMs = recordMs.toString();
-            localStorage.setItem(`lastAttendanceType_${normEm}`, tipoActual);
-            localStorage.setItem(`lastAttendanceTime_${normEm}`, nowMs);
+            safeLocalSet(`lastAttendanceType_${normEm}`, tipoActual);
+            safeLocalSet(`lastAttendanceTime_${normEm}`, nowMs);
             if (rawEm && rawEm !== normEm) {
-                localStorage.setItem(`lastAttendanceType_${rawEm}`, tipoActual);
-                localStorage.setItem(`lastAttendanceTime_${rawEm}`, nowMs);
+                safeLocalSet(`lastAttendanceType_${rawEm}`, tipoActual);
+                safeLocalSet(`lastAttendanceTime_${rawEm}`, nowMs);
             }
             if (tipoActual === 'Salida') {
-                localStorage.removeItem(`lastRutaType_${normEm}`);
-                if (rawEm && rawEm !== normEm) localStorage.removeItem(`lastRutaType_${rawEm}`);
-                localStorage.removeItem(`lastRutaLocation_${normEm}`);
-                if (rawEm && rawEm !== normEm) localStorage.removeItem(`lastRutaLocation_${rawEm}`);
-                localStorage.removeItem(`lastRutaTime_${normEm}`);
-                if (rawEm && rawEm !== normEm) localStorage.removeItem(`lastRutaTime_${rawEm}`);
-                try {
-                    localStorage.removeItem('lastKnownGps');
-                    if (arrivalGpsRef) arrivalGpsRef.current = null;
-                } catch { /* ignorar error de almacenamiento */ }
+                safeLocalRemove(`lastRutaType_${normEm}`);
+                if (rawEm && rawEm !== normEm) safeLocalRemove(`lastRutaType_${rawEm}`);
+                safeLocalRemove(`lastRutaLocation_${normEm}`);
+                if (rawEm && rawEm !== normEm) safeLocalRemove(`lastRutaLocation_${rawEm}`);
+                safeLocalRemove(`lastRutaTime_${normEm}`);
+                if (rawEm && rawEm !== normEm) safeLocalRemove(`lastRutaTime_${rawEm}`);
+                safeLocalRemove('lastKnownGps');
+                if (arrivalGpsRef) arrivalGpsRef.current = null;
             }
         }
 
@@ -2424,20 +2462,10 @@ export default function Dashboard() {
                                         <div className="flex gap-3 mt-1">
                                             {cameraError.canRetry && (
                                                 <button
-                                                    onClick={async () => {
+                                                    onClick={() => {
                                                         if (cameraError?.type === 'busy' && navigator.onLine) {
                                                             if (pendingMode) sessionStorage.setItem('pendingAttendanceMode', pendingMode);
-                                                            if ('serviceWorker' in navigator) {
-                                                                try {
-                                                                    const registrations = await navigator.serviceWorker.getRegistrations();
-                                                                    for (let registration of registrations) {
-                                                                        await registration.unregister();
-                                                                    }
-                                                                } catch (swErr) {
-                                                                    console.warn("SW Unregister error:", swErr);
-                                                                }
-                                                            }
-                                                            window.location.reload(true);
+                                                            window.location.reload();
                                                         } else {
                                                             const retryMode = pendingMode;
                                                             setCameraError(null);

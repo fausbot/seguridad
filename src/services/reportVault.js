@@ -966,8 +966,13 @@ export const refreshRecentVaultWindow = async (collectionName, fromMs, toMs, rec
         collectDocs(resUpdated);
         collectDocs(resSynced);
 
+        const canAdvanceCursor =
+            allSucceeded &&
+            (nowMs - (meta.lastDeltaSyncMs || 0)) <= recentWindowMs &&
+            (toMs === null || toMs === undefined || toMs >= nowMs - 60000);
+
         if (mergedDeltaMap.size > 0 || allSucceeded) {
-            await applyDeltaToVaultIDB(collectionName, Array.from(mergedDeltaMap.values()), Date.now(), allSucceeded);
+            await applyDeltaToVaultIDB(collectionName, Array.from(mergedDeltaMap.values()), Date.now(), canAdvanceCursor);
         }
 
         const activeMap = memoryVault[collectionName] || map;

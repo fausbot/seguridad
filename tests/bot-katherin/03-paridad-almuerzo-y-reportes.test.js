@@ -6,6 +6,7 @@ import {
     processDetailedDailyReport,
     shouldApplyLunchForShift
 } from '../../src/utils/timeCalculator.js';
+import { computeGerencialDashboardData } from '../../src/utils/gerencialCalculator.js';
 
 describe('Bot Katherin 03 - Paridad de almuerzo, redondeo y reportes detallados', () => {
     test('Paridad exacta entre calculateLaborHours y processDetailedDailyReport en modo general, empresa e individual', () => {
@@ -125,6 +126,28 @@ describe('Bot Katherin 03 - Paridad de almuerzo, redondeo y reportes detallados'
         assert.equal(detailed[0].segmentos[0].isOpenSegment, undefined); // verified structure without crash
         assert.ok(Number.isFinite(detailed[0].rawBuckets.totalMins));
         assert.equal(detailed[0].rawBuckets.totalMins, 0);
+    });
+
+    test('Tablero Gerencial no descuenta almuerzo por defecto cuando calc_lunch está indefinido o false', () => {
+        const shifts = [
+            {
+                email: 'op@tkc.com',
+                entry: { usuario: 'op@tkc.com', fecha: '25/11/2026', hora: '07:00:00', tipo: 'Entrada' },
+                exit: { usuario: 'op@tkc.com', fecha: '25/11/2026', hora: '17:00:00', tipo: 'Salida' }
+            }
+        ];
+        const res = computeGerencialDashboardData({
+            shifts,
+            visitas: [],
+            employeesMap: { 'op@tkc.com': { nombre: 'Op', apellido: 'Test' } },
+            timeConfig: {},
+            rangeStart: new Date(2026, 10, 1),
+            rangeEnd: new Date(2026, 10, 30),
+            applyLunchOverride: true
+        });
+        assert.equal(res.employeesList.length, 1);
+        assert.equal(res.employeesList[0].horasNetas, 10);
+        assert.equal(res.employeesList[0].horasAlmuerzo, 0);
     });
 });
 

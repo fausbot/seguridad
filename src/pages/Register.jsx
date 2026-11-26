@@ -5,6 +5,7 @@ import { doc, getDoc } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { db, functions } from '../firebaseConfig';
 import { fetchLicenseStatus } from '../services/licenseService';
+import { invalidateEmployeesCache } from '../services/employeeService';
 import { UserPlus, LogOut, Loader2, Camera, UserCheck, Download, Calendar, Trash2, AlertTriangle, TriangleAlert, Image, UserMinus, FileText, Printer, Image as ImageIcon, ArrowLeft, KeyRound, Eye, EyeOff } from 'lucide-react';
 import * as faceapi from '@vladmandic/face-api';
 import Privacidad from './Privacidad';
@@ -31,6 +32,8 @@ const FIELD_DEFS = [
     { key: 'correoPersonal', label: 'Correo electrónico personal', type: 'email', group: 'Contacto' },
     { key: 'contactoEmergencia', label: 'Contacto de emergencia', type: 'text', group: 'Contacto' },
     // Formación
+    { key: 'cargo', label: 'Cargo o posición', type: 'text', group: 'Formación' },
+    { key: 'departamento', label: 'Departamento / Área', type: 'text', group: 'Formación' },
     { key: 'nivelEducativo', label: 'Nivel educativo', type: 'text', group: 'Formación' },
     { key: 'idiomas', label: 'Idiomas y nivel', type: 'text', group: 'Formación' },
 ];
@@ -113,7 +116,8 @@ export default function Register() {
                 try {
                     const result = await getUsersListFn();
                     if (result.data && result.data.users) {
-                        setEmployeeCount(result.data.users.length);
+                        const realUsers = result.data.users.filter(u => u.uid !== 'admin_session_user' && u.email !== 'admin@controlface.internal');
+                        setEmployeeCount(realUsers.length);
                     }
                 } catch (fnErr) {
                     console.error("Error al obtener la lista de usuarios:", fnErr);
@@ -138,7 +142,7 @@ export default function Register() {
                     setModelsLoaded(true);
                     return;
                 }
-                const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/';
+                const MODEL_URL = '/models/';
                 await Promise.all([
                     faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
                     faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
@@ -471,6 +475,7 @@ export default function Register() {
             });
 
             if (result.data && result.data.success) {
+                invalidateEmployeesCache();
                 alert('Usuario actualizado exitosamente.' + (newPassword.trim() ? ' La nueva contraseña ha sido guardada.' : ''));
                 // Reset states
                 setIsUpdating(false); setUpdateDocId(''); setEmail(''); setFirstName(''); setLastName('');
@@ -549,6 +554,7 @@ export default function Register() {
             });
 
             if (result.data && result.data.success) {
+                invalidateEmployeesCache();
                 alert('Usuario creado exitosamente.');
                 setEmail(''); setFirstName(''); setLastName('');
                 setPassword(''); setConfirmPassword('');
@@ -566,13 +572,14 @@ export default function Register() {
             }
 
         } catch (err) {
-            console.error(err);
-            // Capturar errores amigables lanzados por la Cloud Function
-            if (err.code === 'functions/resource-exhausted') {
+            console.error("Error al crear empleado en Cloud Function:", err);
+            // Capturar errores amigables lanzados por la Cloud Function (compatibilidad con ambos formatos de código)
+            const errCode = (err.code || '').replace(/^functions\//, '');
+            if (errCode === 'resource-exhausted') {
                 setError(err.message || "Límite absoluto de empleados alcanzado. Licencia Agotada.");
-            } else if (err.code === 'functions/permission-denied') {
-                setError(err.message || "Licencia corrupta o caducada. Verifique Configuraciones.");
-            } else if (err.code === 'functions/already-exists') {
+            } else if (errCode === 'permission-denied') {
+                setError(err.message || "Licencia corrupta, caducada o no autorizada. Verifique Configuraciones.");
+            } else if (errCode === 'already-exists') {
                 setError('Este correo ya pertenece a otro usuario registrado.');
             } else {
                 // Posibles errores de Auth o validaciones
@@ -963,9 +970,9 @@ export default function Register() {
                     </div>
 
                     <button onClick={handleSubmit}
-                        disabled={loading || blockCreation || (!isUpdating && !faceVerified) || !readPolicy || !acceptPolicy}
+                        disabled={loading || (!isUpdating && blockCreation) || (!isUpdating && !faceVerified) || !readPolicy || !acceptPolicy}
                         className="w-full flex justify-center py-3 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 transition duration-150 disabled:opacity-50 disabled:cursor-not-allowed">
-                        {loading ? (isUpdating ? 'Actualizando...' : 'Creando...') : blockCreation ? 'Registro Bloqueado por Licencia' : (!isUpdating && !faceVerified) ? '🔍 Verificación Facial Requerida' : (!readPolicy || !acceptPolicy) ? 'Acepta las Políticas para Continuar' : (isUpdating ? 'Guardar Cambios' : 'Crear Cuenta')}
+                        {loading ? (isUpdating ? 'Actualizando...' : 'Creando...') : (!isUpdating && blockCreation) ? 'Registro Bloqueado por Licencia' : (!isUpdating && !faceVerified) ? '🔍 Verificación Facial Requerida' : (!readPolicy || !acceptPolicy) ? 'Acepta las Políticas para Continuar' : (isUpdating ? 'Guardar Cambios' : 'Crear Cuenta')}
                     </button>
 
                 </div>

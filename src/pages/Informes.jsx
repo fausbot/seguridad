@@ -321,6 +321,9 @@ export default function Informes() {
         try {
             const deletedCount = await bulkDeleteIncidentsByDateRange(incidentStartDate, incidentEndDate);
             alert(`✅ Se borraron ${deletedCount} registros de novedades exitosamente.`);
+        } catch (error) {
+            console.error(error);
+            alert('Error al eliminar novedades: ' + (error?.message || 'Error desconocido'));
         } finally {
             setDeletingIncidents(false);
         }
@@ -462,7 +465,7 @@ export default function Informes() {
                 const start = visitStartDate ? parseISOToLocal(visitStartDate) : null;
                 const end = visitEndDate ? parseISOToLocal(visitEndDate) : null;
 
-                finalPaired = paired.filter(p => {
+                finalPaired = finalPaired.filter(p => {
                     const d = parseSpanishDate(p.fecha);
                     if (!d) return false;
                     if (start && d < start) return false;
@@ -523,7 +526,27 @@ export default function Informes() {
                 storageConfig?.ruta_active ? getAllVisitLogs(incRange) : Promise.resolve([]),
                 getEmployeesMap()
             ]);
-            const combinedLogs = storageConfig?.ruta_active ? [...freshLogs, ...rawVisits] : [...freshLogs];
+            const combinedMap = new Map();
+            freshLogs.forEach(l => {
+                if (l?.id) combinedMap.set(l.id, l);
+            });
+            if (storageConfig?.ruta_active) {
+                rawVisits.forEach(v => {
+                    if (!v?.id) return;
+                    if (!combinedMap.has(v.id)) {
+                        combinedMap.set(v.id, v);
+                    } else {
+                        const prev = combinedMap.get(v.id);
+                        combinedMap.set(v.id, {
+                            ...v,
+                            ...prev,
+                            fotoURL: prev.fotoURL || v.fotoURL,
+                            laya: prev.laya || v.laya
+                        });
+                    }
+                });
+            }
+            const combinedLogs = Array.from(combinedMap.values());
             const employeesMap = await ensureEmployeesForLogs(combinedLogs, initialEmpMap);
 
             // Incluye todo lo que Laya marque distinto de AUTENTICO + el flag legado
@@ -572,11 +595,12 @@ export default function Informes() {
                 // Con rango de fechas: solo fotos subidas en ese rango (margen de 7 días por sincronización offline)
                 const fotosDocs = (incStartDate || incEndDate)
                     ? (await getDocsInTimestampRange('fotos', { startISO: incStartDate || null, endISO: incEndDate || null, bufferBeforeDays: 2, bufferAfterDays: 7 }))
-                        .docs.filter(d => ['asistencia', 'incidente'].includes(d.data().tipo))
+                        .docs.filter(d => ['asistencia', 'incidente', 'visita'].includes(d.data().tipo))
                     : await Promise.all([
                         getDocs(query(collection(db, 'fotos'), where('tipo', '==', 'asistencia'))),
-                        getDocs(query(collection(db, 'fotos'), where('tipo', '==', 'incidente')))
-                    ]).then(([snapA, snapI]) => [...snapA.docs, ...snapI.docs]);
+                        getDocs(query(collection(db, 'fotos'), where('tipo', '==', 'incidente'))),
+                        getDocs(query(collection(db, 'fotos'), where('tipo', '==', 'visita')))
+                    ]).then(([snapA, snapI, snapV]) => [...snapA.docs, ...snapI.docs, ...snapV.docs]);
                 const photoMap = new Map();
                 fotosDocs.forEach(d => {
                     const data = d.data();
@@ -962,10 +986,13 @@ export default function Informes() {
                 return diffMs > 0 ? diffMs / 3600000 : 0;
             };
 
-            const calcMsDiffHrs = (startStrDate, startStrTime, endStrDate, endStrTime) => {
+            const calcClippedVisitDurationHrs = (startStrDate, startStrTime, endStrDate, endStrTime) => {
                 const s = parseStringDate(startStrDate, startStrTime);
                 const e = parseStringDate(endStrDate, endStrTime);
-                return calcClippedDurationHrs(s, e, true);
+                if (!s || !e) return 0;
+                const clipped = (start || end) ? clipShiftToDateRange(s, e, start, end) : { start: s, end: e };
+                if (!clipped) return 0;
+                return calcClippedDurationHrs(clipped.start, clipped.end, false);
             };
 
             const matchesUserFilter = (logEmail, needle) => {
@@ -1145,7 +1172,7 @@ export default function Informes() {
                         const visitRowsData = block.visits.map(v => {
                             let visitTimeHrs = 0;
                             if (v.entry && v.exit) {
-                                visitTimeHrs = calcMsDiffHrs(v.entry.fecha, v.entry.hora, v.exit.fecha, v.exit.hora);
+                                visitTimeHrs = calcClippedVisitDurationHrs(v.entry.fecha, v.entry.hora, v.exit.fecha, v.exit.hora);
                                 sumOfVisitsHrs += visitTimeHrs;
                             }
                             return { ...v, visitTimeHrs: parseFloat(visitTimeHrs.toFixed(2)) };
@@ -1236,16 +1263,14 @@ export default function Informes() {
 
                 visitasShifts.forEach(({ entry, exit, email }) => {
                     if (!entry || !exit) return;
-                    if (start || end) {
-                        const d = parseSpanishDate(entry.fecha);
-                        if (d) {
-                            if (start && d < start) return;
-                            if (end && d > end) return;
-                        }
-                    }
+                    const sV = parseStringDate(entry.fecha, entry.hora);
+                    const eV = parseStringDate(exit.fecha, exit.hora);
+                    if (!sV || !eV) return;
+                    const clippedV = (start || end) ? clipShiftToDateRange(sV, eV, start, end) : { start: sV, end: eV };
+                    if (!clippedV) return;
                     const sUser = ensureSummaryUser(email);
                     sUser.clientesVisitados++;
-                    sUser.tiempoClientesHrs += calcMsDiffHrs(entry.fecha, entry.hora, exit.fecha, exit.hora);
+                    sUser.tiempoClientesHrs += calcClippedDurationHrs(clippedV.start, clippedV.end, false);
                 });
 
                 shifts.forEach(({ entry, exit, email }) => {
@@ -1384,7 +1409,7 @@ export default function Informes() {
                         let totalVisitasHrs = 0;
                         block.visits.forEach(({ entry, exit }) => {
                             if (entry && exit) {
-                                totalVisitasHrs += calcMsDiffHrs(entry.fecha, entry.hora, exit.fecha, exit.hora);
+                                totalVisitasHrs += calcClippedVisitDurationHrs(entry.fecha, entry.hora, exit.fecha, exit.hora);
                             }
                         });
 

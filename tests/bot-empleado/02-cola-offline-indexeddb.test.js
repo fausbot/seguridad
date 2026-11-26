@@ -123,5 +123,11 @@ describe('Bot Empleado 02 - Cola Offline IndexedDB, orden FIFO, cuarentena y GPS
         assert.equal(updated.metadata.longitud, -74.05432);
         assert.equal(updated.metadata.gpsStatus, 'recuperado_90s');
     });
+
+    test('initDB reutiliza conexión singleton evitando fuga de handles IndexedDB', async () => {
+        const db1 = await initDB();
+        const db2 = await initDB();
+        assert.equal(db1, db2, 'initDB debe devolver la misma instancia singleton en memoria');
+    });
 });
 

@@ -1,4 +1,4 @@
-import { getTimeZoneFromCoords, COLOMBIA_TZ } from './timezone.js';
+import { getTimeZoneFromCoords, COLOMBIA_TZ, updateClockCalibration } from './timezone.js';
 
 /**
  * Abreviador inteligente de palabras comunes en direcciones para ganar espacio en la foto.
@@ -41,37 +41,69 @@ const COUNTRY_CODES = {
     'pt': 'PRT'
 };
 
+const MAX_WATERMARK_WIDTH = parseInt(import.meta.env.VITE_PHOTO_MAX_WIDTH || '640', 10);
+const WATERMARK_QUALITY = parseFloat(import.meta.env.VITE_PHOTO_QUALITY || '0.58');
+
+// Pre-cargar logo en memoria una sola vez para evitar retrasos de E/S en cada captura
+let cachedLogo = null;
+const getPreloadedLogo = () => {
+    if (!cachedLogo && typeof Image !== 'undefined') {
+        cachedLogo = new Image();
+        cachedLogo.crossOrigin = "anonymous";
+        cachedLogo.src = import.meta.env.VITE_CLIENT_LOGO_URL || "/logo.jpg";
+    }
+    return cachedLogo;
+};
+if (typeof window !== 'undefined') {
+    getPreloadedLogo();
+}
+
 export const addWatermarkToImage = async (imageSrc, data) => {
     return new Promise((resolve, reject) => {
         const img = new Image();
-        const logo = new Image();
-        logo.crossOrigin = "anonymous";
-        logo.src = import.meta.env.VITE_CLIENT_LOGO_URL || "/logo.jpg"; // Path to the logo from env or default
+        const logo = getPreloadedLogo() || new Image();
 
         img.onload = () => {
-            // Wait for logo to load as well
-            if (!logo.complete) {
-                logo.onload = () => drawCanvas();
-                logo.onerror = () => drawCanvas(); // Draw even if logo fails
-            } else {
+            let drawn = false;
+            const safeDraw = () => {
+                if (drawn) return;
+                drawn = true;
+                clearTimeout(logoTimer);
                 drawCanvas();
+            };
+            let logoTimer = null;
+
+            // Esperar carga de logo con listeners múltiples seguros (sin sobreescribir callbacks concurrentes)
+            if (!logo.complete && logo.src) {
+                logoTimer = setTimeout(safeDraw, 1500);
+                logo.addEventListener('load', safeDraw, { once: true });
+                logo.addEventListener('error', safeDraw, { once: true });
+            } else {
+                safeDraw();
             }
 
             function drawCanvas() {
                 const canvas = document.createElement('canvas');
                 const ctx = canvas.getContext('2d');
 
-                // Canvas = same size as photo
-                canvas.width = img.width;
-                canvas.height = img.height;
+                // Redimensionar en origen en un único Canvas (evita doble canvas y ahorra 80% de RAM)
+                let targetWidth = img.width;
+                let targetHeight = img.height;
+                if (targetWidth > MAX_WATERMARK_WIDTH) {
+                    targetHeight = Math.round((targetHeight * MAX_WATERMARK_WIDTH) / targetWidth);
+                    targetWidth = MAX_WATERMARK_WIDTH;
+                }
 
-                // Draw original image
-                ctx.drawImage(img, 0, 0);
+                canvas.width = targetWidth;
+                canvas.height = targetHeight;
+
+                // Draw original image scaled directly to final dimensions
+                ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
 
                 // --- 1. Preparar tipografía y cálculo DINÁMICO de líneas del banner ---
-                const fontSize = Math.max(20, img.width * 0.038);
+                const fontSize = Math.max(15, Math.round(targetWidth * 0.038));
                 const lineHeight = fontSize * 1.38;
-                const padding = 14;
+                const padding = Math.max(10, Math.round(targetWidth * 0.02));
                 ctx.font = `bold ${fontSize}px monospace`;
                 ctx.textBaseline = 'top';
 
@@ -100,16 +132,17 @@ export const addWatermarkToImage = async (imageSrc, data) => {
                 // Abreviar dirección y usar prefijo DIR:
                 const cleanLocation = abbreviateAddress(data.locationName || '');
                 const addressLines = wrapText(`DIR: ${cleanLocation}`, maxWidth);
+                const locationLabel = data.locationLabel || 'UBICACION';
 
                 const headerLines = [
                     `ID: ${data.employeeId}`,
                     `FECHA: ${data.timestamp}`,
-                    `UBICACION: ${data.coords}`
+                    `${locationLabel}: ${data.coords}`
                 ];
 
                 // 2. Altura 100% DINÁMICA del banner: ajusta el fondo negro a las líneas reales
                 const totalLines = headerLines.length + addressLines.length;
-                const bannerHeight = (totalLines * lineHeight) + (padding * 2) + 8;
+                const bannerHeight = (totalLines * lineHeight) + (padding * 2) + 6;
                 const bannerY = canvas.height - bannerHeight;
 
                 // Dibujar banner semi-transparente que cubre exactamente las líneas calculadas
@@ -127,10 +160,10 @@ export const addWatermarkToImage = async (imageSrc, data) => {
 
                 const isClientMode = data.mode === 'Llegada Cliente' || data.mode === 'Salida Cliente';
 
-                // Tamaño de fuente — más pequeño para rótulos largos de cliente
-                let modeFontSize = Math.max(35, img.width * 0.065);
+                // Tamaño de fuente proporcional al canvas final
+                let modeFontSize = Math.max(24, Math.round(targetWidth * 0.065));
                 if (isClientMode) {
-                    modeFontSize = Math.max(28, img.width * 0.048);
+                    modeFontSize = Math.max(20, Math.round(targetWidth * 0.048));
                 }
 
                 ctx.font = `bold ${modeFontSize}px Arial`;
@@ -139,18 +172,19 @@ export const addWatermarkToImage = async (imageSrc, data) => {
 
                 // Medir texto
                 const modeTextWidth = ctx.measureText(modeText).width;
-                const modePadding = 12;
+                const modePadding = Math.max(8, Math.round(targetWidth * 0.016));
                 const modeBoxWidth = modeTextWidth + (modePadding * 2);
                 const modeBoxHeight = modeFontSize + (modePadding * 2);
-                const modeBoxY = 20;
+                const modeBoxY = Math.max(12, Math.round(targetWidth * 0.025));
+                const edgeMargin = Math.max(12, Math.round(targetWidth * 0.022));
 
                 // Posición X: para no chocar con el logo del cliente a la izquierda
                 let modeBoxX;
                 if (isClientMode) {
-                    modeBoxX = canvas.width - modeBoxWidth - 18; // Pegado al borde derecho
+                    modeBoxX = canvas.width - modeBoxWidth - edgeMargin; // Pegado al borde derecho
                 } else {
                     modeBoxX = (canvas.width - modeBoxWidth) / 2; // Centrado normal
-                    const safetyRightEdge = (img.width * 0.25) + 30;
+                    const safetyRightEdge = (targetWidth * 0.25) + edgeMargin + 8;
                     if (modeBoxX < safetyRightEdge) {
                         modeBoxX = safetyRightEdge;
                     }
@@ -176,10 +210,10 @@ export const addWatermarkToImage = async (imageSrc, data) => {
                 ctx.textAlign = 'left';
 
                 // --- 4. Draw Logo ---
-                const logoWidth = img.width * 0.25;
+                const logoWidth = targetWidth * 0.25;
                 const logoHeight = logoWidth * (logo.height / logo.width);
                 if (logo.width > 0) {
-                    ctx.drawImage(logo, 18, 18, logoWidth, logoHeight);
+                    ctx.drawImage(logo, edgeMargin, edgeMargin, logoWidth, logoHeight);
                 }
 
                 // --- 5. Draw Watermark Text ---
@@ -199,7 +233,7 @@ export const addWatermarkToImage = async (imageSrc, data) => {
                     currentY += lineHeight;
                 });
 
-                resolve(canvas.toDataURL('image/jpeg', 0.8));
+                resolve(canvas.toDataURL('image/jpeg', WATERMARK_QUALITY));
             }
         };
         img.onerror = reject;
@@ -281,6 +315,7 @@ export const fetchServerDate = async () => {
         const validDate = results.find(d => d && !isNaN(d.getTime()));
         if (validDate) {
             validDate.isNetworkTime = true; // Confirma que viene de la red
+            updateClockCalibration(validDate);
             return validDate;
         }
     } catch (e) {
@@ -307,7 +342,7 @@ export const fetchServerTime = async (coords = null) => {
         return serverDate.toLocaleString('es-CO', {
             timeZone: targetTz
         });
-    } catch (error) {
+    } catch {
         console.warn("[Timezone] Servidores de tiempo no disponibles. Usando hora local para zona:", targetTz);
         return new Date().toLocaleString('es-CO', { timeZone: targetTz });
     }

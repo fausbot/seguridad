@@ -25,6 +25,7 @@ export function AuthProvider({ children }) {
     const [currentUser, setCurrentUser] = useState(() => readSavedOfflineUser());
     const [loading, setLoading] = useState(() => !readSavedOfflineUser());
     const [isOfflineUser, setIsOfflineUser] = useState(() => Boolean(readSavedOfflineUser()));
+    const [isVerifyingLogin, setIsVerifyingLogin] = useState(false);
     const isOfflineUserRef = useRef(isOfflineUser);
     useEffect(() => {
         isOfflineUserRef.current = isOfflineUser;
@@ -104,7 +105,16 @@ export function AuthProvider({ children }) {
      * temporales guardadas en sessionStorage durante el inicio offline.
      */
     const attemptAutoOnlineAuth = useCallback(async () => {
-        if (!navigator.onLine || auth.currentUser) return auth.currentUser;
+        if (!navigator.onLine) return null;
+        if (auth.currentUser) {
+            setCurrentUser(auth.currentUser);
+            setIsOfflineUser(false);
+            try {
+                localStorage.removeItem('offline_session_user');
+                sessionStorage.removeItem('_offline_pending_auth');
+            } catch { /* ignorar */ }
+            return auth.currentUser;
+        }
         try {
             const pendingAuthStr = sessionStorage.getItem('_offline_pending_auth');
             if (pendingAuthStr) {
@@ -186,6 +196,8 @@ export function AuthProvider({ children }) {
         isOfflineUser,
         setOfflineUser,
         attemptAutoOnlineAuth,
+        isVerifyingLogin,
+        setIsVerifyingLogin,
     };
 
     return (

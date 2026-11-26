@@ -2,7 +2,7 @@ import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { COLOMBIA_TZ, getColombiaDateTime } from '../../src/utils/timezone.js';
+import { COLOMBIA_TZ, getColombiaDateTime, updateClockCalibration, getExactDate } from '../../src/utils/timezone.js';
 
 const ROOT_DIR = process.cwd();
 
@@ -25,11 +25,17 @@ describe('Bot Empleado 01 - Configuración, modelos biométricos y zona horaria'
         }
     });
 
-    test('vite.config.js precachea modelos biométricos offline y excluye NTP de caché PWA', () => {
+    test('vite.config.js precachea modelos biométricos offline, excluye NTP y usa modo prompt sin auto-recarga', () => {
         const viteConfigText = fs.readFileSync(path.join(ROOT_DIR, 'vite.config.js'), 'utf8');
+        const pwaUpdateText = fs.readFileSync(path.join(ROOT_DIR, 'src', 'utils', 'pwaUpdate.js'), 'utf8');
         assert.match(viteConfigText, /models\/\*\*\/\*\.\{json,bin\}/);
         assert.equal(viteConfigText.includes('worldtimeapi'), true, 'vite.config.js debe excluir worldtimeapi de caché');
         assert.match(viteConfigText, /handler:\s*['"]NetworkOnly['"]/);
+        assert.match(viteConfigText, /registerType:\s*['"]prompt['"]/);
+        assert.equal(/\bskipWaiting\s*:\s*true/.test(viteConfigText), false, 'No debe forzar skipWaiting: true en background');
+        assert.match(viteConfigText, /\bclientsClaim\s*:\s*true/, 'Debe reclamar la pestaña inicial para garantizar caché offline desde el 1er ingreso');
+        assert.match(pwaUpdateText, /\bonNeedRefresh\s*\(/);
+        assert.equal(/\bonNeedUpdate\s*\(/.test(pwaUpdateText), false, 'pwaUpdate.js no debe usar callback inexistente onNeedUpdate');
     });
 
     test('Plantilla .env o archivo .env define las llaves críticas de Firebase', () => {
@@ -55,5 +61,38 @@ describe('Bot Empleado 01 - Configuración, modelos biométricos y zona horaria'
         const { fecha, hora } = getColombiaDateTime(midnightUtcBogota);
         assert.equal(fecha, '26/11/2026');
         assert.equal(hora.startsWith('00:00:'), true, `Hora inválida en medianoche: ${hora}`);
+    });
+
+    test('getExactDate detecta suspensión del celular (Deep Sleep) cuando performance.now queda congelado vs reloj real', () => {
+        const origDateNow = Date.now;
+        const origPerf = globalThis.performance;
+        const t0 = Date.UTC(2026, 11, 31, 12, 0, 0); // 07:00 AM Bogotá del 31/12/2026
+        let mockWall = t0;
+        let mockPerf = 1000;
+
+        Date.now = () => mockWall;
+        Object.defineProperty(globalThis, 'performance', {
+            configurable: true,
+            value: { now: () => mockPerf }
+        });
+
+        try {
+            // Calibración inicial sincronizada con red a las 07:00 AM
+            updateClockCalibration(new Date(t0));
+
+            // Celular suspendido 6 horas: reloj real avanza 6h (13:00 PM), performance.now solo 10s
+            mockWall = t0 + 6 * 3600 * 1000;
+            mockPerf = 1000 + 10000;
+            const captureAfterSleep = new Date(mockWall);
+            const exact = getExactDate(captureAfterSleep, null);
+
+            assert.equal(exact.getTime(), captureAfterSleep.getTime(), 'No debe retroceder a 07:00:10 cuando el teléfono estuvo suspendido 6 horas');
+        } finally {
+            Date.now = origDateNow;
+            Object.defineProperty(globalThis, 'performance', {
+                configurable: true,
+                value: origPerf
+            });
+        }
     });
 });

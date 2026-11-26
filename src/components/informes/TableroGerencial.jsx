@@ -10,16 +10,17 @@ import {
 } from 'lucide-react';
 import GraficasGerenciales from './GraficasGerenciales';
 import ModalInformeEjecutivo from './ModalInformeEjecutivo';
-import { getDocs, collection, doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../firebaseConfig';
-import { getAllAttendanceLogs } from '../../services/attendanceService';
+import { getAllAttendanceLogs, getAllVisitLogs } from '../../services/attendanceService';
 import { getEmployeesMap } from '../../services/employeeService';
 import { exportToExcelHTML } from '../../utils/exportUtils';
+import { getTodayColombiaISO } from '../../utils/timezone';
 import {
     pairAttendanceLogs,
-    pairVisitLogs,
     computeGerencialDashboardData,
-    parseSpanishOrISODate
+    parseSpanishOrISODate,
+    shiftCustomDateRangeByMonths
 } from '../../utils/gerencialCalculator';
 
 export default function TableroGerencial() {
@@ -106,28 +107,47 @@ export default function TableroGerencial() {
     }, [currentYearMonth, presetPeriodo]);
 
     // ── 2. Cargar Datos desde Firebase ─────────────────────────────────────────
+    // ⚡ Ventana de consulta: desde el 1er día del mes ANTERIOR (para el informe comparativo)
+    // hasta el último día del mes visible, ampliada si el rango personalizado se sale de ella.
+    // Evita descargar toda la historia (en clientes grandes eran +40.000 documentos).
+    const fetchWindow = useMemo(() => {
+        const { year, month } = currentYearMonth;
+        const pad = (n) => String(n).padStart(2, '0');
+        const prev = new Date(year, month - 1, 1);
+        const lastDay = new Date(year, month + 1, 0).getDate();
+        let startISO = `${prev.getFullYear()}-${pad(prev.getMonth() + 1)}-01`;
+        let endISO = `${year}-${pad(month + 1)}-${pad(lastDay)}`;
+        // Comparación lexicográfica válida para formato ISO YYYY-MM-DD
+        if (/^\d{4}-\d{2}-\d{2}$/.test(startDate) && startDate < startISO) startISO = startDate;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(endDate) && endDate > endISO) endISO = endDate;
+        return { startISO, endISO };
+    }, [currentYearMonth, startDate, endDate]);
+
     const loadData = useCallback(async () => {
         setLoading(true);
         try {
-            const [logs, snapVisitas, empMap, snapSettings] = await Promise.all([
-                getAllAttendanceLogs(),
-                getDocs(collection(db, 'visitas')),
+            const range = { startISO: fetchWindow.startISO, endISO: fetchWindow.endISO };
+            const [logs, visitas, empMap, snapSettings] = await Promise.all([
+                getAllAttendanceLogs(range),
+                getAllVisitLogs(range),
                 getEmployeesMap(),
                 getDoc(doc(db, 'settings', 'employeeFields'))
             ]);
 
             setRawAttendanceLogs(logs || []);
-            setRawVisitas(snapVisitas.docs.map(d => ({ id: d.id, ...d.data() })));
+            setRawVisitas(visitas || []);
             setEmployeesMap(empMap || {});
             if (snapSettings.exists()) {
-                setTimeConfig(snapSettings.data());
+                const cfg = snapSettings.data();
+                setTimeConfig(cfg);
+                setDescontarAlmuerzo(Boolean(cfg.calc_lunch));
             }
         } catch (err) {
             console.error('Error cargando datos para Tablero Gerencial:', err);
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [fetchWindow.startISO, fetchWindow.endISO]);
 
     useEffect(() => {
         loadData();
@@ -168,8 +188,22 @@ export default function TableroGerencial() {
         const pad = (n) => String(n).padStart(2, '0');
         const mStr = pad(prevMonth + 1);
         const lastDay = new Date(prevYear, prevMonth + 1, 0).getDate();
-        const prevStart = `${prevYear}-${mStr}-01`;
-        const prevEnd = `${prevYear}-${mStr}-${pad(lastDay)}`;
+        let prevStart = `${prevYear}-${mStr}-01`;
+        let prevEnd = `${prevYear}-${mStr}-${pad(lastDay)}`;
+
+        if (presetPeriodo === 'q1') {
+            prevStart = `${prevYear}-${mStr}-01`;
+            prevEnd = `${prevYear}-${mStr}-15`;
+        } else if (presetPeriodo === 'q2') {
+            prevStart = `${prevYear}-${mStr}-16`;
+            prevEnd = `${prevYear}-${mStr}-${pad(lastDay)}`;
+        } else if (presetPeriodo === 'custom' && startDate && endDate) {
+            const shifted = shiftCustomDateRangeByMonths(startDate, endDate, -1);
+            if (shifted.startDate && shifted.endDate) {
+                prevStart = shifted.startDate;
+                prevEnd = shifted.endDate;
+            }
+        }
 
         const pairedShifts = pairAttendanceLogs(rawAttendanceLogs);
         const parsedStart = parseSpanishOrISODate(prevStart);
@@ -187,7 +221,13 @@ export default function TableroGerencial() {
 
         const d = new Date(prevYear, prevMonth, 1);
         const name = new Intl.DateTimeFormat('es-CO', { month: 'long', year: 'numeric' }).format(d);
-        const label = name.charAt(0).toUpperCase() + name.slice(1);
+        const label = presetPeriodo === 'custom'
+            ? `${prevStart} a ${prevEnd}`
+            : (presetPeriodo === 'q1'
+                ? `Q1 ${name.charAt(0).toUpperCase() + name.slice(1)}`
+                : presetPeriodo === 'q2'
+                    ? `Q2 ${name.charAt(0).toUpperCase() + name.slice(1)}`
+                    : name.charAt(0).toUpperCase() + name.slice(1));
 
         return {
             ...result,
@@ -195,7 +235,7 @@ export default function TableroGerencial() {
             startDate: prevStart,
             endDate: prevEnd
         };
-    }, [rawAttendanceLogs, rawVisitas, employeesMap, timeConfig, currentYearMonth, descontarAlmuerzo]);
+    }, [rawAttendanceLogs, rawVisitas, employeesMap, timeConfig, currentYearMonth, descontarAlmuerzo, presetPeriodo, startDate, endDate]);
 
     // ── 4. Filtrar Empleados por Texto y Checks de Decisión ────────────────────
     const filteredEmployees = useMemo(() => {
@@ -293,28 +333,15 @@ export default function TableroGerencial() {
                 newMonth = 0;
                 newYear += 1;
             }
-
-            // Si el preset es 'custom', ajustar manualmente startDate y endDate al nuevo mes
-            if (presetPeriodo === 'custom' && startDate && endDate) {
-                const pad = (n) => String(n).padStart(2, '0');
-                const mStr = pad(newMonth + 1);
-                const lastDay = new Date(newYear, newMonth + 1, 0).getDate();
-
-                const partsStart = startDate.split('-');
-                const partsEnd = endDate.split('-');
-                if (partsStart.length === 3 && partsEnd.length === 3) {
-                    const startDay = Math.min(parseInt(partsStart[2], 10) || 1, lastDay);
-                    const endDay = Math.min(parseInt(partsEnd[2], 10) || lastDay, lastDay);
-                    setStartDate(`${newYear}-${mStr}-${pad(startDay)}`);
-                    setEndDate(`${newYear}-${mStr}-${pad(endDay)}`);
-                } else {
-                    setStartDate(`${newYear}-${mStr}-01`);
-                    setEndDate(`${newYear}-${mStr}-${pad(lastDay)}`);
-                }
-            }
-
             return { year: newYear, month: newMonth };
         });
+
+        // Desplazar rangos personalizados (ej. cortes 26->25) conservando cada mes por separado
+        if (presetPeriodo === 'custom' && startDate && endDate) {
+            const shifted = shiftCustomDateRangeByMonths(startDate, endDate, delta);
+            setStartDate(shifted.startDate);
+            setEndDate(shifted.endDate);
+        }
     };
 
     const handlePrevMonth = () => handleShiftMonth(-1);
@@ -450,7 +477,7 @@ export default function TableroGerencial() {
             else if (filtroTexto.trim()) tagFiltro = '_filtrado';
 
             const modoCol = exportAllColumns ? '_completo' : '_vista_actual';
-            const ts = new Date().toISOString().slice(0, 10);
+            const ts = getTodayColombiaISO();
             const filename = `informe_gerencial_${startDate}_a_${endDate}${tagFiltro}${modoCol}_${ts}.xlsx`;
 
             exportToExcelHTML(filename, headers, rows);

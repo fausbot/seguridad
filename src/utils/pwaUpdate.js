@@ -1,4 +1,5 @@
 import { registerSW } from 'virtual:pwa-register';
+import { hasPhase2InFlight } from '../services/offlineStorage';
 
 let updateSWFn = null;
 let isUpdateAvailable = false;
@@ -25,7 +26,7 @@ export function initPwaUpdate() {
     try {
         updateSWFn = registerSW({
             immediate: true,
-            onNeedUpdate() {
+            onNeedRefresh() {
                 console.log('✨ [PWA] Nueva versión disponible en segundo plano.');
                 isUpdateAvailable = true;
                 notifyListeners();
@@ -87,8 +88,17 @@ export function getIsUpdateAvailable() {
  * 3. Recarga la página manteniendo la sesión activa.
  */
 export async function applyPwaUpdate() {
+    // Esperar brevemente si hay una foto subiendo en Fase 2 para evitar abortar la carga activa
+    let waitedMs = 0;
+    while (hasPhase2InFlight() && waitedMs < 6000) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        waitedMs += 300;
+    }
+
     const currentVersion = import.meta.env.VITE_APP_VERSION || '1.0.0';
-    localStorage.setItem('app_version', currentVersion);
+    try {
+        localStorage.setItem('app_version', currentVersion);
+    } catch { /* ignore */ }
 
     if (updateSWFn) {
         try {

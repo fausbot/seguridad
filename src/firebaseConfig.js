@@ -27,7 +27,8 @@ export const functions = getFunctions(app);
 const recaptchaSiteKey = import.meta.env.VITE_RECAPTCHA_SITE_KEY;
 export let appCheckInstance = null;
 
-if (typeof window !== 'undefined' && recaptchaSiteKey) {
+const initAppCheckWhenOnline = () => {
+    if (appCheckInstance || typeof window === 'undefined' || !recaptchaSiteKey) return;
     if (import.meta.env.DEV) {
         // En entorno local (localhost / dev), permite depurar sin generar falsos bloqueos
         self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
@@ -40,6 +41,16 @@ if (typeof window !== 'undefined' && recaptchaSiteKey) {
         console.log("🛡️ [AppCheck] Firebase App Check Enterprise activado en segundo plano.");
     } catch (err) {
         console.warn("🛡️ [AppCheck] Error al inicializar App Check:", err);
+    }
+};
+
+if (typeof window !== 'undefined' && recaptchaSiteKey) {
+    // Diferir inicialización si la PWA abre completamente offline para evitar que
+    // ReCaptchaEnterpriseProvider deje colgada indefinidamente su promesa de carga.
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        initAppCheckWhenOnline();
+    } else {
+        window.addEventListener('online', initAppCheckWhenOnline, { once: true });
     }
 }
 

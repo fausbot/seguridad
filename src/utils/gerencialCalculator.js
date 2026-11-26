@@ -1,6 +1,6 @@
 // src/utils/gerencialCalculator.js
-import { processDetailedDailyReport, parseStringDate } from './timeCalculator';
-import { isSundayOrHoliday } from './colombiaHolidays';
+import { processDetailedDailyReport, parseStringDate, pairAttendanceShifts } from './timeCalculator.js';
+import { isSundayOrHoliday } from './colombiaHolidays.js';
 
 /**
  * Parsea fecha string a Date local (YYYY-MM-DD o DD/MM/YYYY)
@@ -47,30 +47,34 @@ export const pairAttendanceLogs = (attendanceLogs) => {
     const pairedShifts = [];
     Object.keys(byUser).sort().forEach(email => {
         const chronoRecords = byUser[email];
-        let pendingEntry = null;
-
-        chronoRecords.forEach(rec => {
-            if (rec.tipo === 'Entrada') {
-                if (pendingEntry) {
-                    pairedShifts.push({ entry: pendingEntry, exit: null, email });
-                }
-                pendingEntry = rec;
-            } else if (rec.tipo === 'Salida') {
-                if (pendingEntry) {
-                    pairedShifts.push({ entry: pendingEntry, exit: rec, email });
-                    pendingEntry = null;
-                } else {
-                    pairedShifts.push({ entry: null, exit: rec, email });
-                }
-            }
-        });
-
-        if (pendingEntry) {
-            pairedShifts.push({ entry: pendingEntry, exit: null, email });
-        }
+        pairedShifts.push(...pairAttendanceShifts(chronoRecords, email, 20));
     });
 
     return pairedShifts;
+};
+
+/**
+ * Desplaza un rango ISO YYYY-MM-DD N meses conservando el desfase entre startDate y endDate
+ * (ej. corte de nómina 2026-11-26..2026-12-25 -> 2026-12-26..2027-01-25) sin invertir fechas.
+ */
+export const shiftCustomDateRangeByMonths = (startDateISO, endDateISO, deltaMonths) => {
+    const shiftSingleISO = (isoStr, delta) => {
+        if (!isoStr || typeof isoStr !== 'string') return isoStr || '';
+        const parts = isoStr.split('-').map(Number);
+        if (parts.length !== 3 || parts.some(isNaN)) return isoStr;
+        const [origY, origM, origD] = parts;
+        const targetFirst = new Date(origY, (origM - 1) + delta, 1);
+        const targetY = targetFirst.getFullYear();
+        const targetM = targetFirst.getMonth();
+        const lastDay = new Date(targetY, targetM + 1, 0).getDate();
+        const clampedD = Math.min(Math.max(origD, 1), lastDay);
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${targetY}-${pad(targetM + 1)}-${pad(clampedD)}`;
+    };
+    return {
+        startDate: shiftSingleISO(startDateISO, deltaMonths),
+        endDate: shiftSingleISO(endDateISO, deltaMonths)
+    };
 };
 
 /**
@@ -220,10 +224,10 @@ export const computeGerencialDashboardData = ({
     rangeEnd = null,
     applyLunchOverride = true
 }) => {
-    // 1. Configuración efectiva (respetando switch de almuerzo)
+    // 1. Configuración efectiva (respetando switch de almuerzo y default false si calc_lunch no está activo)
     const effectiveTimeConfig = {
         ...timeConfig,
-        calc_lunch: applyLunchOverride ? (timeConfig.calc_lunch !== false) : false
+        calc_lunch: applyLunchOverride ? Boolean(timeConfig.calc_lunch) : false
     };
 
     // 2. Emparejar visitas si vienen crudas
@@ -364,8 +368,9 @@ export const computeGerencialDashboardData = ({
 
         if (day.visitasExcel && day.visitasExcel.length > 0) {
             day.visitasExcel.forEach(v => {
-                if (v.nombreCliente && !dDet.visitasLista.includes(v.nombreCliente)) {
-                    dDet.visitasLista.push(v.nombreCliente);
+                const nomCli = v.cliente || v.nombreCliente;
+                if (nomCli && !dDet.visitasLista.includes(nomCli)) {
+                    dDet.visitasLista.push(nomCli);
                 }
             });
         }
@@ -436,6 +441,7 @@ export const computeGerencialDashboardData = ({
     let totalTraslado = 0;
     let totalServicio = 0;
     let totalVisitas = 0;
+    let totalAlmuerzo = 0;
     let totalDiurnas = 0;
     let totalNocturnas = 0;
     let totalDomDiurnas = 0;
@@ -447,6 +453,7 @@ export const computeGerencialDashboardData = ({
         totalTraslado += e.horasTraslado;
         totalServicio += e.horasServicio;
         totalVisitas += e.totalVisitas;
+        totalAlmuerzo += e.horasAlmuerzo || 0;
         totalDiurnas += e.diurnas;
         totalNocturnas += e.nocturnas;
         totalDomDiurnas += e.domDiurnas;
@@ -468,6 +475,7 @@ export const computeGerencialDashboardData = ({
         totalTraslado,
         totalServicio,
         totalVisitas,
+        totalAlmuerzo: parseFloat(totalAlmuerzo.toFixed(2)),
         totalDiurnas: parseFloat(totalDiurnas.toFixed(2)),
         totalNocturnas: parseFloat(totalNocturnas.toFixed(2)),
         totalDomDiurnas: parseFloat(totalDomDiurnas.toFixed(2)),

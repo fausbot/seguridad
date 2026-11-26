@@ -125,10 +125,11 @@ test.describe('Bot Empleado E2E - Celular Simulado (Android 390x844)', () => {
 
         pending = await readPendingOfflineRecords(page);
         expect(pending.length).toBe(4);
-        expect(pending[2].metadata.tipo).toBe('Salida');
-        expect(pending[2].metadata.applyLunch).toBe(true);
-        expect(pending[3].metadata.tipo).toBe('Salida Cliente');
-        expect(pending[3].metadata.isAutoExit).toBe(true);
+        // Orden cronológico estricto en FIFO: el auto-cierre de visita ocurre antes de la Salida del turno
+        expect(pending[2].metadata.tipo).toBe('Salida Cliente');
+        expect(pending[2].metadata.isAutoExit).toBe(true);
+        expect(pending[3].metadata.tipo).toBe('Salida');
+        expect(pending[3].metadata.applyLunch).toBe(true);
 
         // 4) Cerrar la app por completo y reabrir en una pestaña nueva aún sin internet
         await page.close();

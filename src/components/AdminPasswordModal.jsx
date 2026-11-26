@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useId } from 'react';
 import { X, Lock, Loader2, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { auth, functions } from '../firebaseConfig';
@@ -6,6 +6,7 @@ import { signInWithCustomToken } from 'firebase/auth';
 import { httpsCallable } from 'firebase/functions';
 
 export default function AdminPasswordModal({ isOpen, onClose, onSuccess, target }) {
+    const inputId = useId();
     const [password, setPassword] = useState('');
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
@@ -39,10 +40,22 @@ export default function AdminPasswordModal({ isOpen, onClose, onSuccess, target 
                     } catch (refreshErr) {
                         console.warn("⚠️ [AdminPasswordModal] Error recargando token:", refreshErr);
                     }
+                } else if (result.data.fallback && auth.currentUser) {
+                    try {
+                        const tokenRes = await auth.currentUser.getIdTokenResult(true);
+                        if (!tokenRes?.claims?.admin) {
+                            setError('No se pudo asignar el permiso de Administrador en la sesión actual. Cierra sesión de empleado e ingresa como Administrador.');
+                            return;
+                        }
+                    } catch {
+                        setError('No se pudo verificar el permiso de Administrador. Reintenta.');
+                        return;
+                    }
                 }
 
-                // 2. Otorgar acceso administrativo SOLO a la ruta destino solicitada
-                grantAccess(target);
+                // 2. Otorgar acceso administrativo SOLO a la ruta destino solicitada y derivar llave AES única de empresa en RAM
+                const vaultSecret = typeof result.data.vaultKey === 'string' ? result.data.vaultKey : '';
+                await grantAccess(target, vaultSecret);
                 onSuccess();
                 setPassword('');
                 onClose();
@@ -85,8 +98,8 @@ export default function AdminPasswordModal({ isOpen, onClose, onSuccess, target 
                             <input
                                 type="text"
                                 style={{ WebkitTextSecurity: showPassword ? 'none' : 'disc' }}
-                                name={`key_${Math.random().toString(36).substring(7)}`}
-                                id={`key_${Math.random().toString(36).substring(7)}`}
+                                name={`key_${inputId}`}
+                                id={`key_${inputId}`}
                                 autoComplete="off"
                                 spellCheck="false"
                                 autoCorrect="off"

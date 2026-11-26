@@ -7,6 +7,10 @@ import {
     clipShiftToDateRange,
     processDetailedDailyReport
 } from '../../src/utils/timeCalculator.js';
+import {
+    pairAttendanceLogs,
+    shiftCustomDateRangeByMonths
+} from '../../src/utils/gerencialCalculator.js';
 
 describe('Bot Katherin 02 - Cortes de nómina (26-25), turnos nocturnos y tope 20h', () => {
     test('Corte 25/11 23:59:59 -> 26/11: un turno nocturno 25/11 21:00 a 26/11 06:00 no se duplica entre períodos', () => {
@@ -94,6 +98,24 @@ describe('Bot Katherin 02 - Cortes de nómina (26-25), turnos nocturnos y tope 2
         assert.equal(shifts[0].exit, null);
         assert.equal(shifts[1].entry, null);
         assert.ok(shifts[2].entry && shifts[2].exit);
+    });
+
+    test('Tablero Gerencial aplica tope de 20h y desplaza cortes 26-25 incluso en cambio de año 2026->2027', () => {
+        const logs = [
+            { usuario: 'op@tkc.com', tipo: 'Entrada', fecha: '20/11/2026', hora: '07:00:00' },
+            { usuario: 'op@tkc.com', tipo: 'Salida', fecha: '22/11/2026', hora: '14:00:00' }
+        ];
+        const paired = pairAttendanceLogs(logs);
+        assert.equal(paired.length, 2, 'gerencialCalculator debe romper turnos > 20h igual que /informes');
+
+        const nextCut = shiftCustomDateRangeByMonths('2026-11-26', '2026-12-25', 1);
+        assert.deepEqual(nextCut, { startDate: '2026-12-26', endDate: '2027-01-25' });
+
+        const backCut = shiftCustomDateRangeByMonths('2026-12-26', '2027-01-25', -1);
+        assert.deepEqual(backCut, { startDate: '2026-11-26', endDate: '2026-12-25' });
+
+        const febClamp = shiftCustomDateRangeByMonths('2026-01-31', '2026-01-31', 1);
+        assert.deepEqual(febClamp, { startDate: '2026-02-28', endDate: '2026-02-28' });
     });
 });
 

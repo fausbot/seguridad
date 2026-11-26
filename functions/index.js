@@ -22,23 +22,36 @@ function todayBogota() {
 
 function decodeLicenseServer(token) {
     try {
-        if (token.startsWith("CF2.")) {
-            const parts = token.slice(4).split(".");
+        if (!token || typeof token !== "string") return null;
+        const clean = token.trim();
+        if (clean.startsWith("CF2.")) {
+            const parts = clean.slice(4).split(".");
             if (parts.length !== 2) return null;
             const [bodyB64, sigB64] = parts;
             const ok = nodeCrypto.verify(null, Buffer.from(bodyB64, "ascii"), LICENSE_PUBLIC_KEY, Buffer.from(sigB64, "base64url"));
-            if (!ok) return null;
+            if (!ok) {
+                console.warn("[Licencia CF2] Firma criptográfica Ed25519 inválida.");
+                return null;
+            }
             const payload = JSON.parse(Buffer.from(bodyB64, "base64url").toString("utf8"));
-            const currentProject = process.env.GCLOUD_PROJECT || process.env.GCP_PROJECT;
-            if (payload.projectId && currentProject && payload.projectId !== currentProject) return null;
+            const currentProject = process.env.GCLOUD_PROJECT || 
+                                   process.env.GCP_PROJECT || 
+                                   (process.env.FIREBASE_CONFIG ? JSON.parse(process.env.FIREBASE_CONFIG).projectId : null) || 
+                                   (admin.apps?.length > 0 && admin.app().options.projectId ? admin.app().options.projectId : null);
+
+            if (payload.projectId && currentProject && payload.projectId !== currentProject) {
+                console.warn(`[Licencia CF2] El proyecto del token (${payload.projectId}) no coincide con el servidor (${currentProject}).`);
+                return null;
+            }
             return payload;
         }
         // Legado AES (compatibilidad temporal)
         const CryptoJS = require("crypto-js");
         const SECRET_KEY = process.env.LICENSE_SECRET_KEY || "ZAPATO_ROJO_MASTER_KEY_2026";
-        const decrypted = CryptoJS.AES.decrypt(token, SECRET_KEY).toString(CryptoJS.enc.Utf8);
+        const decrypted = CryptoJS.AES.decrypt(clean, SECRET_KEY).toString(CryptoJS.enc.Utf8);
         return decrypted ? JSON.parse(decrypted) : null;
     } catch (e) {
+        console.error("Error decodificando licencia en servidor:", e.message);
         return null;
     }
 }
@@ -50,13 +63,15 @@ function decodeLicenseServer(token) {
 exports.getUsersList = functionsV1.https.onCall(async (data, context) => {
     try {
         const listUsersResult = await admin.auth().listUsers(1000);
-        const users = listUsersResult.users.map(user => ({
-            uid: user.uid,
-            email: user.email,
-            displayName: user.displayName || '',
-            creationTime: user.metadata.creationTime,
-            lastSignInTime: user.metadata.lastSignInTime
-        }));
+        const users = listUsersResult.users
+            .filter(user => user.uid !== 'admin_session_user' && user.email !== 'admin@controlface.internal')
+            .map(user => ({
+                uid: user.uid,
+                email: user.email,
+                displayName: user.displayName || '',
+                creationTime: user.metadata.creationTime,
+                lastSignInTime: user.metadata.lastSignInTime
+            }));
 
         return { users };
     } catch (error) {
@@ -121,6 +136,30 @@ exports.deleteUser = functionsV1.https.onCall(async (data, context) => {
     }
 });
 
+async function getOrCreateVaultMasterSecret(db, configRef, existingData) {
+    if (existingData && typeof existingData.vaultMasterSecret === "string" && existingData.vaultMasterSecret.length >= 32) {
+        return existingData.vaultMasterSecret;
+    }
+    try {
+        return await db.runTransaction(async (tx) => {
+            const snap = await tx.get(configRef);
+            const data = snap.exists ? snap.data() : {};
+            if (data && typeof data.vaultMasterSecret === "string" && data.vaultMasterSecret.length >= 32) {
+                return data.vaultMasterSecret;
+            }
+            const generated = nodeCrypto.randomBytes(32).toString("hex");
+            tx.set(configRef, {
+                vaultMasterSecret: generated,
+                vaultMasterSecretCreatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            }, { merge: true });
+            return generated;
+        });
+    } catch (err) {
+        console.warn("⚠️ [verifyAdminPassword] Error asegurando vaultMasterSecret:", err);
+        return null;
+    }
+}
+
 /**
  * Función para verificar la contraseña de administrador de manera segura.
  * Usa bcrypt para comparar contraseñas hasheadas.
@@ -168,22 +207,25 @@ exports.verifyAdminPassword = functionsV1.https.onCall(async (data, context) => 
         // --- LÓGICA DE BOOTSTRAP (PRIMER INICIO) ---
         if (!storedPassword) {
             if (password.trim() === BOOTSTRAP_PASSWORD) {
+                const vaultKey = await getOrCreateVaultMasterSecret(db, configRef, configData);
                 try {
                     if (context.auth && context.auth.uid) {
+                        const userRec = await admin.auth().getUser(context.auth.uid);
+                        const existingClaims = userRec.customClaims || {};
                         await admin.auth().setCustomUserClaims(context.auth.uid, {
-                            ...(context.auth.token || {}),
+                            ...existingClaims,
                             admin: true
                         });
                         console.log(`🛡️ [verifyAdminPassword-Bootstrap] Claim admin:true asignado a UID: ${context.auth.uid}`);
-                        return { success: true, hasClaims: true };
+                        return { success: true, hasClaims: true, ...(vaultKey ? { vaultKey } : {}) };
                     } else {
                         const customToken = await admin.auth().createCustomToken("admin_session_user", { admin: true });
                         console.log("🛡️ [verifyAdminPassword-Bootstrap] Custom token firmado generado.");
-                        return { success: true, customToken };
+                        return { success: true, customToken, ...(vaultKey ? { vaultKey } : {}) };
                     }
                 } catch (bErr) {
                     console.error("⚠️ [verifyAdminPassword-Bootstrap] Advertencia en token:", bErr);
-                    return { success: true, fallback: true };
+                    return { success: true, fallback: true, ...(vaultKey ? { vaultKey } : {}) };
                 }
             }
             return { success: false, error: "No hay clave configurada. Use la clave maestra de primer inicio." };
@@ -203,15 +245,19 @@ exports.verifyAdminPassword = functionsV1.https.onCall(async (data, context) => 
             return { success: false, error: "Contraseña incorrecta." };
         }
 
+        const vaultKey = await getOrCreateVaultMasterSecret(db, configRef, configData);
+
         // Si la contraseña es válida, generar credenciales oficiales de Admin para Firebase Auth
         try {
             if (context.auth && context.auth.uid) {
+                const userRec = await admin.auth().getUser(context.auth.uid);
+                const existingClaims = userRec.customClaims || {};
                 await admin.auth().setCustomUserClaims(context.auth.uid, {
-                    ...(context.auth.token || {}),
+                    ...existingClaims,
                     admin: true
                 });
                 console.log(`🛡️ [verifyAdminPassword] Claim admin:true asignado a UID: ${context.auth.uid}`);
-                return { success: true, hasClaims: true };
+                return { success: true, hasClaims: true, ...(vaultKey ? { vaultKey } : {}) };
             } else {
                 try {
                     await admin.auth().getUser("admin_session_user");
@@ -226,13 +272,13 @@ exports.verifyAdminPassword = functionsV1.https.onCall(async (data, context) => 
                 }
                 const customToken = await admin.auth().createCustomToken("admin_session_user", { admin: true });
                 console.log("🛡️ [verifyAdminPassword] Custom token firmado generado exitosamente.");
-                return { success: true, customToken };
+                return { success: true, customToken, ...(vaultKey ? { vaultKey } : {}) };
             }
         } catch (tokenErr) {
             console.error("⚠️ [verifyAdminPassword] Advertencia al generar credenciales admin:", tokenErr);
             // Salvaguarda: Si hay retardo de IAM o no se puede firmar el token,
             // garantizar que el administrador no quede bloqueado de sus pantallas.
-            return { success: true, fallback: true };
+            return { success: true, fallback: true, ...(vaultKey ? { vaultKey } : {}) };
         }
 
     } catch (error) {
@@ -429,6 +475,10 @@ exports.createEmployeeSecure = functionsV1.https.onCall(async (data, context) =>
     } catch (error) {
         console.error("Error en createEmployeeSecure:", error);
 
+        if (error instanceof functionsV1.https.HttpsError) {
+            throw error;
+        }
+
         if (error.code === 'auth/email-already-exists') {
             throw new functionsV1.https.HttpsError("already-exists", "El correo ya está registrado.");
         }
@@ -508,6 +558,16 @@ exports.scheduledPhantomCleanup = functionsV1.pubsub.schedule('0 0 1 * *')
         }
         if (batchIncCount > 0) {
             await batchInc.commit();
+        }
+
+        if (deletedIncidents > 0) {
+            const nowMs = Date.now();
+            await db.collection('settings').doc('employeeFields').set({
+                _vSyncAt: admin.firestore.FieldValue.serverTimestamp(),
+                _vSyncMs: nowMs,
+                _vSyncToken: `${nowMs}_ghost_cleanup`,
+                _vSyncReason: 'scheduled_ghost_cleanup'
+            }, { merge: true }).catch(() => {});
         }
 
         console.log(`✅ Limpieza Fantasma finalizada. Fotos huérfanas borradas: ${deletedFotos}. Novedades huérfanas borradas: ${deletedIncidents}.`);
@@ -629,7 +689,8 @@ exports.updateEmployeeSecure = functionsV1.https.onCall(async (data, context) =>
 
     } catch (error) {
         console.error("Error en updateEmployeeSecure:", error);
-        if (error.code === 'functions/permission-denied') throw error;
+        if (error instanceof functionsV1.https.HttpsError) throw error;
+        if (error.code === 'permission-denied' || error.code === 'functions/permission-denied') throw error;
         throw new functionsV1.https.HttpsError("internal", "Error al actualizar empleado: " + error.message);
     }
 });

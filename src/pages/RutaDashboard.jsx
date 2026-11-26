@@ -12,6 +12,7 @@ import { acquireVariableCamera, releaseCamera, getCameraErrorInfo } from '../uti
 import UpdateBadge from '../components/common/UpdateBadge';
 import { getReliableLocation, MAX_FEED_ARRIVAL_ACCURACY } from '../utils/getReliableLocation';
 import { resilientSetDoc, resilientBatchSet } from '../services/resilientFirestore';
+import { safeLocalSet, safeLocalRemove } from '../utils/safeStorage';
 
 export default function RutaDashboard() {
     const { currentUser, isOfflineUser, attemptAutoOnlineAuth } = useAuth();
@@ -29,6 +30,8 @@ export default function RutaDashboard() {
     const isSavingRef = useRef(false);
     const isCapturingRef = useRef(false);
     const isStartingCameraRef = useRef(false);
+    const lastStatusCheckRef = useRef(0);
+    const checkVisitStatusRef = useRef(null);
 
     const [allowedActions, setAllowedActions] = useState({ entry: true, exit: false });
     const [hasActiveShift, setHasActiveShift] = useState(false); // DEFAULT FALSE para evitar turnos huerfanos (loophole)
@@ -113,6 +116,7 @@ export default function RutaDashboard() {
         }
 
         const checkVisitStatus = async () => {
+            lastStatusCheckRef.current = Date.now();
             if (!currentUser) return;
             setIsLoadingShift(true);
             
@@ -378,6 +382,7 @@ export default function RutaDashboard() {
             }
         };
         
+        checkVisitStatusRef.current = checkVisitStatus;
         checkVisitStatus();
 
         const bgWatchIds = bgWatchIdsRef.current;
@@ -431,6 +436,7 @@ export default function RutaDashboard() {
     useEffect(() => {
         if (step === 'camera' && videoRef.current && streamRef.current) {
             videoRef.current.srcObject = streamRef.current;
+            videoRef.current.play().catch(() => {});
         }
         // Nota: NO detenemos watchPositionIdRef.current al cambiar de paso para que el receptor GPS
         // mantenga la sincronización de satélites en segundo plano continuamente.
@@ -454,12 +460,14 @@ export default function RutaDashboard() {
         modeRef.current = null;
     }, [stopCamera]);
 
-    // Liberar cámara al mandar la app a segundo plano (soluciona cámara ocupada)
+    // Liberar cámara al mandar la app a segundo plano y refrescar estado de turno al volver tras >5 min
     useEffect(() => {
         const handleVisibilityChange = () => {
-            if (document.hidden && step === 'camera') {
+            if (document.hidden && (step === 'camera' || streamRef.current)) {
                 console.log("App en segundo plano, liberando dispositivo de cámara...");
                 handleCancelCamera();
+            } else if (!document.hidden && step === 'idle' && (Date.now() - lastStatusCheckRef.current > 5 * 60 * 1000)) {
+                checkVisitStatusRef.current?.();
             }
         };
         document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -510,6 +518,9 @@ export default function RutaDashboard() {
         try {
             const video = videoRef.current;
             const canvas = canvasRef.current;
+            if (!video || !canvas || video.videoWidth === 0 || video.videoHeight === 0) {
+                throw new Error("Cámara cargando frames aún. Espera un segundo e intenta nuevamente.");
+            }
             const targetRatio = 3 / 4;
             const videoRatio = video.videoWidth / video.videoHeight;
             
@@ -533,9 +544,14 @@ export default function RutaDashboard() {
             const context = canvas.getContext('2d');
             context.drawImage(video, offsetX, offsetY, drawWidth, drawHeight, 0, 0, drawWidth, drawHeight);
             const imageSrc = canvas.toDataURL('image/jpeg', 0.8);
+            if (!imageSrc || imageSrc === 'data:,') {
+                throw new Error("No se pudo capturar la imagen de la cámara.");
+            }
 
             // ⏱️ Registramos el instante EXACTO de captura ANTES de cualquier llamada asíncrona.
             const captureInstant = new Date();
+            // Liberar hardware de cámara antes de la espera de GPS/geocodificación
+            stopCamera();
 
             setStatusMessage('Obteniendo ubicación...');
             setStep('processing');
@@ -780,12 +796,15 @@ export default function RutaDashboard() {
                     navigator.geolocation.clearWatch(watchId);
                     bgWatchIdsRef.current.delete(watchId);
 
-                    // 1. Persistir como última posición válida
-                    localStorage.setItem('lastKnownGps', JSON.stringify({
-                        latitude,
-                        longitude,
-                        timestamp: Date.now()
-                    }));
+                    // 1. Persistir como última posición válida solo si tiene precisión satelital útil
+                    if (typeof accuracy === 'number' && accuracy <= MAX_FEED_ARRIVAL_ACCURACY) {
+                        safeLocalSet('lastKnownGps', JSON.stringify({
+                            latitude,
+                            longitude,
+                            accuracy,
+                            timestamp: Date.now()
+                        }));
+                    }
 
                     // 2. Si hay documentos Online en Firestore, resolver dirección y actualizar con fallback REST
                     if (onlineTargets.length > 0 && navigator.onLine) {
@@ -923,11 +942,11 @@ export default function RutaDashboard() {
                     console.warn("⚠️ [Ruta] No se pudo pre-guardar respaldo WAL de foto:", walErr);
                 }
 
+                if (walRecordId !== null) markPhase2InFlight(walRecordId);
                 if (pendingBefore > 0) {
                     console.log(`📋 [Ruta Sync] Hay ${pendingBefore} registro(s) previo(s) en cola; drenando en segundo plano sin bloquear la foto actual.`);
                     window.dispatchEvent(new CustomEvent('cf_trigger_sync'));
                 }
-                if (walRecordId !== null) markPhase2InFlight(walRecordId);
                 (async () => {
                         try {
                             if (!navigator.onLine) {
@@ -1002,6 +1021,9 @@ export default function RutaDashboard() {
                             ]);
 
                             if (uploadedUrl) {
+                                if (walRecordId !== null) {
+                                    await updateOfflineRecord(walRecordId, { uploadedPhotoURL: uploadedUrl }).catch(() => {});
+                                }
                                 const photoUpdates = {
                                     fotoURL: uploadedUrl,
                                     photoPending: false,
@@ -1112,24 +1134,24 @@ export default function RutaDashboard() {
 
             if (mode === 'Llegada Cliente') {
                 setAllowedActions({ entry: false, exit: true });
-                localStorage.setItem(`lastRutaType_${_normRuta}`, 'Llegada Cliente');
-                localStorage.setItem(`lastRutaTime_${_normRuta}`, nowMsStr);
+                safeLocalSet(`lastRutaType_${_normRuta}`, 'Llegada Cliente');
+                safeLocalSet(`lastRutaTime_${_normRuta}`, nowMsStr);
                 if (_rawRuta !== _normRuta) {
-                    localStorage.setItem(`lastRutaType_${_rawRuta}`, 'Llegada Cliente');
-                    localStorage.setItem(`lastRutaTime_${_rawRuta}`, nowMsStr);
+                    safeLocalSet(`lastRutaType_${_rawRuta}`, 'Llegada Cliente');
+                    safeLocalSet(`lastRutaTime_${_rawRuta}`, nowMsStr);
                 }
-                localStorage.setItem(`lastRutaLocation_${_normRuta}`, capturedData.metadata.localidad || 'Cliente');
-                if (_rawRuta !== _normRuta) localStorage.setItem(`lastRutaLocation_${_rawRuta}`, capturedData.metadata.localidad || 'Cliente');
+                safeLocalSet(`lastRutaLocation_${_normRuta}`, capturedData.metadata.localidad || 'Cliente');
+                if (_rawRuta !== _normRuta) safeLocalSet(`lastRutaLocation_${_rawRuta}`, capturedData.metadata.localidad || 'Cliente');
             } else {
                 setAllowedActions({ entry: true, exit: false });
-                localStorage.setItem(`lastRutaType_${_normRuta}`, 'Salida Cliente');
-                localStorage.setItem(`lastRutaTime_${_normRuta}`, nowMsStr);
+                safeLocalSet(`lastRutaType_${_normRuta}`, 'Salida Cliente');
+                safeLocalSet(`lastRutaTime_${_normRuta}`, nowMsStr);
                 if (_rawRuta !== _normRuta) {
-                    localStorage.setItem(`lastRutaType_${_rawRuta}`, 'Salida Cliente');
-                    localStorage.setItem(`lastRutaTime_${_rawRuta}`, nowMsStr);
+                    safeLocalSet(`lastRutaType_${_rawRuta}`, 'Salida Cliente');
+                    safeLocalSet(`lastRutaTime_${_rawRuta}`, nowMsStr);
                 }
-                localStorage.removeItem(`lastRutaLocation_${_normRuta}`);
-                if (_rawRuta !== _normRuta) localStorage.removeItem(`lastRutaLocation_${_rawRuta}`);
+                safeLocalRemove(`lastRutaLocation_${_normRuta}`);
+                if (_rawRuta !== _normRuta) safeLocalRemove(`lastRutaLocation_${_rawRuta}`);
             }
 
         } catch (error) {
@@ -1256,18 +1278,10 @@ export default function RutaDashboard() {
                                 <div className="flex gap-3 mt-1">
                                     {cameraError.canRetry && (
                                         <button
-                                            onClick={async () => {
+                                            onClick={() => {
                                                 if (cameraError?.type === 'busy' && navigator.onLine) {
                                                     if (pendingMode) sessionStorage.setItem('pendingRutaMode', pendingMode);
-                                                    if ('serviceWorker' in navigator) {
-                                                        try {
-                                                            const registrations = await navigator.serviceWorker.getRegistrations();
-                                                            for (let registration of registrations) {
-                                                                await registration.unregister();
-                                                            }
-                                                        } catch { /* ignore */ }
-                                                    }
-                                                    window.location.reload(true);
+                                                    window.location.reload();
                                                 } else {
                                                     setCameraError(null);
                                                     if (pendingMode) handleStartAction(pendingMode);

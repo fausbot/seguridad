@@ -34,9 +34,9 @@ const LoadingFallback = () => (
 );
 
 function App() {
-  const { currentUser } = useAuth();
+  const { currentUser, isVerifyingLogin } = useAuth();
   // Evitar que el usuario técnico de sesión admin (admin@controlface.internal) sea redirigido a /dashboard
-  const isEmployee = currentUser && !currentUser.email?.includes('admin_session_user') && !currentUser.email?.includes('@controlface.internal');
+  const isEmployee = currentUser && !currentUser.email?.includes('admin_session_user') && !currentUser.email?.includes('@controlface.internal') && !isVerifyingLogin;
 
   return (
     <Suspense fallback={<LoadingFallback />}>

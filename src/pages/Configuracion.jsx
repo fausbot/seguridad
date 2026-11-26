@@ -5,7 +5,6 @@ import { Settings, Lock, Save, CheckSquare, Square, Loader2, LogIn, LogOut, Tria
 import { useAuth } from '../contexts/AuthContext';
 import { doc, getDoc, setDoc, updateDoc, collection, getDocs, query, where } from 'firebase/firestore';
 import { db } from '../firebaseConfig';
-import CryptoJS from 'crypto-js';
 import { fetchLicenseStatus, applyNewLicenseToken } from '../services/licenseService';
 
 import { syncDatabaseWithStorage } from '../services/storageService';
@@ -51,6 +50,8 @@ const FIELD_GROUPS = [
     {
         group: '3. Formación y Perfil Profesional',
         fields: [
+            { key: 'cargo', label: 'Cargo o posición' },
+            { key: 'departamento', label: 'Departamento / Área' },
             { key: 'nivelEducativo', label: 'Nivel educativo' },
             { key: 'idiomas', label: 'Idiomas y nivel' },
         ],
@@ -89,6 +90,7 @@ const DEFAULT_CONFIG = {
     // defaults seguridad
     security_liveness: false, // 🔒 Por defecto desactivado (verificación de rostro directa)
     security_faceRecognition: true,
+    security_requireFullFace: false, // 🔒 Por defecto desactivado (permite fotos con casco)
     security_faceThreshold: 0.63,
     // camara para modo visitas
     ruta_camera_facing: 'environment',
@@ -127,36 +129,39 @@ export default function Configuracion() {
             navigate('/login');
             return;
         }
+        const loadConfig = async () => {
+            try {
+                const snap = await getDoc(doc(db, 'settings', 'employeeFields'));
+                if (snap.exists()) {
+                    const rawData = snap.data();
+                    // Limpiar claves internas del sistema (_vSync*, _recentDeleted*) para no sobrescribirlas al guardar
+                    const cleanData = Object.fromEntries(
+                        Object.entries(rawData).filter(([k]) => !k.startsWith('_'))
+                    );
+                    setConfig(prev => ({ ...prev, ...cleanData }));
+                    setRutaToken(rawData.ruta_token || null); // cargar el token de contraseña
+                    try {
+                        localStorage.setItem('company_storageSettings', JSON.stringify(cleanData));
+                    } catch { /* ignorar error de almacenamiento */ }
+                } else {
+                    await setDoc(doc(db, 'settings', 'employeeFields'), DEFAULT_CONFIG, { merge: true });
+                    try {
+                        localStorage.setItem('company_storageSettings', JSON.stringify(DEFAULT_CONFIG));
+                    } catch { /* ignorar error de almacenamiento */ }
+                }
+
+                // Cargar estado de la Licencia
+                const licData = await fetchLicenseStatus();
+                setLicenseStatus(licData);
+
+            } catch (err) {
+                console.error('Error cargando configuración:', err);
+            } finally {
+                setLoading(false);
+            }
+        };
         loadConfig();
     }, [adminAccess, navigate]);
-
-    const loadConfig = async () => {
-        try {
-            const snap = await getDoc(doc(db, 'settings', 'employeeFields'));
-            if (snap.exists()) {
-                const data = snap.data();
-                setConfig(prev => ({ ...prev, ...data }));
-                setRutaToken(data.ruta_token || null); // cargar el token de contraseña
-                try {
-                    localStorage.setItem('company_storageSettings', JSON.stringify(data));
-                } catch (e) {}
-            } else {
-                await setDoc(doc(db, 'settings', 'employeeFields'), DEFAULT_CONFIG);
-                try {
-                    localStorage.setItem('company_storageSettings', JSON.stringify(DEFAULT_CONFIG));
-                } catch (e) {}
-            }
-
-            // Cargar estado de la Licencia
-            const licData = await fetchLicenseStatus();
-            setLicenseStatus(licData);
-
-        } catch (err) {
-            console.error('Error cargando configuración:', err);
-        } finally {
-            setLoading(false);
-        }
-    };
 
     const toggle = (key) => {
         setConfig(prev => ({ ...prev, [key]: !prev[key] }));
@@ -201,12 +206,16 @@ export default function Configuracion() {
     const saveConfig = async () => {
         setSaving(true);
         try {
-            // Excluir ruta_token del objeto de config normal (se guarda por separado)
-            const { ruta_token, ...configToSave } = config;
-            await setDoc(doc(db, 'settings', 'employeeFields'), { ...configToSave, ruta_token: rutaToken });
+            // Excluir ruta_token y claves internas del sistema (_vSync*, _recentDeleted*) para evitar regresiones multi-PC
+            const configToSave = { ...config };
+            delete configToSave.ruta_token;
+            Object.keys(configToSave).forEach((k) => {
+                if (k.startsWith('_')) delete configToSave[k];
+            });
+            await setDoc(doc(db, 'settings', 'employeeFields'), { ...configToSave, ruta_token: rutaToken }, { merge: true });
             try {
                 localStorage.setItem('company_storageSettings', JSON.stringify({ ...configToSave, ruta_token: rutaToken }));
-            } catch (e) {}
+            } catch { /* ignorar error de almacenamiento */ }
             setSavedOk(true);
             setTimeout(() => setSavedOk(false), 3000);
         } catch (err) {
@@ -295,12 +304,7 @@ export default function Configuracion() {
         }
     };
 
-    // Generar firma digital inalterable
-    const generateVerificationHash = (email, dateStr) => {
-        const secret = "ControlFaceSecureAcceptanceSalt";
-        return CryptoJS.SHA256(`${email}-${dateStr || ''}-${secret}`).toString(CryptoJS.enc.Hex).toUpperCase();
-    };
-
+    
     const handleGenerateCertificatePDF = async () => {
         setPdfError('');
         setGeneratingPDF(true);
@@ -331,6 +335,10 @@ export default function Configuracion() {
                     return nameA.localeCompare(nameB);
                 });
 
+                for (const emp of emps) {
+                    const extra = { ...emp, ...(emp.extraFields || {}) };
+                    emp._signatureHash = (await hashPassword(`${emp.email}-${extra.fechaAceptacionPolitica || ''}-ControlFaceSecureAcceptanceSalt`)).toUpperCase();
+                }
                 setPrintEmployees(emps);
             } else {
                 // Generar para un empleado específico
@@ -362,7 +370,9 @@ export default function Configuracion() {
                     throw new Error(`El empleado "${emailToUse}" aún no ha aceptado la política de tratamiento de datos.`);
                 }
 
-                setPrintEmployees([{ id, ...docData }]);
+                const extra = { ...docData, ...(docData.extraFields || {}) };
+                const _signatureHash = (await hashPassword(`${emailToUse}-${extra.fechaAceptacionPolitica || ''}-ControlFaceSecureAcceptanceSalt`)).toUpperCase();
+                setPrintEmployees([{ id, _signatureHash, ...docData }]);
             }
         } catch (err) {
             console.error("Error al generar soporte PDF:", err);
@@ -989,7 +999,31 @@ export default function Configuracion() {
                             <p className="text-xs text-purple-700 opacity-80 leading-tight">
                                 {config.security_faceRecognition !== false
                                     ? "Activo: Compara el rostro con la foto registrada para evitar suplantación."
-                                    : "⚠️ Inactive: Solo verifica que haya un rostro presente."}
+                                    : "⚠️ Inactivo: No valida coincidencia de identidad biométrica (permite marcaciones rápidas)."}
+                            </p>
+                        </div>
+
+                        {/* REQUIRE FULL FACE / CASCO */}
+                        <div className="space-y-3 bg-amber-50 p-4 rounded-xl border border-amber-100">
+                            <h3 className="font-bold text-amber-800">Rostro Descubierto Obligatorio (Prohibir Casco)</h3>
+                            <button
+                                onClick={() => toggle('security_requireFullFace')}
+                                className={`w-full flex items-center justify-between px-4 py-3 rounded-lg border-2 text-left transition font-medium text-sm
+                                    ${config.security_requireFullFace === true
+                                        ? 'border-amber-500 bg-white text-amber-900'
+                                        : 'border-gray-300 bg-gray-100 text-gray-400 opacity-60'}`}
+                            >
+                                <span className="flex items-center gap-2">
+                                    {config.security_requireFullFace === true
+                                        ? <CheckSquare size={20} className="text-amber-600" />
+                                        : <Square size={20} />}
+                                    Exigir rostro descubierto completo
+                                </span>
+                            </button>
+                            <p className="text-xs text-amber-800 opacity-80 leading-tight">
+                                {config.security_requireFullFace === true
+                                    ? "Activo: Bloquea la marcación si no se detecta el rostro descubierto (prohíbe casco cerrado o tapabocas)."
+                                    : "⚠️ Inactivo: Permite tomar la foto con casco de moto o accesorios de ruta (Recomendado para personal motorizado o en campo)."}
                             </p>
                         </div>
 
@@ -1376,7 +1410,7 @@ export default function Configuracion() {
                               })
                             : 'No registrada';
 
-                        const signatureHash = generateVerificationHash(emp.email, extra.fechaAceptacionPolitica);
+                        const signatureHash = emp._signatureHash || '';
 
                         return (
                             <div key={emp.id || emp.email} className="certificate-page">

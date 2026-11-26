@@ -350,6 +350,22 @@ export const markDocIdsDeletedInCloud = async (docIds = []) => {
     }
 };
 
+export const markDeletedRangeInCloud = async (startMs, endMs) => {
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return;
+    try {
+        const cfgRef = doc(db, 'settings', 'employeeFields');
+        const snap = await getDoc(cfgRef);
+        const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        const prev = snap.exists() && Array.isArray(snap.data()?._recentDeletedRanges)
+            ? snap.data()._recentDeletedRanges.filter(r => r && (r.deletedAt || 0) >= sevenDaysAgo)
+            : [];
+        const next = [{ startMs, endMs, deletedAt: Date.now() }, ...prev].slice(0, 10);
+        await setDoc(cfgRef, { _recentDeletedRanges: next }, { merge: true });
+    } catch {
+        // Silencioso si está offline momentáneamente
+    }
+};
+
 // Caché en memoria de listados recientes de Storage para evitar llamadas repetidas en En Vivo
 const _storageMonthListCache = new Map();
 const STORAGE_LIST_CACHE_TTL_MS = 35000;
@@ -375,16 +391,24 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
         const startD = windowStartMs ? new Date(windowStartMs) : new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
         const endD = windowEndMs ? new Date(windowEndMs) : now;
 
-        // Consultar lista de IDs borrados en nube + localStorage para no resucitar borrados entre distintos PCs
+        // Consultar lista de IDs y rangos borrados en nube + localStorage para no resucitar borrados entre distintos PCs
         const deletedIdsSet = new Set(getLocalDeletedDocIds().map(id => String(id).toLowerCase()));
+        let deletedRanges = [];
         try {
             const cfgSnap = await getDoc(doc(db, 'settings', 'employeeFields'));
-            if (cfgSnap.exists() && Array.isArray(cfgSnap.data()?._recentDeletedIds)) {
-                cfgSnap.data()._recentDeletedIds.forEach(id => deletedIdsSet.add(String(id).toLowerCase()));
+            if (cfgSnap.exists()) {
+                const cfgData = cfgSnap.data();
+                if (Array.isArray(cfgData?._recentDeletedIds)) {
+                    cfgData._recentDeletedIds.forEach(id => deletedIdsSet.add(String(id).toLowerCase()));
+                }
+                if (Array.isArray(cfgData?._recentDeletedRanges)) {
+                    deletedRanges = cfgData._recentDeletedRanges;
+                }
             }
         } catch {
             // Continuar con caché local
         }
+        const isInDeletedRange = (ms) => deletedRanges.some(r => r && ms >= r.startMs && ms <= r.endMs);
 
         // Determinar meses a inspeccionar en Storage (usualmente 1 solo mes, máx 2 en cambio de mes)
         const monthFolders = [];
@@ -485,7 +509,7 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
             }
 
             // 2. La foto está en Storage pero NO existe el documento exacto en `attendance`
-            if (deletedIdsSet.has(docIdLow) || deletedIdsSet.has(docIdNormLow)) continue;
+            if (deletedIdsSet.has(docIdLow) || deletedIdsSet.has(docIdNormLow) || isInDeletedRange(item.recordMs)) continue;
             if (item.prefix !== 'Entrada' && item.prefix !== 'Salida') continue;
 
             const userDateTypeKey = `${item.emailKey}|${item.dateKey}|${item.prefix.toLowerCase()}`;
@@ -667,7 +691,13 @@ export const listPhotosByFilter = async ({ tipo, desde, hasta, filtroUsuario }) 
             currentMonth.setMonth(currentMonth.getMonth() + 1);
         }
 
-        const emailFilter = (filtroUsuario || '').trim().toLowerCase().replace(/[@.]/g, '-');
+        const rawFiltro = (filtroUsuario || '').trim().toLowerCase();
+        const emailFilterVariants = rawFiltro
+            ? [...new Set([
+                sanitizeEmail(rawFiltro).toLowerCase(),
+                rawFiltro.replace(/[@.]/g, '-')
+            ])]
+            : [];
 
         for (const prefijo of foldersToSearch) {
             try {
@@ -675,7 +705,8 @@ export const listPhotosByFilter = async ({ tipo, desde, hasta, filtroUsuario }) 
                 const res = await listAll(folderRef);
                 for (const item of res.items) {
                     if (resultsMap.has(item.fullPath)) continue;
-                    if (emailFilter && !item.name.toLowerCase().includes(emailFilter)) continue;
+                    const itemNameLow = item.name.toLowerCase();
+                    if (emailFilterVariants.length > 0 && !emailFilterVariants.some(v => itemNameLow.includes(v))) continue;
 
                     let fileDate = desde;
                     try {

@@ -8,6 +8,7 @@ import { getMillisFromDateTime, getTimeZoneFromCoords } from '../../utils/timezo
 import { uploadPhoto } from '../../services/storageService';
 import { notifyVaultDeletionInCloud } from '../../services/reportVault';
 import { resilientSetDoc, resilientBatchSet } from '../../services/resilientFirestore';
+import { safeLocalSet, safeLocalRemove } from '../../utils/safeStorage';
 
 // Direcciones que NO son válidas y deben re-geocodificarse al recuperar internet
 const INVALID_ADDRESSES = ["Sin conexión a mapas", "Obteniendo dirección...", "GPS no disponible", "Ubicación registrada offline", "Ubicación desconocida"];
@@ -83,6 +84,14 @@ export default function SyncManager() {
                 if (isPhase2InFlight(record.id)) {
                     console.log(`⏳ [SyncManager] Registro ${record.id} ya está subiendo en Fase 2 activa. Continuando con la cola.`);
                     continue;
+                }
+                // Si está en cuarentena tras >= 20 fallos permanentes, esperar 30 min entre reintentos para no martillar Firestore cada 10s
+                if (record.quarantined === true) {
+                    const lastRetry = record.lastQuarantineRetryAt || 0;
+                    if (Date.now() - lastRetry < 30 * 60 * 1000) {
+                        continue;
+                    }
+                    await updateOfflineRecord(record.id, { lastQuarantineRetryAt: Date.now() }).catch(() => {});
                 }
                 let didCallNominatim = false;
                 try {
@@ -386,7 +395,20 @@ export default function SyncManager() {
 
                         if (photoUploadError) {
                             const errMsg = (photoUploadError?.message || '').toLowerCase();
+                            const errCode = (photoUploadError?.code || '').toLowerCase();
+
+                            // Si el token expiró tras horas en suspensión, refrescar token sin penalizar la foto
+                            if (errCode === 'storage/unauthenticated' || errCode === 'storage/unauthorized') {
+                                console.warn(`🔐 [SyncManager] Token vencido al subir foto del registro ${record.id}. Renovando token...`);
+                                await auth.currentUser?.getIdToken(true).catch(() => {});
+                                break;
+                            }
+
                             const isNetworkFail = !navigator.onLine ||
+                                errCode === 'storage/retry-limit-exceeded' ||
+                                errCode === 'storage/unknown' ||
+                                errCode === 'storage/canceled' ||
+                                errMsg.includes('retry-limit') ||
                                 errMsg.includes('network') ||
                                 errMsg.includes('timeout') ||
                                 errMsg.includes('failed to fetch') ||
@@ -403,8 +425,13 @@ export default function SyncManager() {
                                 console.warn(`⚠️ [SyncManager] Fallo persistente #${permFailures} en registro ${record.id}`);
                                 if (permFailures >= 20) {
                                     console.error(`🚨 [SyncManager] Registro ${record.id} alcanzó 20 fallos no recuperables. Se pone en cuarentena al final de la cola (sin borrar) para liberar nuevos registros.`);
-                                    await updateOfflineRecord(record.id, { permanentFailures: permFailures, quarantined: true });
-                                    // Pasa al final de la cola, permitimos continuar con el siguiente
+                                    await updateOfflineRecord(record.id, {
+                                        permanentFailures: permFailures,
+                                        quarantined: true,
+                                        lastQuarantineRetryAt: Date.now()
+                                    });
+                                    // Pasa al final de la cola; saltar este tick y permitir continuar con el siguiente registro
+                                    continue;
                                 } else {
                                     await updateOfflineRecord(record.id, { permanentFailures: permFailures });
                                     // Mientras no alcance 20, protegemos el orden estricto deteniendo la cola
@@ -582,13 +609,13 @@ export default function SyncManager() {
                         for (const k of keys) {
                             const prev = parseInt(localStorage.getItem(`${timeKey}${k}`) || '0', 10);
                             if (recordMs >= prev) {
-                                localStorage.setItem(`${typeKey}${k}`, finalMetadata.tipo);
-                                localStorage.setItem(`${timeKey}${k}`, recordMs.toString());
+                                safeLocalSet(`${typeKey}${k}`, finalMetadata.tipo);
+                                safeLocalSet(`${timeKey}${k}`, recordMs.toString());
                                 if (isVisita) {
                                     if (finalMetadata.tipo === 'Llegada Cliente') {
-                                        localStorage.setItem(`lastRutaLocation_${k}`, finalMetadata.localidad || 'Cliente');
+                                        safeLocalSet(`lastRutaLocation_${k}`, finalMetadata.localidad || 'Cliente');
                                     } else if (finalMetadata.tipo === 'Salida Cliente') {
-                                        localStorage.removeItem(`lastRutaLocation_${k}`);
+                                        safeLocalRemove(`lastRutaLocation_${k}`);
                                     }
                                 }
                             }

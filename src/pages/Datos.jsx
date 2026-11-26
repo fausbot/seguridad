@@ -19,7 +19,7 @@ import {
 import { getEmployeesMap, ensureEmployeesForLogs } from '../services/employeeService';
 import { resolveFreshPhotoUrl, reconcileStoragePhotosForLiveLogs } from '../services/storageService';
 import { getTimeZoneFromCoords, getMillisFromDateTime } from '../utils/timezone';
-import { parseStringDate, shouldApplyLunchForShift } from '../utils/timeCalculator';
+import { parseStringDate, shouldApplyLunchForShift, roundDateToNearest } from '../utils/timeCalculator';
 import { fetchLocationName } from '../utils/watermark';
 
 // Direcciones inválidas o provisionales que deben resolverse automáticamente con GPS en el Visor
@@ -196,7 +196,7 @@ export default function Datos() {
             if (cfgSnap && cfgSnap.exists()) {
                 const cfgData = cfgSnap.data();
                 setSystemConfig(cfgData);
-                if (cfgData.ruta_active === true) setRutaActive(true);
+                setRutaActive(cfgData.ruta_active === true);
                 try { localStorage.setItem('controlface_system_config_cache', JSON.stringify(cfgData)); } catch { /* ignore */ }
             }
             if (freshEmployees) {
@@ -241,7 +241,7 @@ export default function Datos() {
             if (docSnap.exists()) {
                 const data = docSnap.data();
                 setSystemConfig(data);
-                if (data.ruta_active === true) setRutaActive(true);
+                setRutaActive(data.ruta_active === true);
                 try { localStorage.setItem('controlface_system_config_cache', JSON.stringify(data)); } catch { /* ignore */ }
             }
         }).catch(err => console.warn("No se pudo cargar la configuración del sistema:", err));
@@ -429,8 +429,8 @@ export default function Datos() {
         };
     }, [allLogs, loading, isSyncingFull, selectedRange, periodOffset, employeesMap]);
 
-    // Fecha de hoy en Colombia (DD/MM/YYYY) para evaluar personal en turno
-    const todayColombia = React.useMemo(() => {
+    // Fecha de hoy en Colombia (DD/MM/YYYY) dinámica para sesiones abiertas >8h o cruce de medianoche
+    const getTodayColombiaDMY = () => {
         try {
             return new Intl.DateTimeFormat('es-CO', {
                 timeZone: 'America/Bogota',
@@ -442,7 +442,27 @@ export default function Datos() {
             const d = new Date();
             return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
         }
-    }, []);
+    };
+    const [todayColombia, setTodayColombia] = useState(() => getTodayColombiaDMY());
+    useEffect(() => {
+        const checkDayChange = () => {
+            const nextToday = getTodayColombiaDMY();
+            setTodayColombia(prev => {
+                if (prev !== nextToday) {
+                    if (periodOffset === 0) setRefreshNonce(n => n + 1);
+                    return nextToday;
+                }
+                return prev;
+            });
+        };
+        const timer = setInterval(checkDayChange, 60000);
+        const onVis = () => { if (!document.hidden) checkDayChange(); };
+        document.addEventListener('visibilitychange', onVis);
+        return () => {
+            clearInterval(timer);
+            document.removeEventListener('visibilitychange', onVis);
+        };
+    }, [periodOffset]);
 
     // Identificar quiénes están actualmente en turno hoy (incluyendo personal en ruta y turnos nocturnos activos < 20h)
     const activeShiftData = React.useMemo(() => {
@@ -710,7 +730,17 @@ export default function Datos() {
                             // 2. Verificar solapamiento con turnos existentes del mismo día
                             const timeToMinutes = (tStr) => {
                                 if (!tStr) return 0;
-                                const [h, m] = tStr.split(':').map(Number);
+                                const raw = String(tStr).trim();
+                                const isPM = /p\.?\s*m\.?|pm/i.test(raw);
+                                const isAM = /a\.?\s*m\.?|am/i.test(raw);
+                                const clean = raw.replace(/[^0-9:]/g, '');
+                                const parts = clean.split(':');
+                                if (parts.length < 2) return 0;
+                                let h = parseInt(parts[0], 10);
+                                const m = parseInt(parts[1], 10);
+                                if (isNaN(h) || isNaN(m)) return 0;
+                                if (isPM && h < 12) h += 12;
+                                else if (isAM && h === 12) h = 0;
                                 return h * 60 + m;
                             };
                             const newTimeMins = timeToMinutes(timeStr);
@@ -1688,7 +1718,14 @@ export default function Datos() {
                                                                 const startObj = parseStringDate(matchingEntry.fecha, matchingEntry.hora);
                                                                 if (!startObj) return false;
 
-                                                                const totalMinutes = minDiff / 60000;
+                                                                let effStart = startObj;
+                                                                let effEnd = endObj;
+                                                                if (systemConfig?.calc_rounding && systemConfig?.calc_roundingMins) {
+                                                                    const rMins = parseInt(systemConfig.calc_roundingMins, 10);
+                                                                    effStart = roundDateToNearest(startObj, rMins);
+                                                                    effEnd = roundDateToNearest(endObj, rMins);
+                                                                }
+                                                                const totalMinutes = Math.max(0, (effEnd.getTime() - effStart.getTime()) / 60000);
                                                                 return shouldApplyLunchForShift(totalMinutes, startObj, {
                                                                     ...systemConfig,
                                                                     applyLunchOverride: undefined

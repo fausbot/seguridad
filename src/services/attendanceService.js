@@ -20,7 +20,7 @@ import {
     Timestamp
 } from 'firebase/firestore';
 import { getMillisFromDateTime } from '../utils/timezone';
-import { markDocIdDeletedByAdmin, markDocIdsDeletedInCloud } from './storageService';
+import { markDocIdDeletedByAdmin, markDocIdsDeletedInCloud, markDeletedRangeInCloud } from './storageService';
 import {
     getLogsFromVault,
     peekLogsFromVault,
@@ -522,6 +522,7 @@ export const getAllAttendanceLogs = async (range = null) => {
 export const deleteAttendanceLog = async (id) => {
     markDocIdDeletedByAdmin(id);
     await deleteDoc(doc(db, COLLECTION, id));
+    await deleteDoc(doc(db, 'visitas', id)).catch(() => {});
     markDocIdsDeletedInCloud([id]).catch(() => {});
     await deleteVaultRecords(COLLECTION, [id], true);
     await deleteVaultRecords('visitas', [id], false);
@@ -586,7 +587,11 @@ export const bulkDeleteByDateRange = async (startDate, endDate) => {
     const deletedIds = toDelete.map(docSnap => docSnap.id);
     await executeBatchDeletes(toDelete.map(docSnap => docSnap.ref));
     markDocIdsDeletedInCloud(deletedIds).catch(() => {});
+    if (deletedIds.length > 150 && start && end) {
+        markDeletedRangeInCloud(start.getTime(), end.getTime()).catch(() => {});
+    }
     await deleteVaultRecords(COLLECTION, deletedIds);
+    await deleteVaultRecords('visitas', deletedIds, false);
 
     return toDelete.length;
 };

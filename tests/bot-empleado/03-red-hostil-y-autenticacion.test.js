@@ -7,6 +7,7 @@ import {
 } from '../../src/services/offlineAuth.js';
 import { buildFirestoreCommitWrite } from '../../src/utils/firestoreRestHelpers.js';
 import { parseStoragePhotoFileName } from '../../src/utils/storagePathHelpers.js';
+import { safeLocalSet, cacheEmployeePhoto } from '../../src/utils/safeStorage.js';
 
 function installMemoryLocalStorage() {
     const store = new Map();
@@ -109,6 +110,41 @@ describe('Bot Empleado 03 - Autenticación PBKDF2 offline, fallback REST y fusi�
         assert.equal(parsed.dateKey, '2026-11-03');
         assert.equal(parsed.emailKey, 'carlos-perez-tkc-com');
         assert.equal(parsed.hora, '07:05:09');
+    });
+
+    test('safeLocalSet y cacheEmployeePhoto soportan QuotaExceededError sin lanzar excepción ni duplicar registros', () => {
+        const store = new Map();
+        store.set('employee_photo_otro@tkc.com', 'data:image/jpeg;base64,' + 'X'.repeat(500));
+        let failOnce = true;
+
+        globalThis.localStorage = {
+            get length() { return store.size; },
+            key(i) { return Array.from(store.keys())[i] ?? null; },
+            getItem(k) { return store.has(k) ? store.get(k) : null; },
+            setItem(k, v) {
+                if (failOnce && k.startsWith('lastAttendance')) {
+                    failOnce = false;
+                    const err = new Error('QuotaExceededError');
+                    err.name = 'QuotaExceededError';
+                    throw err;
+                }
+                store.set(String(k), String(v));
+            },
+            removeItem(k) { store.delete(k); },
+            clear() { store.clear(); }
+        };
+
+        // Purga caché prescindible y logra persistir sin lanzar excepción
+        const savedOk = safeLocalSet('lastAttendanceType_op@tkc.com', 'Entrada');
+        assert.equal(savedOk, true);
+        assert.equal(store.get('lastAttendanceType_op@tkc.com'), 'Entrada');
+        assert.equal(store.has('employee_photo_otro@tkc.com'), false);
+
+        // No guarda Base64 gigantes > 120KB, pero sí URLs HTTPS
+        const hugeBase64 = 'data:image/jpeg;base64,' + 'A'.repeat(130000);
+        assert.equal(cacheEmployeePhoto('op@tkc.com', hugeBase64), false);
+        assert.equal(cacheEmployeePhoto('op@tkc.com', 'https://example.com/foto.jpg'), true);
+        assert.equal(store.get('employee_photo_op@tkc.com'), 'https://example.com/foto.jpg');
     });
 });
 

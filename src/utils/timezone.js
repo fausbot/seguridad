@@ -130,13 +130,24 @@ export const getExactDate = (deviceDate = new Date(), networkDate = null) => {
 
     // 2. Modo sin conexión pero con anclaje monotónico de la sesión activa
     if (inMemoryClockAnchor && typeof performance !== 'undefined') {
-        const elapsedSinceAnchor = performance.now() - inMemoryClockAnchor.perfAnchor;
-        // Válido si la sesión tiene menos de 8 horas desde la última comprobación
-        if (elapsedSinceAnchor >= 0 && elapsedSinceAnchor < 8 * 3600 * 1000) {
-            const calculatedServerMs = inMemoryClockAnchor.serverTime + elapsedSinceAnchor;
+        const perfElapsed = performance.now() - inMemoryClockAnchor.perfAnchor;
+        const wallElapsed = Date.now() - (inMemoryClockAnchor.calibratedAt || Date.now());
+        const perfMatchesWall = Math.abs(wallElapsed - perfElapsed) <= 5000;
+
+        // Válido solo si no hubo suspensión del dispositivo (performance.now se congela en Deep Sleep iOS/Android)
+        if (perfElapsed >= 0 && perfElapsed < 8 * 3600 * 1000 && perfMatchesWall) {
+            const calculatedServerMs = inMemoryClockAnchor.serverTime + perfElapsed;
             const implicitOffset = calculatedServerMs - base.getTime();
             if (Math.abs(implicitOffset) > 3000) {
                 return new Date(base.getTime() + implicitOffset);
+            }
+            return base;
+        }
+
+        // Tras suspensión prolongada, solo aplicar offset reciente (< 60 min) sobre la hora del dispositivo
+        if (!perfMatchesWall && wallElapsed >= 0 && wallElapsed < 60 * 60 * 1000) {
+            if (Math.abs(inMemoryClockAnchor.offsetMs || 0) > 3000) {
+                return new Date(base.getTime() + inMemoryClockAnchor.offsetMs);
             }
             return base;
         }

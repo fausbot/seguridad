@@ -101,13 +101,13 @@ service cloud.firestore {
     // ─── 8. VISITAS A CLIENTES EN RUTA ────────────────────────────────────────
     // Lectura: Administrador o el propio colaborador en ruta.
     // Creación/Edición: Solo el colaborador autenticado sobre sus propias visitas.
-    // BORRADO TOTALMENTE PROHIBIDO desde el cliente para preservar trazabilidad legal.
+    // Borrado: Restringido exclusivamente al Administrador (prohibido para empleados).
     match /visitas/{id} {
       allow read: if isAdmin() || (signedIn() && resource.data.usuario == request.auth.token.email);
       allow create: if isAdmin() || (signedIn() && request.resource.data.usuario == request.auth.token.email);
       allow update: if isAdmin() || (signedIn() && resource.data.usuario == request.auth.token.email 
                                     && request.resource.data.usuario == resource.data.usuario);
-      allow delete: if false;
+      allow delete: if isAdmin();
     }
     
     // ─── 9. EMPLEADOS (BLINDAJE TOTAL DE DATOS PERSONALES Y BIOMETRÍA) ─────────
