@@ -20,6 +20,11 @@
           "titulo": "Permisos Administrativos en Caliente y Borrado Seguro de Visitas",
           "descripcion": "Se corrigió la asignación de credenciales administrativas en Cloud Functions cuando el administrador inicia desde una sesión previa en el mismo navegador, se habilitó el borrado de visitas exclusivamente para administradores en reglas de seguridad de Firestore y se unificó la eliminación espejo en asistencia, visitas y bóveda local.",
           "categoria": "Seguridad y Permisos"
+        },
+        {
+          "titulo": "Control Directo en Modos Adicionales (Tablero Gerencial y Visitas a Clientes)",
+          "descripcion": "En Configuración → Modos Adicionales se añadió un botón directo para mostrar u ocultar el Tablero Gerencial dentro de Informes y se eliminó la contraseña previa del Modo Visitas a Clientes para activarlo o desactivarlo al instante.",
+          "categoria": "Configuración y Usabilidad"
         }
       ]
     },

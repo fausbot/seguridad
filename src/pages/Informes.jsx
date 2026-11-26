@@ -126,21 +126,11 @@ const getDefault30DaysRange = () => {
 };
 
 export default function Informes() {
-    // 🔐 BLOQUEADOR DE ACCESO TEMPORAL (Solo para pruebas en Firebase)
-    const [modoGerencialActivo] = useState(() => {
+    // Controlado desde Configuración → Modos Adicionales (tablero_gerencial_active)
+    const [modoGerencialActivo, setModoGerencialActivo] = useState(() => {
         try {
-            const params = new URLSearchParams(window.location.search);
-            if (params.get('beta') === 'activar') {
-                localStorage.setItem('CF_MODO_GERENCIAL', 'true');
-                window.history.replaceState({}, document.title, window.location.pathname);
-                return true;
-            }
-            if (params.get('beta') === 'apagar') {
-                localStorage.removeItem('CF_MODO_GERENCIAL');
-                window.history.replaceState({}, document.title, window.location.pathname);
-                return false;
-            }
-            return localStorage.getItem('CF_MODO_GERENCIAL') === 'true';
+            const cached = JSON.parse(localStorage.getItem('company_storageSettings') || '{}');
+            return cached.tablero_gerencial_active === true;
         } catch {
             return false;
         }
@@ -233,6 +223,7 @@ export default function Informes() {
             const snap = await getDoc(doc(db, 'settings', 'employeeFields'));
             if (snap.exists()) {
                 const d = snap.data();
+                const isTableroActivo = d.tablero_gerencial_active === true;
                 setStorageConfig({
                     retentionAsistencia: d.storage_retentionAsistencia ?? 90,
                     retentionIncidentes: d.storage_retentionIncidentes ?? 540,
@@ -240,8 +231,14 @@ export default function Informes() {
                     saveAsistencia: d.storage_saveAsistencia !== false,
                     saveIncidentes: d.storage_saveIncidentes !== false,
                     saveRuta: d.storage_saveRuta !== false,
-                    ruta_active: d.ruta_active === true
+                    ruta_active: d.ruta_active === true,
+                    tablero_gerencial_active: isTableroActivo
                 });
+                setModoGerencialActivo(isTableroActivo);
+                if (!isTableroActivo) {
+                    setPestanaActiva('descargas');
+                    try { localStorage.setItem('CF_PESTANA_INFORMES', 'descargas'); } catch { /* ignore */ }
+                }
                 setTimeConfig(d);
                 // Pre-calentamiento silencioso en segundo plano de la bóveda oculta (60 días) y directorio de empleados
                 syncVaultCollection('attendance').catch(() => {});

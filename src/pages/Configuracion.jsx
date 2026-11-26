@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import { Settings, Lock, Save, CheckSquare, Square, Loader2, LogIn, LogOut, TriangleAlert, KeyRound, Eye, EyeOff, ArrowLeft, FileText, Printer } from 'lucide-react';
+import { Settings, Lock, Save, CheckSquare, Square, Loader2, LogIn, LogOut, TriangleAlert, ArrowLeft, FileText, Printer, TrendingUp } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { doc, getDoc, setDoc, updateDoc, collection, getDocs, query, where } from 'firebase/firestore';
+import { doc, getDoc, setDoc, collection, getDocs, query, where } from 'firebase/firestore';
 import { db } from '../firebaseConfig';
 import { fetchLicenseStatus, applyNewLicenseToken } from '../services/licenseService';
 
@@ -68,6 +68,7 @@ const DEFAULT_CONFIG = {
     storage_retentionIncidentes: 540,
     storage_retentionRuta: 30,
     ruta_active: false,
+    tablero_gerencial_active: false,
     // defaults calculo tiempo
     calc_rounding: false,
     calc_roundingMins: 15,
@@ -107,12 +108,6 @@ export default function Configuracion() {
     const [licenseInput, setLicenseInput] = useState('');
     const [savingLicense, setSavingLicense] = useState(false);
     const [licenseError, setLicenseError] = useState('');
-    // Estado para protección de contraseña del Modo Visitas
-    const [rutaPassword, setRutaPassword] = useState('');
-    const [rutaPasswordError, setRutaPasswordError] = useState('');
-    const [rutaToken, setRutaToken] = useState(null); // hash almacenado en Firestore
-    const [rutaPasswordVisible, setRutaPasswordVisible] = useState(false);
-    const [savingRuta, setSavingRuta] = useState(false);
 
     // Estados para la generación de Certificados de Habeas Data
     const [certificateEmail, setCertificateEmail] = useState('');
@@ -139,7 +134,6 @@ export default function Configuracion() {
                         Object.entries(rawData).filter(([k]) => !k.startsWith('_'))
                     );
                     setConfig(prev => ({ ...prev, ...cleanData }));
-                    setRutaToken(rawData.ruta_token || null); // cargar el token de contraseña
                     try {
                         localStorage.setItem('company_storageSettings', JSON.stringify(cleanData));
                     } catch { /* ignorar error de almacenamiento */ }
@@ -212,9 +206,9 @@ export default function Configuracion() {
             Object.keys(configToSave).forEach((k) => {
                 if (k.startsWith('_')) delete configToSave[k];
             });
-            await setDoc(doc(db, 'settings', 'employeeFields'), { ...configToSave, ruta_token: rutaToken }, { merge: true });
+            await setDoc(doc(db, 'settings', 'employeeFields'), configToSave, { merge: true });
             try {
-                localStorage.setItem('company_storageSettings', JSON.stringify({ ...configToSave, ruta_token: rutaToken }));
+                localStorage.setItem('company_storageSettings', JSON.stringify(configToSave));
             } catch { /* ignorar error de almacenamiento */ }
             setSavedOk(true);
             setTimeout(() => setSavedOk(false), 3000);
@@ -226,47 +220,25 @@ export default function Configuracion() {
         }
     };
 
-    // Activar modo con contraseña maestra (solo primera vez o si el token fue borrado)
-    const handleRutaActivation = async () => {
-        setRutaPasswordError('');
-        if (!rutaPassword.trim()) {
-            setRutaPasswordError('Debes ingresar la contraseña de acceso.');
-            return;
-        }
-        setSavingRuta(true);
+    // Activar o desactivar modos adicionales directamente sin contraseña
+    const handleModeToggle = async (fieldKey, nextValue) => {
         try {
-            const hash = await hashPassword(rutaPassword.trim());
-            const masterHash = import.meta.env.VITE_RUTA_ACCESS_HASH;
-
-            if (hash === masterHash) {
-                // Contraseña correcta: guardar token en Firestore y activar
-                await updateDoc(doc(db, 'settings', 'employeeFields'), {
-                    ruta_token: hash,
-                    ruta_active: true
-                });
-                setRutaToken(hash);
-                setConfig(prev => ({ ...prev, ruta_active: true }));
-                setRutaPassword('');
-            } else {
-                setRutaPasswordError('❌ Contraseña incorrecta. Contacta al administrador.');
-            }
+            await setDoc(doc(db, 'settings', 'employeeFields'), { [fieldKey]: nextValue }, { merge: true });
+            setConfig(prev => {
+                const updated = { ...prev, [fieldKey]: nextValue };
+                try {
+                    const cleanForCache = { ...updated };
+                    delete cleanForCache.ruta_token;
+                    Object.keys(cleanForCache).forEach((k) => {
+                        if (k.startsWith('_')) delete cleanForCache[k];
+                    });
+                    localStorage.setItem('company_storageSettings', JSON.stringify(cleanForCache));
+                } catch { /* ignorar error de almacenamiento */ }
+                return updated;
+            });
         } catch (err) {
-            console.error('Error activando Modo Ruta:', err);
-            setRutaPasswordError('Error al verificar. Inténtalo de nuevo.');
-        } finally {
-            setSavingRuta(false);
-        }
-    };
-
-    // Con token presente: activar sin contraseña
-    const handleRutaToggle = async (activate) => {
-        try {
-            await updateDoc(doc(db, 'settings', 'employeeFields'), { ruta_active: activate });
-            setConfig(prev => ({ ...prev, ruta_active: activate }));
-            setRutaPassword('');
-            setRutaPasswordError('');
-        } catch (err) {
-            console.error('Error cambiando estado Modo Ruta:', err);
+            console.error(`Error cambiando estado de ${fieldKey}:`, err);
+            alert('Error al actualizar el modo. Inténtalo de nuevo.');
         }
     };
 
@@ -503,82 +475,63 @@ export default function Configuracion() {
                 <div className="bg-white rounded-xl shadow-2xl p-6 mb-6 border-l-4 border-rose-500">
                     <h2 className="text-xl font-bold text-rose-800 mb-2">Modos Adicionales</h2>
                     <p className="text-sm text-gray-600 mb-4">
-                        Activa o desactiva funcionalidades avanzadas para los empleados en la aplicación.
+                        Activa o desactiva funcionalidades adicionales para empleados y administración.
                     </p>
-                    <div className="space-y-3 bg-rose-50 p-4 rounded-xl border border-rose-100">
-                        {!rutaToken ? (
-                            // SIN TOKEN: Modo bloqueado, pedir contraseña maestra
-                            <div className="flex flex-col gap-3">
-                                <div className="flex items-center gap-2 px-4 py-3 rounded-lg border-2 border-gray-300 bg-gray-100 opacity-60">
-                                    <Square size={20} />
-                                    <span className="font-medium text-gray-400 text-sm">Habilitar "Modo Visitas a Clientes"</span>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {/* MODO VISITAS A CLIENTES */}
+                        <div className="space-y-3 bg-rose-50 p-4 rounded-xl border border-rose-100 flex flex-col justify-between">
+                            <div className="space-y-2">
+                                <div className={`flex items-center gap-2 px-4 py-3 rounded-lg border-2 ${config.ruta_active ? 'border-rose-500 bg-white' : 'border-gray-300 bg-gray-100 opacity-70'}`}>
+                                    {config.ruta_active
+                                        ? <CheckSquare size={20} className="text-rose-600 shrink-0" />
+                                        : <Square size={20} className="text-gray-400 shrink-0" />}
+                                    <span className={`font-medium text-sm ${config.ruta_active ? 'text-rose-800' : 'text-gray-500'}`}>
+                                        Modo Visitas a Clientes
+                                    </span>
                                 </div>
-                                <div className="flex flex-col gap-1">
-                                    <label className="text-xs font-bold text-rose-800 flex items-center gap-1">
-                                        <KeyRound size={13} /> Contraseña de acceso requerida
-                                    </label>
-                                    <div className="flex gap-2">
-                                        <div className="relative flex-1">
-                                            <input
-                                                type={rutaPasswordVisible ? 'text' : 'password'}
-                                                value={rutaPassword}
-                                                onChange={e => { setRutaPassword(e.target.value); setRutaPasswordError(''); }}
-                                                onKeyDown={e => e.key === 'Enter' && handleRutaActivation()}
-                                                placeholder="Ingresa la contraseña..."
-                                                className="w-full px-3 py-2 border border-rose-200 rounded-lg focus:ring-2 focus:ring-rose-400 text-sm pr-10"
-                                            />
-                                            <button type="button"
-                                                onClick={() => setRutaPasswordVisible(v => !v)}
-                                                className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
-                                            >
-                                                {rutaPasswordVisible ? <EyeOff size={16} /> : <Eye size={16} />}
-                                            </button>
-                                        </div>
-                                        <button
-                                            onClick={handleRutaActivation}
-                                            disabled={savingRuta || !rutaPassword.trim()}
-                                            className="px-4 py-2 bg-rose-600 text-white text-sm font-bold rounded-lg hover:bg-rose-700 disabled:opacity-50 transition flex items-center gap-1"
-                                        >
-                                            {savingRuta ? <Loader2 size={14} className="animate-spin" /> : <KeyRound size={14} />}
-                                            Desbloquear
-                                        </button>
-                                    </div>
-                                    {rutaPasswordError && <p className="text-red-600 text-xs font-medium">{rutaPasswordError}</p>}
-                                    <p className="text-xs text-gray-500 mt-1">Este modo requiere autorización. Contacta al administrador para obtener acceso.</p>
-                                </div>
+                                <p className="text-xs text-rose-700 opacity-80 leading-tight">
+                                    Si está activo, los empleados que ya estén en turno verán un botón para registrar operaciones fuera de la base en clientes.
+                                </p>
                             </div>
-                        ) : config.ruta_active ? (
-                            // CON TOKEN + ACTIVO: mostrar desactivar
-                            <div className="flex flex-col gap-2">
-                                <div className="flex items-center gap-2 px-4 py-3 rounded-lg border-2 border-rose-500 bg-white">
-                                    <CheckSquare size={20} className="text-rose-600" />
-                                    <span className="font-medium text-rose-800 text-sm">Habilitar "Modo Visitas a Clientes"</span>
+                            <button
+                                onClick={() => handleModeToggle('ruta_active', !config.ruta_active)}
+                                className={`w-full py-2 text-sm font-bold rounded-lg transition ${
+                                    config.ruta_active
+                                        ? 'text-gray-600 bg-gray-100 hover:bg-gray-200 border border-gray-300'
+                                        : 'text-white bg-rose-600 hover:bg-rose-700'
+                                }`}
+                            >
+                                {config.ruta_active ? 'Desactivar modo' : 'Activar modo'}
+                            </button>
+                        </div>
+
+                        {/* TABLERO GERENCIAL EN INFORMES */}
+                        <div className="space-y-3 bg-blue-50 p-4 rounded-xl border border-blue-100 flex flex-col justify-between">
+                            <div className="space-y-2">
+                                <div className={`flex items-center gap-2 px-4 py-3 rounded-lg border-2 ${config.tablero_gerencial_active ? 'border-blue-500 bg-white' : 'border-gray-300 bg-gray-100 opacity-70'}`}>
+                                    {config.tablero_gerencial_active
+                                        ? <CheckSquare size={20} className="text-blue-600 shrink-0" />
+                                        : <Square size={20} className="text-gray-400 shrink-0" />}
+                                    <TrendingUp size={16} className={config.tablero_gerencial_active ? 'text-blue-600 shrink-0' : 'text-gray-400 shrink-0'} />
+                                    <span className={`font-medium text-sm ${config.tablero_gerencial_active ? 'text-blue-800' : 'text-gray-500'}`}>
+                                        Tablero Gerencial (Informes)
+                                    </span>
                                 </div>
-                                <button
-                                    onClick={() => handleRutaToggle(false)}
-                                    className="w-full py-2 text-sm font-bold text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200 border border-gray-300 transition"
-                                >
-                                    Desactivar modo
-                                </button>
+                                <p className="text-xs text-blue-800 opacity-80 leading-tight">
+                                    Si está activo, el panel de Informes mostrará la pestaña del Tablero Gerencial con indicadores, balance de horas e informe ejecutivo.
+                                </p>
                             </div>
-                        ) : (
-                            // CON TOKEN + INACTIVO: activar directamente sin contraseña
-                            <div className="flex flex-col gap-2">
-                                <div className="flex items-center gap-2 px-4 py-3 rounded-lg border-2 border-gray-300 bg-gray-100 opacity-60">
-                                    <Square size={20} />
-                                    <span className="font-medium text-gray-400 text-sm">Habilitar "Modo Visitas a Clientes"</span>
-                                </div>
-                                <button
-                                    onClick={() => handleRutaToggle(true)}
-                                    className="w-full py-2 text-sm font-bold text-white bg-rose-600 rounded-lg hover:bg-rose-700 transition"
-                                >
-                                    Activar modo
-                                </button>
-                            </div>
-                        )}
-                        <p className="text-xs text-rose-700 opacity-80 leading-tight mt-1">
-                            Si está activo, los empleados que ya estén en turno verán un botón para registrar operaciones fuera de la base en clientes.
-                        </p>
+                            <button
+                                onClick={() => handleModeToggle('tablero_gerencial_active', !config.tablero_gerencial_active)}
+                                className={`w-full py-2 text-sm font-bold rounded-lg transition ${
+                                    config.tablero_gerencial_active
+                                        ? 'text-gray-600 bg-gray-100 hover:bg-gray-200 border border-gray-300'
+                                        : 'text-white bg-blue-600 hover:bg-blue-700'
+                                }`}
+                            >
+                                {config.tablero_gerencial_active ? 'Ocultar Tablero Gerencial' : 'Mostrar Tablero Gerencial'}
+                            </button>
+                        </div>
                     </div>
                 </div>
 
