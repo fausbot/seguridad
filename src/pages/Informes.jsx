@@ -1116,7 +1116,8 @@ export default function Informes() {
                             email,
                             visits: [visitShift],
                             _startMs: visitStartMs,
-                            _endMs: orphanEndMs
+                            _endMs: orphanEndMs,
+                            isOrphanVisitBlock: true
                         });
                     }
                 });
@@ -1162,7 +1163,7 @@ export default function Informes() {
                         let clipInfo = null;
                         const sDt = block.entry ? parseStringDate(block.entry.fecha, block.entry.hora) : null;
                         const eDt = block.exit ? parseStringDate(block.exit.fecha, block.exit.hora) : null;
-                        if (sDt && eDt) {
+                        if (!block.isOrphanVisitBlock && sDt && eDt) {
                             clipInfo = (start || end) ? clipShiftToDateRange(sDt, eDt, start, end) : { start: sDt, end: eDt, allowLunchInClip: true, fullDurationMins: (eDt - sDt) / 60000 };
                             if (clipInfo) {
                                 totalHorasTrabajadas = calcClippedDurationHrs(clipInfo.start, clipInfo.end, true);
@@ -1206,8 +1207,9 @@ export default function Informes() {
                         let totalHorasNeto = totalHorasTrabajadas;
                         let lunchDeducted = 'No';
                         if (clipInfo && totalHorasTrabajadas > 0) {
+                            const fullRoundedHrs = calcClippedDurationHrs(sDt, eDt, true);
                             const { shouldDeduct, lunchMins } = evaluateLunchForDuration(
-                                clipInfo.fullDurationMins / 60,
+                                fullRoundedHrs,
                                 sDt,
                                 block.exit,
                                 clipInfo.allowLunchInClip
@@ -1283,8 +1285,9 @@ export default function Informes() {
                         const brutoHrs = calcClippedDurationHrs(clipInfo.start, clipInfo.end, true);
                         let netoHrs = brutoHrs;
                         let lunchHrs = 0;
+                        const fullRoundedHrs = calcClippedDurationHrs(sDt, eDt, true);
                         const { shouldDeduct, lunchMins } = evaluateLunchForDuration(
-                            clipInfo.fullDurationMins / 60,
+                            fullRoundedHrs,
                             sDt,
                             exit,
                             clipInfo.allowLunchInClip
@@ -1391,7 +1394,8 @@ export default function Informes() {
                             email,
                             visits: [visitShift],
                             _startMs: visitStartMs,
-                            _endMs: orphanEndMs
+                            _endMs: orphanEndMs,
+                            isOrphanVisitBlock: true
                         });
                     }
                 });
@@ -1419,15 +1423,16 @@ export default function Informes() {
                         let horasTotalesBruto = 0;
                         let horasNeto = 0;
                         let lunchActualMins = 0;
-                        if (block.entry && block.exit) {
+                        if (!block.isOrphanVisitBlock && block.entry && block.exit) {
                             const sDt = parseStringDate(block.entry.fecha, block.entry.hora);
                             const eDt = parseStringDate(block.exit.fecha, block.exit.hora);
                             const clipInfo = (start || end) ? clipShiftToDateRange(sDt, eDt, start, end) : { start: sDt, end: eDt, allowLunchInClip: true, fullDurationMins: (eDt - sDt) / 60000 };
                             if (clipInfo) {
                                 horasTotalesBruto = calcClippedDurationHrs(clipInfo.start, clipInfo.end, true);
                                 horasNeto = horasTotalesBruto;
+                                const fullRoundedHrs = calcClippedDurationHrs(sDt, eDt, true);
                                 const { shouldDeduct, lunchMins } = evaluateLunchForDuration(
-                                    clipInfo.fullDurationMins / 60,
+                                    fullRoundedHrs,
                                     sDt,
                                     block.exit,
                                     clipInfo.allowLunchInClip
@@ -1479,6 +1484,7 @@ export default function Informes() {
                             const calc = calculateLaborHours(clipInfo.start, clipInfo.end, {
                                 ...effectiveTimeConfig,
                                 applyLunchOverride: exit?.applyLunch,
+                                _lunchRefDate: sDt,
                                 _lunchEvaluationMinutes: clipInfo.fullDurationMins,
                                 _disableLunchForClip: !clipInfo.allowLunchInClip
                             });
@@ -1522,6 +1528,7 @@ export default function Informes() {
                             const calc = calculateLaborHours(clipInfo.start, clipInfo.end, {
                                 ...effectiveTimeConfig,
                                 applyLunchOverride: exit?.applyLunch,
+                                _lunchRefDate: sDt,
                                 _lunchEvaluationMinutes: clipInfo.fullDurationMins,
                                 _disableLunchForClip: !clipInfo.allowLunchInClip
                             });
@@ -1558,6 +1565,7 @@ export default function Informes() {
                         const calc = calculateLaborHours(clipInfo.start, clipInfo.end, {
                             ...effectiveTimeConfig,
                             applyLunchOverride: exit?.applyLunch,
+                            _lunchRefDate: sDt,
                             _lunchEvaluationMinutes: clipInfo.fullDurationMins,
                             _disableLunchForClip: !clipInfo.allowLunchInClip
                         });

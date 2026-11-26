@@ -13,7 +13,10 @@ export default function CameraView({
     capture,
     step,
     captureFlash = false,
-    gpsReady = false
+    gpsReady = false,
+    isCapturing = false,
+    cameraReady = true,
+    modelsLoaded = true
 }) {
     const [showFlash, setShowFlash] = useState(false);
 
@@ -109,16 +112,17 @@ export default function CameraView({
             <div className="mt-4 flex gap-4">
                 <button
                     onClick={handleStopCamera}
-                    className="px-6 py-3 rounded-full bg-gray-200 text-gray-700 font-bold hover:bg-gray-300"
+                    disabled={isCapturing || step === 'processing'}
+                    className="px-6 py-3 rounded-full bg-gray-200 text-gray-700 font-bold hover:bg-gray-300 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                     Cancelar
                 </button>
-                {/* Mostrar botón directo de captura / verificación por defecto (siempre que liveness no esté activo) */}
-                {(mode === 'incident' || (mode !== 'incident' && storageSettings?.security_liveness !== true)) && (
+                {/* Mostrar botón directo de captura / verificación por defecto (o como respaldo si liveness está activo sin modelos) */}
+                {(mode === 'incident' || storageSettings?.security_liveness !== true || !modelsLoaded) && (
                     <button
                         onClick={capture}
-                        disabled={step === 'processing'}
-                        className={`px-8 py-3 rounded-full text-white font-bold shadow-2xl transition transform active:scale-95 active:brightness-90 ${step === 'processing'
+                        disabled={step === 'processing' || isCapturing || !cameraReady}
+                        className={`px-8 py-3 rounded-full text-white font-bold shadow-2xl transition transform active:scale-95 active:brightness-90 ${(step === 'processing' || isCapturing || !cameraReady)
                             ? 'bg-gray-400 cursor-not-allowed'
                             : mode === 'incident'
                                 ? 'bg-blue-600 hover:bg-blue-700'
@@ -126,7 +130,11 @@ export default function CameraView({
                             } ${mode !== 'incident' ? 'flex items-center gap-2 w-full max-w-[280px] justify-center' : ''}`}
                     >
                         {mode === 'incident' ? <Camera size={20} /> : <ScanFace size={20} />}
-                        {step === 'processing' ? 'Procesando...' : mode === 'incident' ? '📸 Tomar Foto' : 'Verificar Identidad Ahora'}
+                        {!cameraReady
+                            ? 'Activando cámara...'
+                            : (step === 'processing' || isCapturing)
+                                ? 'Procesando...'
+                                : mode === 'incident' ? '📸 Tomar Foto' : 'Verificar Identidad Ahora'}
                     </button>
                 )}
             </div>

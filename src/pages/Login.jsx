@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
+import { signOut } from 'firebase/auth';
+import { auth } from '../firebaseConfig';
 
 import { Settings, Shield, Eye, EyeOff, WifiOff, Calendar } from 'lucide-react';
 import AdminPasswordModal from '../components/AdminPasswordModal';
@@ -13,7 +15,7 @@ export default function Login() {
     const [email, setEmail] = useState(() => localStorage.getItem('saved_email') || '');
     const [password, setPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
-    const { login, logout, setOfflineUser, isVerifyingLogin, setIsVerifyingLogin } = useAuth();
+    const { login, logout, setOfflineUser, isVerifyingLogin, setIsVerifyingLogin, isAdminAuthenticated } = useAuth();
     const navigate = useNavigate();
     const [error, setError] = useState('');
     const [showAdminModal, setShowAdminModal] = useState(false);
@@ -42,6 +44,15 @@ export default function Login() {
             window.removeEventListener('offline', handleOffline);
         };
     }, []);
+
+    useEffect(() => {
+        if (!isAdminAuthenticated && auth.currentUser && (
+            auth.currentUser.uid === 'admin_session_user' ||
+            auth.currentUser.email?.includes('@controlface.internal')
+        )) {
+            signOut(auth).catch(() => {});
+        }
+    }, [isAdminAuthenticated]);
 
     useEffect(() => {
         window.addEventListener('beforeinstallprompt', (e) => {

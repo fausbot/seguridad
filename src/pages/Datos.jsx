@@ -73,6 +73,7 @@ export default function Datos() {
     const [isSyncingFull, setIsSyncingFull] = useState(false);
     const [isRefreshing, setIsRefreshing] = useState(false);
     const [refreshNonce, setRefreshNonce] = useState(0);
+    const [realtimeError, setRealtimeError] = useState(null);
     const lastRefreshNonceRef = useRef(0);
     const [periodOffset, setPeriodOffset] = useState(0); // Offset de navegación temporal (0 = presente, 1 = período anterior, etc.)
     const [employeesMap, setEmployeesMap] = useState({});
@@ -262,7 +263,9 @@ export default function Datos() {
         }
         const rangeCfg = RANGE_OPTIONS.find(r => r.key === selectedRange) || RANGE_OPTIONS[0];
 
+        setRealtimeError(null);
         const unsubscribe = subscribeToAttendanceByDays((updatedLogs, _bounds, syncMeta) => {
+            setRealtimeError(null);
             // Saneamiento proactivo en Firestore de falsos positivos históricos en registros internacionales
             updatedLogs.forEach((l) => {
                 if (!l.gpsAnomalies?.includes('ERR-08') && !l.timeTamperingDetails) return;
@@ -300,7 +303,13 @@ export default function Datos() {
             ensureEmployeesForLogs(updatedLogs).then((freshEmpMap) => {
                 if (freshEmpMap) setEmployeesMap({ ...freshEmpMap });
             }).catch(() => {});
-        }, rangeCfg.days, periodOffset);
+        }, rangeCfg.days, periodOffset, (subErr) => {
+            if (subErr?.code === 'permission-denied') {
+                setRealtimeError('Tu sesión administrativa perdió permisos (por expiración o cambio de usuario en otra pestaña). Presiona "Volver" e ingresa tu clave administrativa para reanudar En Vivo.');
+            } else {
+                setRealtimeError('Conexión intermitente con Firestore en tiempo real. Puedes usar "Refrescar página" si faltan registros recientes.');
+            }
+        });
 
         // Timeout de seguridad adaptativo: corto offline; amplio online para no apagar el skeleton antes de tiempo
         const safetyMs = (typeof navigator !== 'undefined' && navigator.onLine === false) ? 2500 : 25000;
@@ -414,8 +423,15 @@ export default function Datos() {
                 forceRefresh: false
             }).then(({ updatedCount, recoveredLogs }) => {
                 if (cancelled || updatedCount === 0) return;
+                const minMs = start.getTime();
+                const maxMs = end.getTime();
+                const inRangeRecovered = (recoveredLogs || []).filter(item => {
+                    const t = item?._computedTime || getLogTime(item);
+                    return t >= minMs && t <= maxMs;
+                });
+                if (inRangeRecovered.length === 0) return;
                 setAllLogs(prev => {
-                    const merged = [...prev, ...(recoveredLogs || [])];
+                    const merged = [...prev, ...inRangeRecovered];
                     const dedup = new Map();
                     merged.forEach(item => { if (item?.id) dedup.set(item.id, { ...item }); });
                     return Array.from(dedup.values()).sort((a, b) => getLogTime(b) - getLogTime(a));
@@ -1484,6 +1500,19 @@ export default function Datos() {
                                 </div>
                             </div>
                         </div>
+                    </div>
+                )}
+
+                {realtimeError && (
+                    <div className="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl flex items-center justify-between gap-3 text-sm font-semibold shadow-sm">
+                        <span>⚠️ {realtimeError}</span>
+                        <button
+                            type="button"
+                            onClick={() => navigate('/login')}
+                            className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg whitespace-nowrap"
+                        >
+                            Reautenticar
+                        </button>
                     </div>
                 )}
 

@@ -545,7 +545,7 @@ describe("getReliableLocation - cascada de 5 niveles", () => {
 
         const latestGpsRef = { current: null };
 
-        const mockGetCurrentPosition = (opts) =>
+        const mockGetCurrentPosition = () =>
             Promise.reject({ code: 2, message: 'Position unavailable' });
 
         // El watcher recibe una fijación válida 300ms después, dentro de la ventana
@@ -575,5 +575,26 @@ describe("getReliableLocation - cascada de 5 niveles", () => {
         assert.strictEqual(resultado.source, 'alta-precision');
         assert.strictEqual(resultado.latitude, 4.7110);
         assert.strictEqual(resultado.longitude, -74.0721);
+    });
+
+    test('Nivel 2: tolera reloj local atrasado (timestamp GNSS 2 min adelante) en respuesta directa', async () => {
+        const now = Date.now();
+        const mockGetCurrentPosition = () => Promise.resolve({
+            coords: { latitude: 4.6510, longitude: -74.0830, accuracy: 12 },
+            timestamp: now + 120000 // Reloj local 2 minutos atrasado vs GNSS
+        });
+
+        const resultado = await getReliableLocation({
+            latestGpsRef: { current: null },
+            arrivalRef: { current: null },
+            timeoutSatelite: 200,
+            timeoutWifi: 200,
+            maxWaitMs: 600,
+            getCurrentPosition: mockGetCurrentPosition
+        });
+
+        assert.strictEqual(resultado.level, 2);
+        assert.strictEqual(resultado.latitude, 4.6510);
+        assert.strictEqual(resultado.longitude, -74.0830);
     });
 });

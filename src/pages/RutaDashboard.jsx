@@ -9,6 +9,7 @@ import { addWatermarkToImage, fetchServerDate, fetchLocationName } from '../util
 import { getColombiaDateTime, getMillisFromDateTime, getTimeZoneFromCoords, getExactDate, COLOMBIA_TZ } from '../utils/timezone';
 import { saveOfflineRecord, getPendingCount, deleteOfflineRecord, updateOfflineRecord, updateOfflineRecordGPS, getPendingRecords, markPhase2InFlight, unmarkPhase2InFlight } from '../services/offlineStorage';
 import { acquireVariableCamera, releaseCamera, getCameraErrorInfo } from '../utils/cameraManager';
+import OfflineReconnectBanner from '../components/dashboard/OfflineReconnectBanner';
 import UpdateBadge from '../components/common/UpdateBadge';
 import { getReliableLocation, MAX_FEED_ARRIVAL_ACCURACY } from '../utils/getReliableLocation';
 import { resilientSetDoc, resilientBatchSet } from '../services/resilientFirestore';
@@ -33,6 +34,11 @@ export default function RutaDashboard() {
     const cameraSessionIdRef = useRef(0);
     const lastStatusCheckRef = useRef(0);
     const checkVisitStatusRef = useRef(null);
+    const currentUserRef = useRef(currentUser);
+    const currentUserEmail = (currentUser?.email || '').trim().toLowerCase();
+    useEffect(() => {
+        currentUserRef.current = currentUser;
+    }, [currentUser]);
 
     const [allowedActions, setAllowedActions] = useState({ entry: true, exit: false });
     const [hasActiveShift, setHasActiveShift] = useState(false); // DEFAULT FALSE para evitar turnos huerfanos (loophole)
@@ -118,7 +124,8 @@ export default function RutaDashboard() {
 
         const checkVisitStatus = async () => {
             lastStatusCheckRef.current = Date.now();
-            if (!currentUser) return;
+            const activeUser = currentUserRef.current;
+            if (!activeUser) return;
 
             // Validar caché local inicial por si ruta_active ya fue desactivado
             try {
@@ -165,7 +172,7 @@ export default function RutaDashboard() {
                 }
             }
 
-            const rawEmail = currentUser.email || '';
+            const rawEmail = activeUser.email || '';
             const userEmail = rawEmail.trim().toLowerCase();
 
             const clearRutaStorage = () => {
@@ -271,7 +278,7 @@ export default function RutaDashboard() {
                         getColombiaDateTime(new Date(Date.now() - DAY_MS)).fecha,
                         getColombiaDateTime(new Date(Date.now() + DAY_MS)).fecha
                     ])];
-                    const snaps = await Promise.all(
+                    const results = await Promise.allSettled(
                         recentDates.map(f =>
                             fetchWithTimeout(
                                 getDocs(query(
@@ -283,19 +290,25 @@ export default function RutaDashboard() {
                             )
                         )
                     );
-                    const docs = snaps.flatMap(s => s ? s.docs : []);
+                    const docs = results.flatMap(r => (r.status === 'fulfilled' && r.value) ? r.value.docs : []);
                     return { empty: docs.length === 0, docs };
                 };
 
-                const snapAtt = await fetchUserAttendance(userEmail);
-                if (snapAtt && !snapAtt.empty) {
-                    candidateAtt.push(...snapAtt.docs.map(d => d.data()));
-                }
+                if (navigator.onLine && auth.currentUser) {
+                    try {
+                        const snapAtt = await fetchUserAttendance(userEmail);
+                        if (snapAtt && !snapAtt.empty) {
+                            candidateAtt.push(...snapAtt.docs.map(d => d.data()));
+                        }
 
-                if (rawEmail && rawEmail !== userEmail) {
-                    const snapRaw = await fetchUserAttendance(rawEmail);
-                    if (snapRaw && !snapRaw.empty) {
-                        candidateAtt.push(...snapRaw.docs.map(d => d.data()));
+                        if (rawEmail && rawEmail !== userEmail) {
+                            const snapRaw = await fetchUserAttendance(rawEmail);
+                            if (snapRaw && !snapRaw.empty) {
+                                candidateAtt.push(...snapRaw.docs.map(d => d.data()));
+                            }
+                        }
+                    } catch (remoteAttErr) {
+                        console.warn("⚠️ Error consultando asistencia remota en Ruta (conservando IndexedDB):", remoteAttErr.message);
                     }
                 }
 
@@ -324,11 +337,12 @@ export default function RutaDashboard() {
                         }
                     }
 
-                    // Inferencia de turno activo si hay actividad de ruta reciente (< 16h)
+                    // Inferencia de turno activo si hay actividad de ruta reciente (< 16h) y posterior a la última Salida
                     if (!isCloudShiftActive && routeRecords.length > 0) {
                         const lastR = routeRecords[0];
-                        const diffR = getMillisAtt(lastR) > 0 ? (nowMs - getMillisAtt(lastR)) / (1000 * 60 * 60) : 999;
-                        if (diffR <= 16) {
+                        const lastRMs = getMillisAtt(lastR);
+                        const diffR = lastRMs > 0 ? (nowMs - lastRMs) / (1000 * 60 * 60) : 999;
+                        if (diffR <= 16 && lastRMs > lastGeneralMs) {
                             isCloudShiftActive = true;
                         }
                     }
@@ -403,7 +417,18 @@ export default function RutaDashboard() {
         checkVisitStatus();
 
         const bgWatchIds = bgWatchIdsRef.current;
+        const camSessionRef = cameraSessionIdRef;
+        const videoNode = videoRef.current;
         return () => {
+            camSessionRef.current += 1;
+            if (videoNode) videoNode.srcObject = null;
+            if (streamRef.current) {
+                streamRef.current.getTracks().forEach((t) => {
+                    try { t.stop(); } catch { /* ignore */ }
+                    try { t.enabled = false; } catch { /* ignore */ }
+                });
+                streamRef.current = null;
+            }
             if (watchPositionIdRef.current !== null && navigator.geolocation) {
                 try { navigator.geolocation.clearWatch(watchPositionIdRef.current); } catch { /* ignore */ }
                 watchPositionIdRef.current = null;
@@ -415,7 +440,7 @@ export default function RutaDashboard() {
                 bgWatchIds.clear();
             }
         };
-    }, [currentUser, navigate]);
+    }, [currentUserEmail, navigate]);
 
     const startCamera = async (selectedMode) => {
         setCameraError(null);
@@ -489,6 +514,13 @@ export default function RutaDashboard() {
     useEffect(() => {
         const handleVisibilityChange = () => {
             if (document.hidden && (step === 'camera' || streamRef.current)) {
+                if (isCapturingRef.current) {
+                    if (streamRef.current) {
+                        streamRef.current.getTracks().forEach(t => { try { t.stop(); } catch { /* ignore */ } });
+                        streamRef.current = null;
+                    }
+                    return;
+                }
                 console.log("App en segundo plano, liberando dispositivo de cámara...");
                 handleCancelCamera();
             } else if (!document.hidden && step === 'idle' && (Date.now() - lastStatusCheckRef.current > 5 * 60 * 1000)) {
@@ -731,6 +763,7 @@ export default function RutaDashboard() {
                 locationName: address,
                 mode: currentMode
             });
+            const safeWatermarkedImage = (watermarkedImage && watermarkedImage !== 'data:,') ? watermarkedImage : imageSrc;
 
             // ✅ TIMEZONE DINÁMICO: Detecta zona por GPS (ej: Europe/Madrid en España, America/Bogota en Colombia)
             const { fecha, hora } = getColombiaDateTime(finalServerTimeObj, targetTz);
@@ -757,7 +790,7 @@ export default function RutaDashboard() {
             );
 
             setCapturedData({
-                image: watermarkedImage,
+                image: safeWatermarkedImage,
                 rawImage: imageSrc,
                 watermarkTimestamp: finalServerTime,
                 watermarkHasValidAddress: isAddrValidAtCapture,
@@ -1153,12 +1186,16 @@ export default function RutaDashboard() {
             setStep('success');
 
             // Actualizar estado persistente (siempre con email normalizado + timestamp de captura)
+            const effectiveRutaMode = mode || modeRef.current || capturedData?.metadata?.tipo;
             const _rawRuta = currentUser.email || '';
             const _normRuta = _rawRuta.trim().toLowerCase();
-            const captureMs = getMillisFromDateTime(capturedData.metadata.fecha, capturedData.metadata.hora) || Date.now();
+            const parsedCapturedAtMs = capturedData.metadata?.capturedAt ? Date.parse(capturedData.metadata.capturedAt) : NaN;
+            const captureMs = (!isNaN(parsedCapturedAtMs) && parsedCapturedAtMs > 0)
+                ? parsedCapturedAtMs
+                : (getMillisFromDateTime(capturedData.metadata.fecha, capturedData.metadata.hora) || Date.now());
             const nowMsStr = captureMs.toString();
 
-            if (mode === 'Llegada Cliente') {
+            if (effectiveRutaMode === 'Llegada Cliente') {
                 setAllowedActions({ entry: false, exit: true });
                 safeLocalSet(`lastRutaType_${_normRuta}`, 'Llegada Cliente');
                 safeLocalSet(`lastRutaTime_${_normRuta}`, nowMsStr);
@@ -1253,6 +1290,11 @@ export default function RutaDashboard() {
                     <div className="w-full flex flex-col gap-4">
                         {/* Aviso discreto de nueva versión */}
                         <UpdateBadge />
+                        <OfflineReconnectBanner
+                            userEmail={currentUser?.email || ''}
+                            displayName={currentUser?.displayName || ''}
+                            isVisible={navigator.onLine && isOfflineUser && !auth.currentUser}
+                        />
 
                         {/* Aviso: Sin turno activo */}
                         {!hasActiveShift && !isLoadingShift && (

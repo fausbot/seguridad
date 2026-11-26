@@ -148,23 +148,12 @@ test.describe('Bot Empleado E2E - Celular Simulado (Android 390x844)', () => {
         await setSimulatedOffline(context, mockState, false);
         await page.evaluate(() => window.dispatchEvent(new Event('online')));
 
-        // Al cerrarse la pestaña se perdió _offline_pending_auth; verificar banner de reconexión y re-autenticar
-        await expect(page.getByRole('button', { name: /Reconectar sesión/i })).toBeVisible({ timeout: 10000 });
-        await page.getByRole('button', { name: /Reconectar sesión/i }).click();
-        await page.waitForURL('**/login');
-        await page.reload();
-
-        // Re-entrar con modo offline breve para generar _offline_pending_auth y disparar re-autenticación silenciosa
-        await setSimulatedOffline(context, mockState, true);
-        await page.evaluate(() => window.dispatchEvent(new Event('offline')));
-        await loginThroughForm(page, 'bot.campo@tkc.com', 'BotPassword123!');
-
-        await setSimulatedOffline(context, mockState, false);
-        await page.waitForFunction(() => navigator.onLine === true, { timeout: 5000 });
-        await page.evaluate(() => {
-            window.dispatchEvent(new Event('online'));
-            window.dispatchEvent(new CustomEvent('cf_trigger_sync'));
-        });
+        // Al cerrarse la pestaña se perdió _offline_pending_auth; verificar banner de reconexión in-situ (sin logout a /login)
+        await expect(page.getByRole('button', { name: /Reconectar ahora/i })).toBeVisible({ timeout: 10000 });
+        await page.getByRole('button', { name: /Reconectar ahora/i }).click();
+        await expect(page.getByPlaceholder('Ingresa tu contraseña')).toBeVisible({ timeout: 5000 });
+        await page.getByPlaceholder('Ingresa tu contraseña').fill('BotPassword123!');
+        await page.getByRole('button', { name: /^Sincronizar$/i }).click();
 
         await expect(page.getByRole('heading', { name: /Bienvenido/i })).toBeVisible({ timeout: 15000 });
         await expect(page.getByText('Sesión offline — registros en cola local')).toBeHidden({ timeout: 15000 });

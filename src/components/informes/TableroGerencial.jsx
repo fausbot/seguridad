@@ -26,6 +26,7 @@ import {
 export default function TableroGerencial() {
     // ── Estados de Datos ────────────────────────────────────────────────────────
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState(null);
     const [rawAttendanceLogs, setRawAttendanceLogs] = useState([]);
     const [rawVisitas, setRawVisitas] = useState([]);
     const [employeesMap, setEmployeesMap] = useState({});
@@ -130,6 +131,7 @@ export default function TableroGerencial() {
 
     const loadData = useCallback(async () => {
         setLoading(true);
+        setLoadError(null);
         try {
             const range = { startISO: fetchWindow.startISO, endISO: fetchWindow.endISO };
             const [logs, visitas, empMap, snapSettings] = await Promise.all([
@@ -149,6 +151,10 @@ export default function TableroGerencial() {
             }
         } catch (err) {
             console.error('Error cargando datos para Tablero Gerencial:', err);
+            const msg = err?.code === 'permission-denied'
+                ? 'Tu sesión administrativa expiró o no tiene permisos para consultar el tablero. Vuelve a iniciar sesión como Administrador.'
+                : 'No se pudieron cargar los datos del tablero por un error de red o permisos.';
+            setLoadError(msg);
         } finally {
             setLoading(false);
         }
@@ -778,6 +784,22 @@ export default function TableroGerencial() {
             </div>
 
             {/* ── TARJETAS KPI GLOBALES (INFORMACIÓN) ───────────────────────── */}
+            {loadError && (
+                <div className="bg-red-50 border border-red-200 text-red-700 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+                    <div className="flex items-center gap-2 text-sm font-semibold">
+                        <AlertTriangle size={18} className="shrink-0 text-red-600" />
+                        <span>{loadError}</span>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={loadData}
+                        className="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5"
+                    >
+                        <RefreshCw size={13} />
+                        Reintentar
+                    </button>
+                </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {/* KPI 1: Horas Totales */}
                 <div className="bg-white rounded-2xl p-5 shadow-lg border-l-4 border-blue-600 flex flex-col justify-between">

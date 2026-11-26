@@ -10,6 +10,12 @@ export function useAuth() {
     return useContext(AuthContext);
 }
 
+const isAdminSessionUser = (u) => Boolean(u) && (
+    u.uid === 'admin_session_user' ||
+    u.email?.includes('admin_session_user') ||
+    u.email?.includes('@controlface.internal')
+);
+
 const readSavedOfflineUser = () => {
     try {
         const savedOffline = localStorage.getItem('offline_session_user');
@@ -41,6 +47,10 @@ export function AuthProvider({ children }) {
 
     // Mantenemos esto temporalmente por retrocompatibilidad mientras migramos otras páginas
     const isAdminAuthenticated = Object.values(adminAccess).some(val => val === true);
+    const isAdminAuthRef = useRef(isAdminAuthenticated);
+    useEffect(() => {
+        isAdminAuthRef.current = isAdminAuthenticated;
+    }, [isAdminAuthenticated]);
 
     const grantAccess = useCallback(async (route, adminSecret = '') => {
         await setVaultAdminUnlocked(true, adminSecret);
@@ -56,6 +66,9 @@ export function AuthProvider({ children }) {
             '/configuracion': false,
             '/turnos': false
         });
+        if (auth.currentUser && isAdminSessionUser(auth.currentUser)) {
+            signOut(auth).catch(() => {});
+        }
     }, []);
 
     const login = useCallback((email, password) => {
@@ -68,6 +81,9 @@ export function AuthProvider({ children }) {
      * @param {{ email: string, displayName: string }} userData
      */
     const setOfflineUser = useCallback(({ email, displayName }) => {
+        if (auth.currentUser && isAdminSessionUser(auth.currentUser)) {
+            signOut(auth).catch(() => {});
+        }
         const virtualUser = {
             email,
             displayName: displayName || email,
@@ -106,7 +122,7 @@ export function AuthProvider({ children }) {
      */
     const attemptAutoOnlineAuth = useCallback(async () => {
         if (!navigator.onLine) return null;
-        if (auth.currentUser) {
+        if (auth.currentUser && !isAdminSessionUser(auth.currentUser)) {
             setCurrentUser(auth.currentUser);
             setIsOfflineUser(false);
             try {
@@ -141,6 +157,17 @@ export function AuthProvider({ children }) {
     useEffect(() => {
         const unsubscribe = onAuthStateChanged(auth, (user) => {
             if (user) {
+                // Si el navegador conservó la sesión técnica de admin mientras había un empleado offline
+                // y no hay vista administrativa activa, proteger la sesión offline del empleado.
+                if (isAdminSessionUser(user) && !isAdminAuthRef.current) {
+                    const savedOffline = readSavedOfflineUser();
+                    if (savedOffline) {
+                        setCurrentUser(savedOffline);
+                        setIsOfflineUser(true);
+                        setLoading(false);
+                        return;
+                    }
+                }
                 // Usuario autenticado por Firebase en línea
                 setCurrentUser(user);
                 setIsOfflineUser(false);
@@ -172,7 +199,7 @@ export function AuthProvider({ children }) {
 
         // Al recuperar conexión a internet, intentar re-autenticación silenciosa si estamos en sesión offline
         const handleOnline = () => {
-            if (!auth.currentUser) {
+            if (!auth.currentUser || isAdminSessionUser(auth.currentUser)) {
                 attemptAutoOnlineAuth();
             }
         };

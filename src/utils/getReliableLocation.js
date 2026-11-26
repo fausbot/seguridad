@@ -26,6 +26,19 @@ export function isFreshTimestamp(timestamp, maxAgeMs, maxFutureSkewMs = 5000) {
 }
 
 /**
+ * Para respuestas directas de getCurrentPosition({ maximumAge: 0 }), tolera reloj local atrasado hasta 15 min
+ * respecto al reloj atómico GNSS/servidor si la llamada respondió dentro de su propio timeout.
+ */
+function isFreshDirectFix(timestamp, maxAgeMs, callStartMs, callTimeoutMs) {
+    if (isFreshTimestamp(timestamp, maxAgeMs)) return true;
+    if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) return false;
+    const now = Date.now();
+    const futureSkew = timestamp - now;
+    const elapsedCall = now - callStartMs;
+    return futureSkew > 0 && futureSkew <= 15 * 60 * 1000 && elapsedCall >= 0 && elapsedCall <= (callTimeoutMs + 1000);
+}
+
+/**
  * Normalizador polimórfico de coordenadas.
  * Acepta tanto objetos planos ({ latitude, accuracy, ... }) como objetos nativos
  * de la API GeolocationPosition del navegador ({ coords: { latitude, accuracy, ... }, timestamp }).
@@ -205,7 +218,7 @@ export async function getReliableLocation(options = {}) {
                         timestamp: timestamp
                     }));
                 }
-            } catch (e) {
+            } catch {
                 // Ignore localStorage errors
             }
         }
@@ -283,9 +296,11 @@ export async function getReliableLocation(options = {}) {
 
         try {
             let sateliteError = null;
+            const satCallStartMs = Date.now();
+            const satCallTimeoutMs = Math.min(timeoutSatelite, remainingTime());
             const satelitePromise = nativeGetPos({
                 enableHighAccuracy: true,
-                timeout: Math.min(timeoutSatelite, remainingTime()),
+                timeout: satCallTimeoutMs,
                 maximumAge: 0
             });
 
@@ -313,7 +328,7 @@ export async function getReliableLocation(options = {}) {
                         typeof cur.accuracy === 'number' &&
                         cur.accuracy >= 0 &&
                         cur.accuracy <= 65 &&
-                        isFreshTimestamp(cur.timestamp, 15000)
+                        isFreshDirectFix(cur.timestamp, 15000, satCallStartMs, satCallTimeoutMs)
                     ) {
                         cleanupTimers();
                         resolve({
@@ -333,7 +348,7 @@ export async function getReliableLocation(options = {}) {
                 pollTimeout = setTimeout(() => {
                     cleanupTimers();
                     resolve(null);
-            }, Math.min(timeoutSatelite, remainingTime()));
+            }, satCallTimeoutMs);
             });
 
             let sateliteWinner = null;
@@ -350,7 +365,7 @@ export async function getReliableLocation(options = {}) {
                 isRealLocation(satWinnerCoords.latitude, satWinnerCoords.longitude) &&
                 typeof satWinnerCoords.accuracy === 'number' &&
                 satWinnerCoords.accuracy >= 0 &&
-                isFreshTimestamp(satWinnerCoords.timestamp, 30000)
+                isFreshDirectFix(satWinnerCoords.timestamp, 30000, satCallStartMs, satCallTimeoutMs)
             ) {
                 // Caso 2a: Satélite puro (<= 65m) -> Retorno Nivel 2
                 if (satWinnerCoords.accuracy <= 65) {
@@ -436,9 +451,11 @@ export async function getReliableLocation(options = {}) {
         // 3b. Consulta rápida sin forzar satélites (enableHighAccuracy: false)
         if (nativeGetPos) {
             try {
+                const wifiCallStartMs = Date.now();
+                const wifiCallTimeoutMs = Math.min(timeoutWifi, remainingTime());
                 const wifiPos = await nativeGetPos({
                     enableHighAccuracy: false,
-                    timeout: Math.min(timeoutWifi, remainingTime()),
+                    timeout: wifiCallTimeoutMs,
                     maximumAge: 60000
                 });
 
@@ -448,7 +465,7 @@ export async function getReliableLocation(options = {}) {
                     isRealLocation(wc.latitude, wc.longitude) &&
                     typeof wc.accuracy === 'number' &&
                     wc.accuracy >= 0 &&
-                    isFreshTimestamp(wc.timestamp, 60000)
+                    isFreshDirectFix(wc.timestamp, 60000, wifiCallStartMs, wifiCallTimeoutMs)
                 ) {
                     // 🛑 GATE CRÍTICO: Si la precisión supera 250m (es torre celular lejana),
                     // NO se acepta como Wi-Fi. Debe caer a memoria de llegada o fallo real.

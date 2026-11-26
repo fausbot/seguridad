@@ -146,12 +146,19 @@ export async function applyPwaUpdate() {
                     registration.waiting.postMessage({ type: 'SKIP_WAITING' });
                     await waitController;
                     swActivated = true;
-                } else if (serverDetectedVersion && serverDetectedVersion !== currentVersion && navigator.onLine) {
-                    // Si no hubo worker en espera pero el servidor publicó versión distinta,
-                    // purgar caché SW obsoleto para evitar bucle de recarga en /login.
-                    const cacheNames = await caches.keys().catch(() => []);
-                    await Promise.all(cacheNames.map((n) => caches.delete(n).catch(() => {})));
-                    await registration.unregister().catch(() => {});
+                } else if (serverDetectedVersion && serverDetectedVersion !== currentVersion && navigator.onLine && !registration.installing) {
+                    // Solo purgar caché obsoleto si NO hay un worker instalándose y confirmamos red real;
+                    // siempre preservar faceapi-models-v1 para no perder reconocimiento facial offline.
+                    const probe = await fetch('/?t=' + Date.now(), { cache: 'no-store' }).catch(() => null);
+                    if (probe && probe.ok) {
+                        const cacheNames = await caches.keys().catch(() => []);
+                        await Promise.all(
+                            cacheNames
+                                .filter((n) => n !== 'faceapi-models-v1')
+                                .map((n) => caches.delete(n).catch(() => {}))
+                        );
+                        await registration.unregister().catch(() => {});
+                    }
                 }
             }
         } catch (e) {

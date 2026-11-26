@@ -34,11 +34,17 @@ service cloud.firestore {
     // Escritura blindada: Solo el Administrador (o centinela de fusión manual de empleados).
     match /settings/employeeFields {
       allow read: if true;
-      allow write: if isAdmin() || (
+      allow create: if isAdmin() || (
+        signedIn() &&
+        request.resource.data.keys().hasOnly(['_vSyncAt', '_vSyncMs', '_vSyncToken', '_vSyncReason']) &&
+        request.resource.data._vSyncReason == 'merge_manual_attendance'
+      );
+      allow update: if isAdmin() || (
         signedIn() &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['_vSyncAt', '_vSyncMs', '_vSyncToken', '_vSyncReason']) &&
         request.resource.data._vSyncReason == 'merge_manual_attendance'
       );
+      allow delete: if isAdmin();
     }
 
     // ─── 4. COLA DE BORRADO ───────────────────────────────────────────────────

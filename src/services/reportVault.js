@@ -762,16 +762,17 @@ export const checkCloudVaultSentinel = async () => {
  * sin obligar al computador que originó el borrado a re-descargar sus 60 días
  * y agrupando borrados consecutivos en una sola escritura (debounce de 1.8s).
  */
-export const notifyVaultDeletionInCloud = async (reason = 'record_deleted') => {
+export const notifyVaultDeletionInCloud = async (reason = 'record_deleted', collectionsToAdvance = ['attendance']) => {
     const nowMs = Date.now();
     const newToken = `${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
 
     _sentinelCache.checkedAtMs = nowMs;
     _sentinelCache.lastToken = newToken;
 
-    // Este computador YA eliminó los registros de su propio contenedor local en deleteVaultRecords;
-    // actualizamos su token local para que no se auto-invalide ni redescargue 60 días innecesariamente.
-    ['attendance', 'visitas', 'incidents'].forEach((col) => {
+    // Este computador solo avanza el token local en las colecciones efectivamente purgadas aquí;
+    // así no oculta borrados previos hechos por otros PCs en colecciones aún no sincronizadas (ej: visitas/incidents).
+    const cols = Array.isArray(collectionsToAdvance) ? collectionsToAdvance : [collectionsToAdvance];
+    cols.filter(Boolean).forEach((col) => {
         persistMetaTokenInIDB(col, newToken);
     });
 
@@ -1057,11 +1058,11 @@ export const getLogsFromVault = async (collectionName, fromMs, toMs, forceFreshD
 /**
  * Inserta o actualiza inmediatamente un registro en el contenedor cifrado.
  */
-export const upsertVaultRecord = async (collectionName, id, partialOrFullData) => {
+export const upsertVaultRecord = async (collectionName, id, partialOrFullData, replaceFull = false) => {
     if (!isDesktopComputer() || !isVaultUnlocked()) return;
     try {
         const { map } = await loadVaultFromIDB(collectionName);
-        const existing = map.get(id) || { id };
+        const existing = replaceFull ? { id } : (map.get(id) || { id });
         const merged = { ...existing, ...partialOrFullData, id };
         Object.keys(merged).forEach((k) => {
             if (merged[k] === undefined) delete merged[k];
@@ -1094,7 +1095,7 @@ export const upsertVaultRecord = async (collectionName, id, partialOrFullData) =
  */
 export const deleteVaultRecords = async (collectionName, ids = [], notifyCloud = true) => {
     if (notifyCloud) {
-        notifyVaultDeletionInCloud(`delete_${collectionName}`).catch(() => {});
+        notifyVaultDeletionInCloud(`delete_${collectionName}`, [collectionName]).catch(() => {});
     }
     if (!isDesktopComputer()) return;
     if (!ids || ids.length === 0) return;

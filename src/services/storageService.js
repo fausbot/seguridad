@@ -467,7 +467,7 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
             logsByUserDateType.get(key).push(log);
         }
 
-        const minWindowMs = (windowStartMs || (Date.now() - 7 * 24 * 60 * 60 * 1000)) - 12 * 60 * 60 * 1000;
+        const minWindowMs = windowStartMs || (Date.now() - 7 * 24 * 60 * 60 * 1000);
         const maxWindowMs = (windowEndMs || Date.now()) + 12 * 60 * 60 * 1000;
         const recentRescueCutoffMs = Date.now() - 5 * 24 * 60 * 60 * 1000;
 
@@ -565,9 +565,18 @@ export const reconcileStoragePhotosForLiveLogs = async (logs, { windowStartMs, w
                     if (deletedIdsSet.has(String(targetDocId).toLowerCase())) continue;
 
                     // Protección tras puentes festivos: si el documento YA existe en Firestore (por ejemplo, fuera de la
-                    // ventana delta de 48h o con una hora editada manualmente por Katherin), jamás sobrescribir ni revertir.
-                    const existingCloudSnap = await getDoc(doc(db, 'attendance', targetDocId));
-                    if (existingCloudSnap.exists()) {
+                    // ventana delta de 48h o con una hora editada manualmente por Katherin) o ya existe entrada/salida ese día, jamás sobrescribir ni duplicar.
+                    const expectedTipo = cm.tipoRegistro || item.prefix;
+                    const [existingCloudSnap, existingDayTypeSnap] = await Promise.all([
+                        getDoc(doc(db, 'attendance', targetDocId)),
+                        getDocs(query(
+                            collection(db, 'attendance'),
+                            where('usuario', '==', emailReal),
+                            where('fecha', '==', item.fecha),
+                            where('tipo', '==', expectedTipo)
+                        )).catch(() => ({ empty: true }))
+                    ]);
+                    if (existingCloudSnap.exists() || !existingDayTypeSnap.empty) {
                         continue;
                     }
 

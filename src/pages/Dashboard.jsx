@@ -16,6 +16,7 @@ import SuccessView from '../components/dashboard/SuccessView';
 import { saveOfflineRecord, getPendingRecords, getPendingCount, deleteOfflineRecord, updateOfflineRecord, updateOfflineRecordGPS, markPhase2InFlight, unmarkPhase2InFlight } from '../services/offlineStorage';
 import { acquireSelfieCamera, acquireRearCamera, releaseCamera, getCameraErrorInfo } from '../utils/cameraManager';
 import UpdateBadge from '../components/common/UpdateBadge';
+import OfflineReconnectBanner from '../components/dashboard/OfflineReconnectBanner';
 import { getReliableLocation, MAX_FEED_ARRIVAL_ACCURACY, MAX_WIFI_ACCURACY } from '../utils/getReliableLocation';
 import { upsertVaultRecord } from '../services/reportVault';
 import { resilientSetDoc, resilientBatchSet } from '../services/resilientFirestore';
@@ -65,6 +66,21 @@ export default function Dashboard() {
     const lastStatusCheckRef = useRef(0);
     const checkLastStatusRef = useRef(null);
     const refreshCompanySettingsRef = useRef(null);
+    const currentUserRef = useRef(currentUser);
+    const currentUserEmail = (currentUser?.email || '').trim().toLowerCase();
+    useEffect(() => {
+        currentUserRef.current = currentUser;
+    }, [currentUser]);
+
+    const resolveEffectiveMode = (curMode, curRefMode, tipo) => {
+        if (curMode) return curMode;
+        if (curRefMode) return curRefMode;
+        const norm = (tipo || '').trim().toLowerCase();
+        if (norm === 'entrada') return 'entry';
+        if (norm === 'salida') return 'exit';
+        if (norm === 'novedad') return 'incident';
+        return null;
+    };
 
     const [mode, setMode] = useState(null); // 'entry', 'exit', 'incident'
     const [pendingMode, setPendingMode] = useState(null); // modo a usar cuando se reintenta
@@ -463,12 +479,13 @@ export default function Dashboard() {
 
         const checkLastStatus = async () => {
             lastStatusCheckRef.current = Date.now();
-            if (!currentUser) {
+            const activeUser = currentUserRef.current;
+            if (!activeUser) {
                 setLoadingState(false);
                 return;
             }
 
-            const rawEmail = currentUser.email || '';
+            const rawEmail = activeUser.email || '';
             const userEmail = rawEmail.trim().toLowerCase();
 
             const getRecordMillis = (r) => {
@@ -614,7 +631,7 @@ export default function Dashboard() {
                         getColombiaDateTime(new Date(Date.now() - DAY_MS)).fecha,
                         getColombiaDateTime(new Date(Date.now() + DAY_MS)).fecha
                     ])];
-                    const snaps = await Promise.all(
+                    const results = await Promise.allSettled(
                         recentDates.map(f =>
                             fetchWithTimeout(
                                 getDocs(query(
@@ -626,20 +643,26 @@ export default function Dashboard() {
                             )
                         )
                     );
-                    const docs = snaps.flatMap(s => s ? s.docs : []);
+                    const docs = results.flatMap(r => (r.status === 'fulfilled' && r.value) ? r.value.docs : []);
                     return { empty: docs.length === 0, docs };
                 };
 
-                const snapLower = await fetchUserAttendance(userEmail);
-                if (snapLower && !snapLower.empty) {
-                    candidateRecords.push(...snapLower.docs.map(d => d.data()));
-                }
+                if (navigator.onLine && auth.currentUser) {
+                    try {
+                        const snapLower = await fetchUserAttendance(userEmail);
+                        if (snapLower && !snapLower.empty) {
+                            candidateRecords.push(...snapLower.docs.map(d => d.data()));
+                        }
 
-                // Si el email original tenía mayúsculas y difiere de userEmail
-                if (rawEmail && rawEmail !== userEmail) {
-                    const snapRaw = await fetchUserAttendance(rawEmail);
-                    if (snapRaw && !snapRaw.empty) {
-                        candidateRecords.push(...snapRaw.docs.map(d => d.data()));
+                        // Si el email original tenía mayúsculas y difiere de userEmail
+                        if (rawEmail && rawEmail !== userEmail) {
+                            const snapRaw = await fetchUserAttendance(rawEmail);
+                            if (snapRaw && !snapRaw.empty) {
+                                candidateRecords.push(...snapRaw.docs.map(d => d.data()));
+                            }
+                        }
+                    } catch (remoteFetchErr) {
+                        console.warn("⚠️ Error consultando asistencia remota (conservando IndexedDB):", remoteFetchErr.message);
                     }
                 }
 
@@ -723,6 +746,8 @@ export default function Dashboard() {
         checkLastStatus();
 
         const bgWatchIds = bgWatchIdsRef.current;
+        const videoNode = videoRef.current;
+        const camSessionRef = cameraSessionIdRef;
         return () => {
             window.removeEventListener('online', handleOnline);
             window.removeEventListener('offline', handleOffline);
@@ -736,14 +761,17 @@ export default function Dashboard() {
                 });
                 bgWatchIds.clear();
             }
+            camSessionRef.current += 1;
+            if (videoNode) videoNode.srcObject = null;
             if (streamRef.current) {
                 streamRef.current.getTracks().forEach(track => {
-                    track.stop();
+                    try { track.stop(); } catch { /* ignorar */ }
                     try { track.enabled = false; } catch { /* ignorar error al detener track */ }
                 });
+                streamRef.current = null;
             }
         };
-    }, [logout, currentUser, navigate]);
+    }, [logout, currentUser?.email, currentUserEmail, navigate]);
 
     // --- LIVENESS: Reto de Rotación de Cabeza ---
     // Detecta el giro de la cabeza (Yaw) usando la posición de la nariz relativa a los ojos.
@@ -972,6 +1000,13 @@ export default function Dashboard() {
     useEffect(() => {
         const handleVisibilityChange = () => {
             if (document.hidden && (step === 'camera' || streamRef.current)) {
+                if (isCapturingRef.current) {
+                    if (streamRef.current) {
+                        streamRef.current.getTracks().forEach(t => { try { t.stop(); } catch { /* ignorar */ } });
+                        streamRef.current = null;
+                    }
+                    return;
+                }
                 console.log("App en segundo plano, liberando dispositivo de cámara...");
                 handleStopCamera();
             } else if (!document.hidden && step === 'idle' && (Date.now() - lastStatusCheckRef.current > 5 * 60 * 1000)) {
@@ -1191,14 +1226,14 @@ export default function Dashboard() {
             setCaptureFlash(f => !f);
 
             // Fix #4: Detener el liveness ANTES de lanzar detección facial
-            // Evita que dos detectores compitan por los recursos del modelo al mismo tiempo
+            // y pasar inmediatamente a 'processing' + apagar la cámara (el canvas ya congeló el frame).
             isLivenessRunningRef.current = false;
             if (livenessIntervalRef.current) {
                 cancelAnimationFrame(livenessIntervalRef.current);
                 livenessIntervalRef.current = null;
             }
-
-            // INICIO DE PROCESAMIENTO PARALELO
+            stopCamera();
+            setStep('processing');
             setStatusMessage('Verificando identidad y ubicación...');
 
             // Definimos las promesas para ganar tiempo
@@ -1270,11 +1305,8 @@ export default function Dashboard() {
                 setFaceError('');
             }
 
-            // La foto y el reconocimiento ya terminaron: apagar cámara y permitir
-            // que el empleado mueva el teléfono mientras concluye la ventana GPS.
-            stopCamera();
+            // La verificación facial terminó: continuar esperando la ventana GPS si aún está en curso.
             setStatusMessage('Buscando GPS...');
-            setStep('processing');
             const position = await locationPromise;
 
             const { latitude, longitude, accuracy, gpsTieneCoordenadas, gpsTienePrecisionValida, gpsDisponible, locationLabel } = resolveGpsCaptureState(position);
@@ -1437,8 +1469,9 @@ export default function Dashboard() {
                 coords: gpsCoords,
                 locationLabel: gpsDisponible ? locationLabel : 'UBICACION',
                 locationName: address,
-                mode: mode
+                mode: modeRef.current || mode
             });
+            const safeWatermarkedImage = (watermarkedImage && watermarkedImage !== 'data:,') ? watermarkedImage : imageSrc;
 
             // STORE DATA FOR PREVIEW
             // ✅ TIMEZONE DINÁMICO: Detecta zona por GPS (ej: Europe/Madrid en España, America/Bogota en Colombia)
@@ -1473,7 +1506,7 @@ export default function Dashboard() {
             );
 
             setCapturedData({
-                image: watermarkedImage,    // Preview para el usuario (puede tener "GPS no disponible")
+                image: safeWatermarkedImage,    // Preview para el usuario (puede tener "GPS no disponible")
                 rawImage: imageSrc,         // ← Foto original SIN marca — para subir cuando llegue internet
                 watermarkTimestamp: finalServerTime,
                 locationLabel: gpsDisponible ? locationLabel : 'UBICACION',
@@ -1493,6 +1526,7 @@ export default function Dashboard() {
                     speed: typeof speed === 'number' && !isNaN(speed) ? speed : null,
                     heading: typeof heading === 'number' && !isNaN(heading) ? heading : null,
                     is_international: targetTz !== COLOMBIA_TZ,
+                    timeZone: targetTz,
                     gpsLevel: position.level || null,
                     gpsStatus: gpsStatus,
                     gpsQuality: gpsQuality,
@@ -1585,8 +1619,13 @@ export default function Dashboard() {
      *   entre la llegada al cliente y la salida de turno (1 segundo antes de la salida de turno, o justo después de la entrada).
      * NUNCA queda antes de la entrada al cliente ni antes de visitas previas.
      */
-    const getSmartAutoExitTime = (shiftExitFecha, shiftExitHora, clientEntryMs) => {
-        const shiftExitMs = getMillisFromDateTime(shiftExitFecha, shiftExitHora) || Date.now();
+    const getSmartAutoExitTime = (shiftExitFecha, shiftExitHora, clientEntryMs, targetTz = COLOMBIA_TZ, shiftExitMsOverride = null) => {
+        const parsedOverride = typeof shiftExitMsOverride === 'string'
+            ? Date.parse(shiftExitMsOverride)
+            : Number(shiftExitMsOverride);
+        const shiftExitMs = (Number.isFinite(parsedOverride) && parsedOverride > 0)
+            ? parsedOverride
+            : (getMillisFromDateTime(shiftExitFecha, shiftExitHora) || Date.now());
         try {
             let autoExitMs;
 
@@ -1602,12 +1641,12 @@ export default function Dashboard() {
                 autoExitMs = shiftExitMs - 60000;
             }
 
-            const { fecha, hora } = getColombiaDateTime(new Date(autoExitMs));
+            const { fecha, hora } = getColombiaDateTime(new Date(autoExitMs), targetTz || COLOMBIA_TZ);
             return { fecha, hora, timestampMs: autoExitMs };
         } catch (e) {
             console.error("Error calculando hora inteligente de auto-cierre:", e);
             const fallbackMs = shiftExitMs - 1000;
-            const { fecha, hora } = getColombiaDateTime(new Date(fallbackMs));
+            const { fecha, hora } = getColombiaDateTime(new Date(fallbackMs), targetTz || COLOMBIA_TZ);
             return { fecha, hora, timestampMs: fallbackMs };
         }
     };
@@ -1618,7 +1657,8 @@ export default function Dashboard() {
         setStatusMessage('Guardando registro...');
 
         try {
-            const shouldSavePhoto = mode === 'incident' ? storageSettings?.storage_saveIncidentes !== false : storageSettings?.storage_saveAsistencia !== false;
+            const effectiveMode = resolveEffectiveMode(mode, modeRef.current, capturedData?.metadata?.tipo);
+            const shouldSavePhoto = effectiveMode === 'incident' ? storageSettings?.storage_saveIncidentes !== false : storageSettings?.storage_saveAsistencia !== false;
             const md = { ...capturedData.metadata, photoPending: Boolean(shouldSavePhoto), updatedAt: serverTimestamp() };
             const safeEmail = md.usuario.replace(/[@.]/g, '-');
             const safeFecha = (md.fecha || '').replace(/\//g, '-');
@@ -1626,13 +1666,13 @@ export default function Dashboard() {
             const deterministicDocId = `${safeEmail}_${safeFecha}_${safeHora}`;
 
             // 6. Almuerzo individual (solo si está habilitado y en modo individual)
-            if (mode === 'exit' && storageSettings?.calc_lunch === true && storageSettings?.calc_lunchMode === 'individual') {
+            if (effectiveMode === 'exit' && storageSettings?.calc_lunch === true && storageSettings?.calc_lunchMode === 'individual') {
                 md.applyLunch = applyLunch;
             }
 
             // --- AUTO CERRAR VISITAS ABIERTAS (ONLINE) ---
             let generatedClientDocId = null;
-            if (mode === 'exit' && storageSettings?.ruta_active === true) {
+            if (effectiveMode === 'exit' && storageSettings?.ruta_active === true) {
                 const _normEm = (currentUser.email || '').trim().toLowerCase();
                 const nowMs = Date.now();
                 const MAX_VISIT_AGE_MS = 16 * 60 * 60 * 1000; // 16 horas límite
@@ -1653,7 +1693,7 @@ export default function Dashboard() {
                             getColombiaDateTime(new Date(Date.now() - DAY_MS)).fecha,
                             getColombiaDateTime(new Date(Date.now() + DAY_MS)).fecha
                         ])];
-                        const snapsE = await Promise.all(
+                        const snapsE = await Promise.allSettled(
                             recentDates.map(f =>
                                 Promise.race([
                                     getDocs(query(
@@ -1662,10 +1702,10 @@ export default function Dashboard() {
                                         where("fecha", "==", f)
                                     )),
                                     new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout consulta entrada')), 3000))
-                                ]).catch(() => null)
+                                ])
                             )
                         );
-                        const entryDocs = snapsE.flatMap(s => s ? s.docs : []);
+                        const entryDocs = snapsE.flatMap(r => (r.status === 'fulfilled' && r.value) ? r.value.docs : []);
                         if (entryDocs.length > 0) {
                             const entries = entryDocs
                                 .map(d => d.data())
@@ -1717,7 +1757,7 @@ export default function Dashboard() {
                 // 3. Verificación defensiva contra Firestore si en localStorage no se detectó visita abierta
                 if (!isVisitOpen && navigator.onLine) {
                     try {
-                        let snapV = null;
+                        let vDocs = [];
                         const queryTimeout = (p) => Promise.race([
                             p,
                             new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout consulta visitas')), 3000))
@@ -1729,18 +1769,28 @@ export default function Dashboard() {
                                 orderBy("timestamp", "desc"),
                                 limit(5)
                             );
-                            snapV = await queryTimeout(getDocs(qVisitas));
+                            const snapV = await queryTimeout(getDocs(qVisitas));
+                            if (snapV && !snapV.empty) {
+                                vDocs = snapV.docs.map(d => d.data());
+                            }
                         } catch (idxErr) {
-                            console.warn("⚠️ Consulta con orderBy timestamp en visitas falló, usando fallback sin orderBy:", idxErr?.message);
-                            const qVisitasFallback = query(
-                                collection(db, "visitas"),
-                                where("usuario", "==", _normEm),
-                                limit(20)
+                            console.warn("⚠️ Consulta con orderBy timestamp en visitas falló, usando fallback por fechas:", idxErr?.message);
+                            const DAY_MS_V = 24 * 60 * 60 * 1000;
+                            const recentDatesV = [...new Set([
+                                getColombiaDateTime(new Date()).fecha,
+                                getColombiaDateTime(new Date(Date.now() - DAY_MS_V)).fecha,
+                                getColombiaDateTime(new Date(Date.now() + DAY_MS_V)).fecha
+                            ])];
+                            const settledV = await Promise.allSettled(
+                                recentDatesV.map(f => queryTimeout(getDocs(query(
+                                    collection(db, "visitas"),
+                                    where("usuario", "==", _normEm),
+                                    where("fecha", "==", f)
+                                ))))
                             );
-                            snapV = await queryTimeout(getDocs(qVisitasFallback));
+                            vDocs = settledV.flatMap(r => (r.status === 'fulfilled' && r.value) ? r.value.docs.map(d => d.data()) : []);
                         }
-                        if (snapV && !snapV.empty) {
-                            const vDocs = snapV.docs.map(d => d.data());
+                        if (vDocs.length > 0) {
                             vDocs.sort((a, b) => {
                                 const tA = a.timestamp?.toMillis ? a.timestamp.toMillis() : getMillisFromDateTime(a.fecha, a.hora);
                                 const tB = b.timestamp?.toMillis ? b.timestamp.toMillis() : getMillisFromDateTime(b.fecha, b.hora);
@@ -1769,7 +1819,13 @@ export default function Dashboard() {
 
                 if (isVisitOpen) {
                     try {
-                        const { fecha: clientExitFecha, hora: clientExitHora, timestampMs: clientExitTimestampMs } = getSmartAutoExitTime(md.fecha, md.hora, clientEntryMs);
+                        const { fecha: clientExitFecha, hora: clientExitHora, timestampMs: clientExitTimestampMs } = getSmartAutoExitTime(
+                            md.fecha,
+                            md.hora,
+                            clientEntryMs,
+                            md.timeZone || COLOMBIA_TZ,
+                            md.capturedAt
+                        );
                         let clientLat = md.latitud;
                         let clientLng = md.longitud;
                         // Si la salida no tiene GPS pero la llegada sí tenía coordenadas reales, heredarlas
@@ -1809,10 +1865,7 @@ export default function Dashboard() {
                         const clientSafeEmail = currentUser.email.replace(/[@.]/g, '-');
                         const clientSafeFecha = clientExitFecha.replace(/\//g, '-');
                         const clientSafeHora = clientExitHora.replace(/:/g, '-').replace(/\s/g, '');
-                        let clientDeterministicDocId = `${clientSafeEmail}_${clientSafeFecha}_${clientSafeHora}`;
-                        if (clientDeterministicDocId === deterministicDocId) {
-                            clientDeterministicDocId = `${clientDeterministicDocId}_autoclose`;
-                        }
+                        const clientDeterministicDocId = `${clientSafeEmail}_${clientSafeFecha}_${clientSafeHora}_autoclose`;
 
                         if (saveTimedOutRef.current) {
                             throw new Error("Firebase Timeout (ya delegado a cola offline)");
@@ -1865,7 +1918,7 @@ export default function Dashboard() {
                     safeLocalRemove(`lastRutaTime_${_normEmO}`);
                     if (currentUser.email !== _normEmO) safeLocalRemove(`lastRutaTime_${currentUser.email}`);
                 }
-            } else if (mode === 'exit') {
+            } else if (effectiveMode === 'exit') {
                 const _normEmO = (currentUser.email || '').trim().toLowerCase();
                 safeLocalRemove(`lastRutaType_${_normEmO}`);
                 if (currentUser.email !== _normEmO) safeLocalRemove(`lastRutaType_${currentUser.email}`);
@@ -1879,7 +1932,7 @@ export default function Dashboard() {
                 throw new Error("Firebase Timeout (ya delegado a cola offline)");
             }
 
-            if (mode === 'incident') {
+            if (effectiveMode === 'incident') {
                 // Guardar en colección separada con descripción (SDK + Fallback HTTPS REST)
                 await resilientSetDoc("incidents", deterministicDocId, {
                     ...md,
@@ -1992,18 +2045,19 @@ export default function Dashboard() {
 
     const handlePreviewSave = async () => {
         if (isSavingRef.current) return;
-        if (mode !== 'incident' && !faceVerified) {
+        const effectiveMode = resolveEffectiveMode(mode, modeRef.current, capturedData?.metadata?.tipo);
+        if (effectiveMode !== 'incident' && !faceVerified) {
             alert("Verificación facial fallida. No se puede guardar el registro.");
             return;
         }
-        if (mode === 'incident' && !incidentDescription.trim()) {
+        if (effectiveMode === 'incident' && !incidentDescription.trim()) {
             alert("Por favor describe la novedad antes de guardar.");
             return;
         }
 
         isSavingRef.current = true;
         try {
-        const isIncidente = mode === 'incident';
+        const isIncidente = effectiveMode === 'incident';
         const savePhoto = isIncidente ? storageSettings.storage_saveIncidentes : storageSettings.storage_saveAsistencia;
 
         setSavedOffline(false); // Resetear bandera offline antes de cada intento
@@ -2059,7 +2113,7 @@ export default function Dashboard() {
                 const bgLocationLabel = capturedData?.locationLabel || 'UBICACION';
                 const bgWatermarkHasValidAddress = Boolean(capturedData?.watermarkHasValidAddress);
                 const bgMetadata = { ...(capturedData?.metadata || {}) };
-                const bgMode = mode;
+                const bgMode = effectiveMode;
                 const bgDesc = incidentDescription;
                 const bgApplyLunch = applyLunch;
 
@@ -2217,14 +2271,14 @@ export default function Dashboard() {
             
             const finalMetadata = {
                 ...capturedData.metadata,
-                descripcion: mode === 'incident' ? incidentDescription.trim() : null
+                descripcion: effectiveMode === 'incident' ? incidentDescription.trim() : null
             };
-            if (mode === 'exit' && storageSettings?.calc_lunch === true && storageSettings?.calc_lunchMode === 'individual') {
+            if (effectiveMode === 'exit' && storageSettings?.calc_lunch === true && storageSettings?.calc_lunchMode === 'individual') {
                 finalMetadata.applyLunch = applyLunch;
             }
 
             // --- AUTO CERRAR VISITAS ABIERTAS (OFFLINE, antes de encolar Salida para preservar orden cronológico) ---
-            if (mode === 'exit' && storageSettings?.ruta_active === true) {
+            if (effectiveMode === 'exit' && storageSettings?.ruta_active === true) {
                 const _normEm2 = (currentUser.email || '').trim().toLowerCase();
                 const nowMs = Date.now();
                 const MAX_VISIT_AGE_MS = 16 * 60 * 60 * 1000;
@@ -2251,7 +2305,9 @@ export default function Dashboard() {
                         const { fecha: clientExitFecha, hora: clientExitHora, timestampMs: clientExitMs } = getSmartAutoExitTime(
                             capturedData.metadata.fecha,
                             capturedData.metadata.hora,
-                            rutaTimeLS
+                            rutaTimeLS,
+                            capturedData.metadata?.timeZone || COLOMBIA_TZ,
+                            capturedData.metadata?.capturedAt
                         );
                         const rawLoc = localStorage.getItem(`lastRutaLocation_${_normEm2}`) || localStorage.getItem(`lastRutaLocation_${currentUser.email}`) || '';
                         let clientLocalidad = 'Auto-cierre por fin de turno';
@@ -2315,7 +2371,7 @@ export default function Dashboard() {
                     locationLabel: capturedData.locationLabel || 'UBICACION',
                     watermarkHasValidAddress: Boolean(capturedData.watermarkHasValidAddress),
                     metadata: finalMetadata,
-                    mode: mode,
+                    mode: effectiveMode,
                     savePhoto: savePhoto,
                     latitude: capturedData.metadata.latitud,
                     longitude: capturedData.metadata.longitud,
@@ -2338,7 +2394,7 @@ export default function Dashboard() {
         setStep('success');
         setStatusMessage('¡Registro Exitoso!');
 
-        const tipoActual = mode === 'exit' ? 'Salida' : mode === 'entry' ? 'Entrada' : null;
+        const tipoActual = effectiveMode === 'exit' ? 'Salida' : effectiveMode === 'entry' ? 'Entrada' : null;
         if (tipoActual) {
             setAllowedActions(tipoActual === 'Entrada'
                 ? { entry: false, exit: true }
@@ -2346,7 +2402,10 @@ export default function Dashboard() {
             // 🔒 BLINDAJE: siempre guardar con email normalizado (minúsculas) + original si difiere
             const rawEm = currentUser.email || '';
             const normEm = rawEm.trim().toLowerCase();
-            const recordMs = getMillisFromDateTime(capturedData?.metadata?.fecha, capturedData?.metadata?.hora) || Date.now();
+            const parsedCapturedAtMs = capturedData?.metadata?.capturedAt ? Date.parse(capturedData.metadata.capturedAt) : NaN;
+            const recordMs = (!isNaN(parsedCapturedAtMs) && parsedCapturedAtMs > 0)
+                ? parsedCapturedAtMs
+                : (getMillisFromDateTime(capturedData?.metadata?.fecha, capturedData?.metadata?.hora) || Date.now());
             const nowMs = recordMs.toString();
             safeLocalSet(`lastAttendanceType_${normEm}`, tipoActual);
             safeLocalSet(`lastAttendanceTime_${normEm}`, nowMs);
@@ -2458,20 +2517,11 @@ export default function Dashboard() {
                         </div>
 
                         {/* Aviso cuando el sistema cerró la sesión offline temporal y ya hay internet para sincronizar */}
-                        {isOnline && isOfflineUser && (typeof sessionStorage === 'undefined' || !sessionStorage.getItem('_offline_pending_auth')) && (
-                            <div className="w-full bg-amber-50 border border-amber-300 rounded-2xl p-4 shadow-md flex flex-col gap-2 text-left">
-                                <p className="text-amber-800 text-xs font-semibold leading-snug">
-                                    📶 Ya tienes internet. Toca &quot;Reconectar sesión&quot; para subir registros pendientes en tu teléfono.
-                                </p>
-                                <button
-                                    type="button"
-                                    onClick={() => logout().then(() => navigate('/login'))}
-                                    className="w-full py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition"
-                                >
-                                    Reconectar sesión
-                                </button>
-                            </div>
-                        )}
+                        <OfflineReconnectBanner
+                            userEmail={currentUser?.email || ''}
+                            displayName={currentUser?.displayName || ''}
+                            isVisible={isOnline && isOfflineUser && !auth.currentUser}
+                        />
 
                         {isLicenseValid ? (
                             <div className="w-full flex flex-col gap-4">
@@ -2564,6 +2614,9 @@ export default function Dashboard() {
                         step={step}
                         captureFlash={captureFlash}
                         gpsReady={gpsReady}
+                        isCapturing={isCapturing}
+                        cameraReady={cameraReady}
+                        modelsLoaded={modelsLoaded}
                     />
                 )}
 

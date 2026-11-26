@@ -107,7 +107,7 @@ export const getDocsInTimestampRange = async (collectionName, { startISO = null,
 // - Cero omisión de registros: el margen cubre zonas horarias internacionales y horas editadas.
 // - Ordenamiento descendente estricto (más reciente primero).
 // ─────────────────────────────────────────────
-export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0) => {
+export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0, onError = null) => {
     const computeBounds = () => {
         const now = new Date();
 
@@ -243,6 +243,7 @@ export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0) => {
             callback(inRangeData, b, { isPartial: false, syncing: false });
         }, (error) => {
             console.error("Error en suscripción de asistencia por días (Opción 1):", error);
+            if (typeof onError === 'function') onError(error);
         });
 
         return () => {
@@ -331,7 +332,7 @@ export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0) => {
                     // editar la hora hacia atrás saca el doc de esa ventana temporal sin que haya sido eliminado.
                     // Los borrados reales se sincronizan vía unsubSentinel y BroadcastChannel.
                     if (ch.type !== 'removed') {
-                        await upsertVaultRecord(COLLECTION, docSnap.id, docSnap.data());
+                        await upsertVaultRecord(COLLECTION, docSnap.id, docSnap.data(), true);
                         mutated = true;
                     }
                 }
@@ -340,25 +341,30 @@ export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0) => {
                 }
             };
 
+            const handleSubErr = (err) => {
+                console.warn('⚠️ Error en listener en vivo de bóveda:', err?.code || err?.message || err);
+                if (typeof onError === 'function') onError(err);
+            };
+
             // Escucha en vivo de marcaciones nuevas (Fase 1 inmediata)
             unsubLiveNew = onSnapshot(
                 query(collection(db, COLLECTION), where('timestamp', '>=', liveTs)),
                 handleRealtimeSnapshot,
-                () => {}
+                handleSubErr
             );
 
             // Escucha en vivo de fotos subidas (Fase 2), ediciones de hora, almuerzos y comentarios
             unsubLiveUpdated = onSnapshot(
                 query(collection(db, COLLECTION), where('updatedAt', '>=', liveTs)),
                 handleRealtimeSnapshot,
-                () => {}
+                handleSubErr
             );
 
             // Escucha en vivo de marcaciones offline recién sincronizadas (incluso antes de que suba la foto)
             unsubLiveSynced = onSnapshot(
                 query(collection(db, COLLECTION), where('sincronizadoAt', '>=', liveTs)),
                 handleRealtimeSnapshot,
-                () => {}
+                handleSubErr
             );
 
             // Escucha en vivo del centinela de borrado en Firebase (`settings/employeeFields`)
@@ -401,7 +407,7 @@ export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0) => {
                         }
                     }, 1200);
                 },
-                () => {}
+                handleSubErr
             );
         }).catch((err) => {
             console.warn('⚠️ Fallback a suscripción directa en attendance:', err);
@@ -625,7 +631,7 @@ export const bulkDeleteByDateRange = async (startDate, endDate) => {
         await deleteVaultRecords(COLLECTION, deletedIds);
     }
     if (allDeletedIds.length > 0) {
-        await deleteVaultRecords('visitas', allDeletedIds, false);
+        await deleteVaultRecords('visitas', allDeletedIds, deletedIds.length === 0);
     }
 
     return toDelete.length || visitasToDelete.length;

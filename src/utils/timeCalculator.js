@@ -278,7 +278,7 @@ export const calculateLaborHours = (entry, exit, config = {}) => {
 
     const shouldDeduct = config._disableLunchForClip === true
         ? false
-        : shouldApplyLunchForShift(evalMinutes, start, config);
+        : shouldApplyLunchForShift(evalMinutes, config._lunchRefDate || start, config);
 
     if (shouldDeduct && totalMinutes > 0) {
         appliedLunchDeduction = true;
@@ -396,6 +396,8 @@ export const processDetailedDailyReport = (shifts, visitas, config) => {
                 nombre: s.nombre || '',
                 segmentStart: seg.start,
                 segmentEnd:   seg.end,
+                isFirstSegmentOfShift: idx === 0,
+                isLastSegmentOfShift: idx === segments.length - 1,
                 isLongestSegment: idx === longestIdx,
                 applyLunchInThisSegment: idx === longestIdx && (s.exit?.applyLunch || s.entry?.applyLunch || false),
                 originalShift: s
@@ -446,37 +448,14 @@ export const processDetailedDailyReport = (shifts, visitas, config) => {
         });
     });
 
-    // Pre-calcular total bruto diario por empleado + fecha calendario, total por turno completo e identificar el segmento más largo del día
-    const dayTotalRawMinsMap = new Map();
-    const shiftTotalRawMinsMap = new Map();
-    const longestSegByEmpDay = new Map();
-    expandedRegistros.forEach(seg => {
-        const segDate = midnightOf(seg.segmentStart);
-        const empDayKey = `${seg.email.toLowerCase().trim()}_${segDate.getTime()}`;
-        const rawDurMins = Math.max(0, Math.round((seg.segmentEnd - seg.segmentStart) / 60000));
-        dayTotalRawMinsMap.set(empDayKey, (dayTotalRawMinsMap.get(empDayKey) || 0) + rawDurMins);
-        if (seg.originalShift) {
-            shiftTotalRawMinsMap.set(seg.originalShift, (shiftTotalRawMinsMap.get(seg.originalShift) || 0) + rawDurMins);
-        }
-
-        const prevBest = longestSegByEmpDay.get(empDayKey);
-        if (!prevBest || rawDurMins > prevBest.dur) {
-            longestSegByEmpDay.set(empDayKey, { seg, dur: rawDurMins });
-        }
-    });
-
-    const lunchAppliedByEmpDay = new Set();
-    const lunchAppliedByShift = new Set();
-
     // ─────────────────────────────────────────────────────────────────────────────
-    // UNA FILA POR SEGMENTO
+    // UNA FILA POR SEGMENTO (primero intervalos y buckets brutos; luego almuerzo por turno completo)
     // ─────────────────────────────────────────────────────────────────────────────
-    return expandedRegistros.map(seg => {
+    const computedSegments = expandedRegistros.map(seg => {
         const segStart = seg.segmentStart;
         const segEnd   = seg.segmentEnd;
         const segDate  = midnightOf(segStart);
         const userEmail = seg.email.toLowerCase().trim();
-        const empDayKey = `${userEmail}_${segDate.getTime()}`;
 
         // Visitas de este segmento: búsqueda directa O(1) por usuario y horaLlegada dentro de la ventana
         // Si el turno está abierto sin salida (segStart === segEnd), incluir las visitas del mismo día desde segStart.
@@ -564,54 +543,54 @@ export const processDetailedDailyReport = (shifts, visitas, config) => {
             seg.auditComments.push(...auditComments);
         }
 
-        // ── Intervalos tipificados (servicio / traslado) ──────────────────────────
+        // ── Intervalos tipificados (servicio / traslado) con redondeo previo de extremos reales ──
+        const rawRoundingOn = Boolean(config?.calc_rounding && config?.calc_roundingMins);
+        let effSegStart = (rawRoundingOn && seg.isFirstSegmentOfShift !== false)
+            ? roundDateToNearest(segStart, config.calc_roundingMins)
+            : new Date(segStart);
+        let effSegEnd = (rawRoundingOn && seg.isLastSegmentOfShift !== false)
+            ? roundDateToNearest(segEnd, config.calc_roundingMins)
+            : new Date(segEnd);
+        if (effSegEnd < effSegStart) effSegEnd = new Date(effSegStart);
+
         const timeIntervals = [];
 
         if (validVisits.length === 0) {
-            timeIntervals.push({ start: segStart, end: segEnd, type: 'servicio' });
+            if (effSegEnd > effSegStart) {
+                timeIntervals.push({ start: effSegStart, end: effSegEnd, type: 'servicio' });
+            }
         } else {
-            let cursor = new Date(segStart);
+            let cursor = new Date(effSegStart);
             validVisits.forEach(v => {
+                const clippedStart = new Date(Math.max(v.entry.getTime(), effSegStart.getTime()));
+                const clippedEnd = new Date(Math.min(v.exit.getTime(), effSegEnd.getTime()));
+                if (clippedEnd <= clippedStart) return;
+
                 // Si hay espacio antes de la visita (o entre visitas), computa como traslado
-                if (v.entry > cursor) {
-                    timeIntervals.push({ start: new Date(cursor), end: new Date(v.entry), type: 'traslado' });
-                    cursor = new Date(v.entry);
+                if (clippedStart > cursor) {
+                    timeIntervals.push({ start: new Date(cursor), end: new Date(clippedStart), type: 'traslado' });
+                    cursor = new Date(clippedStart);
                 }
-                // Intervalo de visita a cliente (servicio) acotado estrictamente a [cursor, segEnd]
-                const vStart = new Date(Math.max(v.entry.getTime(), cursor.getTime()));
-                const vEnd   = new Date(Math.min(v.exit.getTime(), segEnd.getTime()));
-                if (vEnd > vStart) {
-                    timeIntervals.push({ start: vStart, end: vEnd, type: 'servicio' });
-                    cursor = new Date(vEnd);
+                const vStart = new Date(Math.max(clippedStart.getTime(), cursor.getTime()));
+                if (clippedEnd > vStart) {
+                    timeIntervals.push({ start: vStart, end: clippedEnd, type: 'servicio' });
+                    cursor = new Date(clippedEnd);
                 }
             });
-            // Si el turno no ha terminado tras la última visita, el resto es traslado hasta la salida del turno
-            if (segEnd > cursor) {
-                timeIntervals.push({ start: new Date(cursor), end: new Date(segEnd), type: 'traslado' });
+            // Si el turno no ha terminado tras la última visita, el resto es traslado hasta la salida efectiva
+            if (effSegEnd > cursor) {
+                timeIntervals.push({ start: new Date(cursor), end: new Date(effSegEnd), type: 'traslado' });
             }
         }
 
         // ── Motor de cálculo ──────────────────────────────────────────────────────
         let servicioMinsRaw = 0;
         let trasladoMinsRaw = 0;
-        let segBuckets = { diurnas: 0, nocturnas: 0, domDiurnas: 0, domNocturnas: 0 };
+        const segBuckets = { diurnas: 0, nocturnas: 0, domDiurnas: 0, domNocturnas: 0 };
 
-        // Aplicar redondeo solo a los extremos reales del turno si calc_rounding está activo
-        const rawRoundingOn = Boolean(config?.calc_rounding && config?.calc_roundingMins);
-        const effIntervalEnd = (idx, total) => {
-            if (!rawRoundingOn) return null;
-            return { isFirst: idx === 0, isLast: idx === total - 1 };
-        };
-        const noLunchConfig = { ...config, calc_lunch: false };
-        timeIntervals.forEach((interval, idx) => {
-            const bounds = effIntervalEnd(idx, timeIntervals.length);
-            const intervalStart = (bounds?.isFirst && rawRoundingOn)
-                ? roundDateToNearest(interval.start, config.calc_roundingMins)
-                : interval.start;
-            const intervalEnd = (bounds?.isLast && rawRoundingOn)
-                ? roundDateToNearest(interval.end, config.calc_roundingMins)
-                : interval.end;
-            const res = calculateLaborHours(intervalStart, intervalEnd, { ...noLunchConfig, calc_rounding: false });
+        const noLunchConfig = { ...config, calc_lunch: false, calc_rounding: false };
+        timeIntervals.forEach((interval) => {
+            const res = calculateLaborHours(interval.start, interval.end, noLunchConfig);
             if (res.error) return;
             const mins = res.raw.diurnas + res.raw.nocturnas + res.raw.domDiurnas + res.raw.domNocturnas;
             if (interval.type === 'servicio') servicioMinsRaw += mins;
@@ -622,64 +601,91 @@ export const processDetailedDailyReport = (shifts, visitas, config) => {
             segBuckets.domNocturnas += res.raw.domNocturnas;
         });
 
-        // ── Almuerzo ──────────────────────────────────────────────────────────────
         const totalSinDescontarMins = servicioMinsRaw + trasladoMinsRaw;
-        let appliedLunch = false;
-        let actualLunchDeducted = 0;
-        const alreadyAppliedForDayOrShift = lunchAppliedByEmpDay.has(empDayKey) || (seg.originalShift && lunchAppliedByShift.has(seg.originalShift));
+        return {
+            seg,
+            segStart,
+            segDate,
+            segVisitas,
+            auditComments,
+            servicioMinsRaw,
+            trasladoMinsRaw,
+            totalSinDescontarMins,
+            segBuckets,
+            appliedLunch: false,
+            actualLunchDeducted: 0
+        };
+    });
 
-        if (config.calc_lunch && !alreadyAppliedForDayOrShift && totalSinDescontarMins > 0) {
-            const totalRaw = totalSinDescontarMins;
-            const dayTotalRaw = Math.max(totalRaw, dayTotalRawMinsMap.get(empDayKey) || totalRaw);
-            const shiftTotalRaw = seg.originalShift ? (shiftTotalRawMinsMap.get(seg.originalShift) || totalRaw) : totalRaw;
-            const evalTotalRaw = Math.max(totalRaw, dayTotalRaw, shiftTotalRaw);
-            const lunchMins = parseInt(config.calc_lunchMins, 10) || 60;
-            let shouldDeduct = false;
-            const isLongestInShift = seg.isLongestSegment ?? true;
-            const isLongestInDay = longestSegByEmpDay.get(empDayKey)?.seg === seg;
-            const isTargetSegment = isLongestInShift && isLongestInDay;
-            const explicitOverride = seg.originalShift?.exit?.applyLunch !== undefined
-                ? seg.originalShift.exit.applyLunch
-                : seg.originalShift?.entry?.applyLunch;
+    // ── Evaluación y descuento de Almuerzo por Turno Completo (paridad exacta con recargos) ──
+    if (config.calc_lunch) {
+        const groupsByShift = new Map();
+        computedSegments.forEach((item, idx) => {
+            const key = item.seg.originalShift || `seg_${idx}`;
+            if (!groupsByShift.has(key)) groupsByShift.set(key, []);
+            groupsByShift.get(key).push(item);
+        });
 
+        const lunchMins = parseInt(config.calc_lunchMins, 10) || 60;
+        groupsByShift.forEach((group, shiftKey) => {
+            const shiftTotalRaw = group.reduce((acc, it) => acc + it.totalSinDescontarMins, 0);
+            if (shiftTotalRaw <= 0) return;
+
+            const origShift = typeof shiftKey === 'object' ? shiftKey : group[0].seg.originalShift;
+            const explicitOverride = origShift?.exit?.applyLunch !== undefined
+                ? origShift.exit.applyLunch
+                : origShift?.entry?.applyLunch;
+
+            let shouldDeductShift = false;
             if (config.calc_lunchMode === 'individual') {
-                shouldDeduct = seg.applyLunchInThisSegment;
+                shouldDeductShift = group.some((it) => it.seg.applyLunchInThisSegment) || explicitOverride === true;
             } else if (config.calc_lunchMode === 'empresa') {
-                shouldDeduct = isLongestInShift && explicitOverride === true;
+                shouldDeductShift = explicitOverride === true;
             } else {
                 if (explicitOverride === true) {
-                    shouldDeduct = isLongestInShift;
+                    shouldDeductShift = true;
                 } else if (explicitOverride === false) {
-                    shouldDeduct = false;
+                    shouldDeductShift = false;
                 } else {
-                    const shiftEntryDate = seg.originalShift?.entry?.fecha
-                        ? parseStringDate(seg.originalShift.entry.fecha, '00:00:00')
+                    const shiftEntryDate = origShift?.entry?.fecha
+                        ? parseStringDate(origShift.entry.fecha, '00:00:00')
                         : null;
-                    const lunchRefDate = shiftEntryDate || segDate;
-                    shouldDeduct = isTargetSegment &&
-                        totalRaw >= lunchMins &&
-                        shouldApplyLunchForShift(evalTotalRaw, lunchRefDate, { ...config, applyLunchOverride: undefined });
+                    const lunchRefDate = shiftEntryDate || group[0].segDate;
+                    shouldDeductShift = shouldApplyLunchForShift(shiftTotalRaw, lunchRefDate, { ...config, applyLunchOverride: undefined });
                 }
             }
-            if (shouldDeduct) {
-                appliedLunch = true;
-                lunchAppliedByEmpDay.add(empDayKey);
-                if (seg.originalShift) lunchAppliedByShift.add(seg.originalShift);
-                let rem = lunchMins;
-                const fromServicio = Math.min(servicioMinsRaw, rem);
-                servicioMinsRaw -= fromServicio; rem -= fromServicio;
-                if (rem > 0) trasladoMinsRaw = Math.max(0, trasladoMinsRaw - rem);
-                let remB = lunchMins;
-                for (const cat of ['diurnas', 'nocturnas', 'domDiurnas', 'domNocturnas']) {
-                    if (remB <= 0) break;
-                    const take = Math.min(segBuckets[cat], remB);
-                    segBuckets[cat] -= take;
-                    actualLunchDeducted += take;
-                    remB -= take;
-                }
-            }
-        }
 
+            if (!shouldDeductShift) return;
+
+            // Prioridad global de recargos sobre todo el turno, desempatando por el segmento más largo
+            const orderedItems = [...group].sort((a, b) => (b.seg.isLongestSegment ? 1 : 0) - (a.seg.isLongestSegment ? 1 : 0));
+            let remLunch = lunchMins;
+            for (const cat of ['diurnas', 'nocturnas', 'domDiurnas', 'domNocturnas']) {
+                if (remLunch <= 0) break;
+                for (const item of orderedItems) {
+                    if (remLunch <= 0) break;
+                    const available = item.segBuckets[cat] || 0;
+                    if (available <= 0) continue;
+                    const take = Math.min(available, remLunch);
+                    item.segBuckets[cat] -= take;
+                    item.actualLunchDeducted += take;
+                    item.appliedLunch = true;
+                    remLunch -= take;
+
+                    let remFlow = take;
+                    const fromServ = Math.min(item.servicioMinsRaw, remFlow);
+                    item.servicioMinsRaw -= fromServ;
+                    remFlow -= fromServ;
+                    if (remFlow > 0) {
+                        item.trasladoMinsRaw = Math.max(0, item.trasladoMinsRaw - remFlow);
+                    }
+                }
+            }
+        });
+    }
+
+    return computedSegments.map((item) => {
+        const { seg, segStart, segDate, segVisitas, auditComments, servicioMinsRaw, trasladoMinsRaw, totalSinDescontarMins, segBuckets, appliedLunch, actualLunchDeducted } = item;
         const totalEjecutadaMins = segBuckets.diurnas + segBuckets.nocturnas + segBuckets.domDiurnas + segBuckets.domNocturnas;
         const dayNum = segDate.getDay() === 0 ? '7' : String(segDate.getDay());
         let dayConfig = config.calc_dailyWorkdayConfig?.[dayNum] || { hours: 8, mins: 0 };

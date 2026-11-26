@@ -177,9 +177,11 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
             group.visitasExcel.push(...day.visitasExcel);
         }
         
-        // Sumamos los totales
+        // Sumamos los totales (priorizando minutos crudos para evitar desviaciones por doble redondeo)
         group.totalServicioHHMM += day.totalServicioHHMM;
         group.totalTrasladoHHMM += day.totalTrasladoHHMM;
+        group.rawServicioMins = (group.rawServicioMins || 0) + (day.rawBuckets?.servicioMins !== undefined ? day.rawBuckets.servicioMins : (day.totalServicioHHMM * 60));
+        group.rawTrasladoMins = (group.rawTrasladoMins || 0) + (day.rawBuckets?.trasladoMins !== undefined ? day.rawBuckets.trasladoMins : (day.totalTrasladoHHMM * 60));
         group.bucketsTotalHHMM += day.buckets.totalHHMM;
         
         group.rawBuckets.diurnas += (day.rawBuckets?.diurnas || 0);
@@ -305,8 +307,8 @@ export const handleExportDetailedDaily = async (shifts, employeesMap, csvUserFil
             return isNaN(n) ? 0 : parseFloat(n.toFixed(2));
         };
 
-        const totalServicio = formatNumber(group.totalServicioHHMM);
-        const totalTraslado = formatNumber(group.totalTrasladoHHMM);
+        const totalServicio = formatNumber((group.rawServicioMins || 0) / 60);
+        const totalTraslado = formatNumber((group.rawTrasladoMins || 0) / 60);
 
         const rawLaboradoTotal = (group.rawBuckets?.diurnas || 0) + (group.rawBuckets?.nocturnas || 0) + (group.rawBuckets?.domDiurnas || 0) + (group.rawBuckets?.domNocturnas || 0);
 

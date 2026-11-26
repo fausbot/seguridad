@@ -152,13 +152,118 @@ describe('Bot Katherin 03 - Paridad de almuerzo, redondeo y reportes detallados'
             shifts,
             visitas: [],
             employeesMap: { 'op@tkc.com': { nombre: 'Op', apellido: 'Test' } },
-            timeConfig: { calc_lunch: false, calc_lunchMins: 60 },
+            timeConfig: { calc_lunch: false, calc_lunchMode: 'individual', calc_lunchMins: 60 },
             rangeStart: new Date(2026, 10, 1),
             rangeEnd: new Date(2026, 10, 30),
             applyLunchOverride: true
         });
         assert.equal(resForcedLunch.employeesList[0].horasNetas, 9);
         assert.equal(resForcedLunch.employeesList[0].horasAlmuerzo, 1);
+    });
+
+    test('Paridad de recargos nocturnos Sábado->Domingo con almuerzo (2h Noc + 6h Dom Noc = 8h netas)', () => {
+        const cfg = {
+            calc_lunch: true,
+            calc_lunchMins: 60,
+            calc_lunchMode: 'general',
+            calc_dailyWorkdayConfig: { '6': { hours: 8, mins: 0 }, '7': { hours: 8, mins: 0 } }
+        };
+        const sDt = parseStringDate('21/11/2026', '21:00:00'); // Sábado
+        const eDt = parseStringDate('22/11/2026', '06:00:00'); // Domingo
+        const calc = calculateLaborHours(sDt, eDt, cfg);
+        const det = processDetailedDailyReport([{
+            email: 'sabdom@tkc.com',
+            nombre: 'SabDom',
+            entry: { email: 'sabdom@tkc.com', fecha: '21/11/2026', hora: '21:00:00', tipo: 'Entrada' },
+            exit: { email: 'sabdom@tkc.com', fecha: '22/11/2026', hora: '06:00:00', tipo: 'Salida' }
+        }], [], cfg);
+
+        const nocDet = det.reduce((a, d) => a + (d.rawBuckets?.nocturnas || 0), 0);
+        const domNocDet = det.reduce((a, d) => a + (d.rawBuckets?.domNocturnas || 0), 0);
+        assert.equal(calc.raw.nocturnas, 120);
+        assert.equal(calc.raw.domNocturnas, 360);
+        assert.equal(nocDet, calc.raw.nocturnas, 'Debe descontar 1h de nocturna ordinaria antes de domNocturnas');
+        assert.equal(domNocDet, calc.raw.domNocturnas, 'Paridad exacta en recargo dominical nocturno');
+    });
+
+    test('Jornada partida en el mismo día (06:00-12:00 y 13:00-17:00) no descuenta almuerzo ni suma ambos turnos', () => {
+        const cfg = {
+            calc_lunch: true,
+            calc_lunchMins: 60,
+            calc_lunchMode: 'general',
+            calc_workdayHours: 8,
+            calc_workdayMins: 0
+        };
+        const shifts = [
+            {
+                email: 'partido@tkc.com',
+                nombre: 'Partido',
+                entry: { email: 'partido@tkc.com', fecha: '24/11/2026', hora: '06:00:00', tipo: 'Entrada' },
+                exit: { email: 'partido@tkc.com', fecha: '24/11/2026', hora: '12:00:00', tipo: 'Salida' }
+            },
+            {
+                email: 'partido@tkc.com',
+                nombre: 'Partido',
+                entry: { email: 'partido@tkc.com', fecha: '24/11/2026', hora: '13:00:00', tipo: 'Entrada' },
+                exit: { email: 'partido@tkc.com', fecha: '24/11/2026', hora: '17:00:00', tipo: 'Salida' }
+            }
+        ];
+        const det = processDetailedDailyReport(shifts, [], cfg);
+        const totalNet = det.reduce((a, d) => a + (d.rawBuckets?.totalMins || 0), 0);
+        const totalLunch = det.reduce((a, d) => a + (d.rawBuckets?.lunchMins || 0), 0);
+        assert.equal(totalLunch, 0);
+        assert.equal(totalNet, 600);
+    });
+
+    test('Redondeo 15m con visita pegada al inicio (07:55 entrada, 07:56 visita) no genera minutos fantasma', () => {
+        const cfg = {
+            calc_lunch: true,
+            calc_lunchMins: 60,
+            calc_lunchMode: 'general',
+            calc_rounding: true,
+            calc_roundingMins: 15,
+            calc_workdayHours: 8,
+            calc_workdayMins: 0
+        };
+        const shift = {
+            email: 'redondeo@tkc.com',
+            nombre: 'Redondeo',
+            entry: { email: 'redondeo@tkc.com', fecha: '24/11/2026', hora: '07:55:00', tipo: 'Entrada' },
+            exit: { email: 'redondeo@tkc.com', fecha: '24/11/2026', hora: '17:00:00', tipo: 'Salida' }
+        };
+        const visitas = [
+            {
+                usuario: 'redondeo@tkc.com',
+                fecha: '24/11/2026',
+                horaLlegada: '07:56:00',
+                fechaSalida: '24/11/2026',
+                horaSalida: '12:00:00',
+                direccion: 'Cliente A'
+            }
+        ];
+        const calc = calculateLaborHours(parseStringDate('24/11/2026', '07:55:00'), parseStringDate('24/11/2026', '17:00:00'), cfg);
+        const det = processDetailedDailyReport([shift], visitas, cfg);
+        assert.equal(calc.raw.totalMins, 480);
+        assert.equal(det[0].rawBuckets.totalMins, 480, 'Debe dar exactamente 8h netas (480m) igual que el motor estándar');
+    });
+
+    test('Corte 26-25 nocturno con _lunchRefDate evalúa almuerzo con fecha real de entrada', () => {
+        const cfg = {
+            calc_lunch: true,
+            calc_lunchMins: 60,
+            calc_lunchMode: 'general',
+            calc_dailyWorkdayConfig: { '5': { hours: 8, mins: 0 }, '6': { hours: 0, mins: 0 } }
+        };
+        const sDt = parseStringDate('25/09/2026', '20:00:00'); // Viernes 8h
+        const clipStart = parseStringDate('26/09/2026', '00:00:00'); // Sábado 0h
+        const clipEnd = parseStringDate('26/09/2026', '06:00:00');
+        const calcClipped = calculateLaborHours(clipStart, clipEnd, {
+            ...cfg,
+            _lunchRefDate: sDt,
+            _lunchEvaluationMinutes: 600 // 10h turno completo >= 8h+1h
+        });
+        assert.equal(calcClipped.raw.actualLunchDeductedMins, 60);
+        assert.equal(calcClipped.raw.totalMins, 300);
     });
 
     test('Paridad de almuerzo en turno nocturno Viernes 21:00 a Sábado 06:00 (con Sábado configurado en 0h)', () => {

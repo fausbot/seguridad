@@ -26,14 +26,17 @@ const MAX_ADDRESS_ATTEMPTS = 10;
 export default function SyncManager() {
     const syncIntervalRef = useRef(null);
     const isSyncingRef = useRef(false);
+    const refreshedAuthIdsRef = useRef(new Set());
 
     const runSyncCore = async () => {
         if (isSyncingRef.current) return;
         isSyncingRef.current = true;
 
         try {
-            // 0. Si hay red pero Firebase Auth no tiene usuario autenticado, intentar re-autenticar con credenciales de sesión
-            if (navigator.onLine && !auth.currentUser) {
+            const isTechAdmin = (u) => Boolean(u) && (u.uid === 'admin_session_user' || u.email === 'admin@controlface.internal');
+
+            // 0. Si hay red pero Firebase Auth no tiene sesión de empleado (o quedó la sesión técnica admin), intentar re-autenticar con credenciales de sesión
+            if (navigator.onLine && (!auth.currentUser || isTechAdmin(auth.currentUser))) {
                 try {
                     const pendingAuthStr = sessionStorage.getItem('_offline_pending_auth');
                     if (pendingAuthStr) {
@@ -79,12 +82,13 @@ export default function SyncManager() {
             }
 
             const currentAuthEmail = (auth.currentUser?.email || '').trim().toLowerCase();
-            const refreshedAuthIds = new Set();
+            const isTechAdminActive = isTechAdmin(auth.currentUser);
 
             for (const record of pending) {
                 // Evitar bloqueo mutuo en teléfonos compartidos: solo sincronizar registros del usuario autenticado
+                // (si quedó sesión técnica admin con claim admin:true, permitir drenar la cola pendiente sin trancarla).
                 const recordOwner = (record.metadata?.usuario || '').trim().toLowerCase();
-                if (recordOwner && currentAuthEmail && recordOwner !== currentAuthEmail) {
+                if (recordOwner && currentAuthEmail && !isTechAdminActive && recordOwner !== currentAuthEmail) {
                     console.log(`👤 [SyncManager] Registro ${record.id} pertenece a ${recordOwner} (sesión actual: ${currentAuthEmail}). Se mantiene en espera sin bloquear la cola.`);
                     continue;
                 }
@@ -173,6 +177,7 @@ export default function SyncManager() {
                     // Así evitamos que Fase 1 o uploadPhoto sobrescriban 'ENTRADA MANUAL DE DATOS' o borren comentarioAdmin/applyLunch.
                     const rescuedManualFields = {};
                     const manualDocsToDeleteAfterSync = [];
+                    let preserveAdminEditedTime = false;
                     const normUserConflict = (finalMetadata.usuario || '').trim().toLowerCase();
                     if (!record.photoOnly && collectionName === 'attendance' && (finalMetadata.tipo === 'Entrada' || finalMetadata.tipo === 'Salida') && normUserConflict) {
                         try {
@@ -204,6 +209,13 @@ export default function SyncManager() {
                                         if (existingDoc.id !== deterministicDocId) {
                                             manualDocsToDeleteAfterSync.push(existingDoc.id);
                                         }
+                                    } else if (existingDoc.id === deterministicDocId) {
+                                        if (existingData.comentarioAdmin) rescuedManualFields.comentarioAdmin = existingData.comentarioAdmin;
+                                        if (existingData.applyLunch !== undefined) rescuedManualFields.applyLunch = existingData.applyLunch;
+                                        if (existingData.isHoraEditada === true) {
+                                            preserveAdminEditedTime = true;
+                                            console.log(`🛡️ [Sync] Preservando hora editada por admin en ${deterministicDocId}.`);
+                                        }
                                     } else {
                                         console.log(`ℹ️ [Sync] Registro existente ${existingDoc.id} no es manual. Se conserva.`);
                                     }
@@ -220,7 +232,7 @@ export default function SyncManager() {
                     // ⚡⚡⚡ FASE 1: IMPACTO INMEDIATO EN 'EN VIVO' (SDK + Fallback HTTPS REST) ⚡⚡⚡
                     // Si el registro aún no existe en Firestore, escribirlo de INMEDIATO
                     // para que el supervisor lo vea aparecer instantáneamente en su pantalla.
-                    if (!record.photoOnly) {
+                    if (!record.photoOnly && !preserveAdminEditedTime) {
                         const immediateDocData = {
                             ...finalMetadata,
                             latitud: latitud,
@@ -409,29 +421,42 @@ export default function SyncManager() {
                             const errMsg = (photoUploadError?.message || '').toLowerCase();
                             const errCode = (photoUploadError?.code || '').toLowerCase();
 
-                            // Si el token expiró tras horas en suspensión, intentar renovarlo una sola vez por registro;
-                            // si vuelve a fallar con unauthorized/unauthenticated (ej: regla de tamaño/MIME), contarlo como fallo persistente.
+                            // Si el token expiró tras horas en suspensión, intentar renovarlo una sola vez por ciclo en RAM;
+                            // si el refresh resuelve y vuelve a fallar con unauthorized/unauthenticated (ej: tamaño/MIME), contarlo como fallo persistente.
                             const isAuthErr = errCode === 'storage/unauthenticated' || errCode === 'storage/unauthorized';
-                            if (isAuthErr && !record.tokenRefreshedForAuthError && !refreshedAuthIds.has(record.id)) {
+                            if (isAuthErr && !refreshedAuthIdsRef.current.has(record.id)) {
                                 console.warn(`🔐 [SyncManager] Error de autorización al subir foto del registro ${record.id}. Renovando token...`);
-                                refreshedAuthIds.add(record.id);
-                                await auth.currentUser?.getIdToken(true).catch(() => {});
-                                await updateOfflineRecord(record.id, { tokenRefreshedForAuthError: true }).catch(() => {});
+                                try {
+                                    if (auth.currentUser) {
+                                        await auth.currentUser.getIdToken(true);
+                                        refreshedAuthIdsRef.current.add(record.id);
+                                    }
+                                } catch {
+                                    // Si getIdToken falló por microcorte de red, no quemar el intento
+                                }
                                 break;
                             }
 
                             const isNetworkFail = !isAuthErr && (
                                 !navigator.onLine ||
+                                photoUploadError?.name === 'TypeError' ||
                                 errCode === 'storage/retry-limit-exceeded' ||
                                 errCode === 'storage/unknown' ||
                                 errCode === 'storage/canceled' ||
+                                errCode === 'storage/internal-error' ||
                                 errMsg.includes('retry-limit') ||
                                 errMsg.includes('network') ||
                                 errMsg.includes('timeout') ||
                                 errMsg.includes('failed to fetch') ||
+                                errMsg.includes('load failed') ||
                                 errMsg.includes('unavailable') ||
                                 errMsg.includes('offline') ||
-                                errMsg.includes('abort')
+                                errMsg.includes('abort') ||
+                                errMsg.includes('500') ||
+                                errMsg.includes('502') ||
+                                errMsg.includes('503') ||
+                                errMsg.includes('504') ||
+                                errMsg.includes('429')
                             );
 
                             if (isNetworkFail) {
@@ -459,8 +484,10 @@ export default function SyncManager() {
                         }
                     }
 
-                    const photoDone = !record.savePhoto || !!photoURL;
-                    // Apenas la foto esté lista (o no se requiera), el registro offline se puede dar por completado
+                    // Si el registro venía marcado savePhoto:true pero no tiene imagen en disco, no bloquear la cola FIFO
+                    const hasPhotoPayload = Boolean(record.savePhoto && record.image);
+                    const photoDone = !hasPhotoPayload || !!photoURL;
+                    // Apenas la foto esté lista (o no exista imagen recuperable), el registro offline se da por completado
                     const canFinish = photoDone;
 
                     // ── MODO PHOTO ONLY: Actualizar fotoURL Y DIRECCIÓN CORREGIDA en Firestore ──
@@ -473,6 +500,8 @@ export default function SyncManager() {
                         };
                         if (photoURL) {
                             photoOnlyUpdates.fotoURL = photoURL;
+                            photoOnlyUpdates.photoPending = false;
+                        } else if (!hasPhotoPayload) {
                             photoOnlyUpdates.photoPending = false;
                         }
                         if (isValidAddress(localidad)) {
@@ -554,6 +583,16 @@ export default function SyncManager() {
                         gpsAnomalies: gpsAnomalies,
                         isSuspiciousGPS: isSuspiciousGPS
                     };
+
+                    if (preserveAdminEditedTime) {
+                        delete docData.hora;
+                        delete docData.fecha;
+                        delete docData.timestamp;
+                        delete docData.recordMs;
+                        delete docData.horaOriginal;
+                        delete docData.isHoraEditada;
+                        delete docData.motivoEdicionHora;
+                    }
                     
                     if (timeTamperingDetails) {
                         docData.timeTamperingDetails = timeTamperingDetails;
@@ -562,8 +601,10 @@ export default function SyncManager() {
                     if (photoURL) {
                         docData.fotoURL = photoURL;
                         docData.photoPending = false;
-                    } else if (record.savePhoto) {
+                    } else if (hasPhotoPayload) {
                         docData.photoPending = true;
+                    } else {
+                        docData.photoPending = false;
                     }
                     docData.syncStatus = canFinish ? 'completado' : 'pendiente_enriquecimiento';
 
@@ -594,7 +635,7 @@ export default function SyncManager() {
                         for (const oldManualId of manualDocsToDeleteAfterSync) {
                             try {
                                 await deleteDoc(doc(db, 'attendance', oldManualId));
-                                notifyVaultDeletionInCloud('merge_manual_attendance').catch(() => {});
+                                notifyVaultDeletionInCloud('merge_manual_attendance', ['attendance']).catch(() => {});
                                 console.log(`🔄 [Sync] Registro manual provisional (${oldManualId}) fusionado y eliminado tras confirmar (${deterministicDocId}).`);
                             } catch (delErr) {
                                 console.warn(`⚠️ [Sync] No se pudo eliminar registro manual antiguo ${oldManualId}:`, delErr.message);
@@ -655,15 +696,22 @@ export default function SyncManager() {
                     const errCode = (error?.code || '').toLowerCase();
                     const errMsg = (error?.message || '').toLowerCase();
                     const isTransientNetwork = !navigator.onLine ||
+                        error?.name === 'TypeError' ||
                         errCode === 'unavailable' ||
                         errCode === 'deadline-exceeded' ||
                         errCode === 'unauthenticated' ||
                         errMsg.includes('network') ||
                         errMsg.includes('timeout') ||
                         errMsg.includes('failed to fetch') ||
+                        errMsg.includes('load failed') ||
                         errMsg.includes('offline') ||
                         errMsg.includes('abort') ||
-                        errMsg.includes('401');
+                        errMsg.includes('401') ||
+                        errMsg.includes('500') ||
+                        errMsg.includes('502') ||
+                        errMsg.includes('503') ||
+                        errMsg.includes('504') ||
+                        errMsg.includes('429');
 
                     if (!isTransientNetwork) {
                         const permFailures = (record.permanentFailures || 0) + 1;

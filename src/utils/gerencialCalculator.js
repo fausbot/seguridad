@@ -224,10 +224,11 @@ export const computeGerencialDashboardData = ({
     rangeEnd = null,
     applyLunchOverride = undefined
 }) => {
-    // 1. Configuración efectiva (si hay override explícito en el tablero, predomina; si no, sigue calc_lunch de Configuración)
+    // 1. Configuración efectiva (si hay override explícito en el tablero, predomina incluso si estaba en individual/empresa)
     const effectiveTimeConfig = {
         ...timeConfig,
-        calc_lunch: applyLunchOverride !== undefined ? Boolean(applyLunchOverride) : Boolean(timeConfig.calc_lunch)
+        calc_lunch: applyLunchOverride !== undefined ? Boolean(applyLunchOverride) : Boolean(timeConfig.calc_lunch),
+        ...(applyLunchOverride === true && !timeConfig.calc_lunch ? { calc_lunchMode: 'general' } : {})
     };
 
     // 2. Emparejar visitas si vienen crudas
