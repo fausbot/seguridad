@@ -70,7 +70,9 @@ export const computeSafeDeltaFromMs = ({
 
 export const mergeRecentEdits = (existingEdits = [], incomingEntries = [], maxItems = MAX_RECENT_EDITS) => {
     const base = Array.isArray(existingEdits)
-        ? existingEdits.filter((e) => e && typeof e.col === 'string' && typeof e.id === 'string' && typeof e.tk === 'string' && e.col && e.id && e.tk)
+        ? existingEdits
+            .filter((e) => e && typeof e.col === 'string' && typeof e.id === 'string' && typeof e.tk === 'string' && e.col && e.id && e.tk)
+            .map((e) => (e.op === 'del' ? { col: e.col, id: e.id, tk: e.tk, op: 'del' } : { col: e.col, id: e.id, tk: e.tk }))
         : [];
     const incoming = Array.isArray(incomingEntries) ? incomingEntries : [incomingEntries];
     const result = base.slice();
@@ -79,7 +81,9 @@ export const mergeRecentEdits = (existingEdits = [], incomingEntries = [], maxIt
         if (!entry || !entry.col || !entry.id || !entry.tk) continue;
         const idx = result.findIndex((item) => item.col === entry.col && item.id === entry.id);
         if (idx >= 0) result.splice(idx, 1);
-        result.push({ col: String(entry.col), id: String(entry.id), tk: String(entry.tk) });
+        const normalized = { col: String(entry.col), id: String(entry.id), tk: String(entry.tk) };
+        if (entry.op === 'del') normalized.op = 'del';
+        result.push(normalized);
     }
     return result.length > maxItems ? result.slice(result.length - maxItems) : result;
 };
@@ -92,10 +96,10 @@ export const resolvePendingEditIds = ({
     maxItems = MAX_RECENT_EDITS
 } = {}) => {
     if (!remoteEditToken || remoteEditToken === localEditToken) {
-        return { ids: [], needsFullResync: false };
+        return { ids: [], deletedIds: [], needsFullResync: false };
     }
     if (!Array.isArray(recentEdits) || recentEdits.length === 0) {
-        return { ids: [], needsFullResync: true };
+        return { ids: [], deletedIds: [], needsFullResync: true };
     }
 
     let deltaSlice = [];
@@ -105,25 +109,36 @@ export const resolvePendingEditIds = ({
             deltaSlice = recentEdits.slice(idx + 1);
         } else {
             if (recentEdits.length >= maxItems) {
-                return { ids: [], needsFullResync: true };
+                return { ids: [], deletedIds: [], needsFullResync: true };
             }
             deltaSlice = recentEdits;
         }
     } else {
         if (recentEdits.length >= maxItems) {
-            return { ids: [], needsFullResync: true };
+            return { ids: [], deletedIds: [], needsFullResync: true };
         }
         deltaSlice = recentEdits;
     }
 
-    const idSet = new Set();
+    // Procesar en orden cronológico para que siempre gane la última operación sobre el mismo ID
+    const opById = new Map();
     for (let i = 0; i < deltaSlice.length; i++) {
         const e = deltaSlice[i];
         if (e && e.col === collectionName && e.id) {
-            idSet.add(String(e.id));
+            opById.set(String(e.id), e.op === 'del' ? 'del' : 'upsert');
         }
     }
-    return { ids: Array.from(idSet), needsFullResync: false };
+
+    const ids = [];
+    const deletedIds = [];
+    for (const [id, op] of opById.entries()) {
+        if (op === 'del') {
+            deletedIds.push(id);
+        } else {
+            ids.push(id);
+        }
+    }
+    return { ids, deletedIds, needsFullResync: false };
 };
 
 export const shouldTriggerFullVaultResync = ({
@@ -141,3 +156,4 @@ export const shouldTriggerFullVaultResync = ({
     if (needsEditFullResync) return true;
     return false;
 };
+

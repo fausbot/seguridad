@@ -31,11 +31,12 @@ import {
     deleteVaultRecords,
     syncVaultCollection,
     extractSentinelState,
-    getLastKnownLocalSentinelToken,
     onRemoteSentinelTokenDetected,
+    isOwnDeleteToken,
     isOwnEditToken,
     onRemoteEditTokenDetected,
     notifyVaultMutationInCloud,
+    applyRealtimeSentinelState,
     getApproxServerNowMs
 } from './reportVault';
 
@@ -267,6 +268,7 @@ export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0, onEr
         let isInitialSentinelSnap = true;
         let lastKnownSentinelToken = '';
         let lastKnownEditToken = '';
+        let latestSentinelData = null;
         let sentinelRefreshTimer = null;
         let vaultSynced = false;
         let lastDirectLogs = null;
@@ -377,7 +379,8 @@ export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0, onEr
                 doc(db, 'settings', 'employeeFields'),
                 (docSnap) => {
                     if (isDisposed || !docSnap.exists()) return;
-                    const sentinelState = extractSentinelState(docSnap.data());
+                    const rawData = docSnap.data();
+                    const sentinelState = extractSentinelState(rawData);
                     const remoteToken = sentinelState.deleteToken;
                     const remoteEditToken = sentinelState.editToken;
 
@@ -392,7 +395,7 @@ export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0, onEr
                     const deleteChanged = Boolean(
                         remoteToken &&
                         remoteToken !== lastKnownSentinelToken &&
-                        remoteToken !== getLastKnownLocalSentinelToken()
+                        !isOwnDeleteToken(remoteToken)
                     );
                     const editChanged = Boolean(
                         remoteEditToken &&
@@ -405,21 +408,20 @@ export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0, onEr
 
                     if (!deleteChanged && !editChanged) return;
 
+                    latestSentinelData = rawData;
                     if (deleteChanged) onRemoteSentinelTokenDetected(remoteToken);
                     if (editChanged) onRemoteEditTokenDetected(remoteEditToken);
 
-                    // Borrados se agrupan 1.2s; ediciones puntuales se sincronizan casi al instante (350ms)
-                    const delayMs = deleteChanged ? 1200 : 350;
+                    // Ediciones/borrados puntuales (lápiz, almuerzo, comentario, caneca individual) casi instantáneos (150ms);
+                    // borrados masivos por rango se agrupan 1.2s para evitar múltiples descargas.
+                    const delayMs = deleteChanged ? 1200 : 150;
                     if (sentinelRefreshTimer) clearTimeout(sentinelRefreshTimer);
                     sentinelRefreshTimer = setTimeout(async () => {
                         sentinelRefreshTimer = null;
                         if (isDisposed) return;
                         try {
-                            const curBounds = getActiveBounds();
-                            const freshLogs = await getLogsFromVault(COLLECTION, curBounds.startMs, curBounds.endMs, true);
-                            if (!isDisposed) {
-                                callback(freshLogs, curBounds, { isPartial: false, syncing: false });
-                            }
+                            await applyRealtimeSentinelState(COLLECTION, latestSentinelData);
+                            await emitCurrentVaultSlice();
                         } catch {
                             // Silencioso
                         }
@@ -541,15 +543,34 @@ export const getAllAttendanceLogs = async (range = null) => {
 };
 
 // ─────────────────────────────────────────────
-// Elimina un único registro de asistencia
+// Elimina un único registro de asistencia (caneca individual O(1) en todos los PCs)
 // ─────────────────────────────────────────────
 export const deleteAttendanceLog = async (id) => {
     markDocIdDeletedByAdmin(id);
     await deleteDoc(doc(db, COLLECTION, id));
-    await deleteDoc(doc(db, 'visitas', id)).catch(() => {});
-    markDocIdsDeletedInCloud([id]).catch(() => {});
-    await deleteVaultRecords(COLLECTION, [id], true);
+
+    let hadVisitaMirror = false;
+    try {
+        const visitaRef = doc(db, 'visitas', id);
+        const visitaSnap = await getDoc(visitaRef);
+        if (visitaSnap.exists()) {
+            hadVisitaMirror = true;
+            await deleteDoc(visitaRef);
+        }
+    } catch {
+        // Silencioso si no existe visita espejo
+    }
+
+    await markDocIdsDeletedInCloud([id]).catch(() => {});
+    // Eliminar localmente en ambos contenedores sin disparar full resync (_vSyncToken) en otros PCs;
+    // en su lugar propagamos un evento O(1) de caneca vía `_vRecentEdits` (`op: 'del'`).
+    await deleteVaultRecords(COLLECTION, [id], false);
     await deleteVaultRecords('visitas', [id], false);
+
+    await notifyVaultMutationInCloud(COLLECTION, id, 'delete_record', 'del');
+    if (hadVisitaMirror) {
+        await notifyVaultMutationInCloud('visitas', id, 'delete_record', 'del');
+    }
 };
 
 // Helper interno para ejecutar borrados en lotes seguros (máx 400 ops por writeBatch, límite Firestore = 500)

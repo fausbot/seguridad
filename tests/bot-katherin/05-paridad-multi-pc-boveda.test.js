@@ -51,7 +51,7 @@ describe('Bot Katherin 05 - Paridad Multi-PC de Bóveda, Lápiz y Relojes Desfas
                 remoteEditToken: 't4',
                 recentEdits
             }),
-            { ids: [], needsFullResync: false }
+            { ids: [], deletedIds: [], needsFullResync: false }
         );
 
         // Segundo PC quedó en t1: descarga únicamente att_2 y att_3 para attendance, vis_1 para visitas
@@ -62,7 +62,7 @@ describe('Bot Katherin 05 - Paridad Multi-PC de Bóveda, Lápiz y Relojes Desfas
                 remoteEditToken: 't4',
                 recentEdits
             }),
-            { ids: ['att_2', 'att_3'], needsFullResync: false }
+            { ids: ['att_2', 'att_3'], deletedIds: [], needsFullResync: false }
         );
         assert.deepEqual(
             resolvePendingEditIds({
@@ -71,7 +71,7 @@ describe('Bot Katherin 05 - Paridad Multi-PC de Bóveda, Lápiz y Relojes Desfas
                 remoteEditToken: 't4',
                 recentEdits
             }),
-            { ids: ['vis_1'], needsFullResync: false }
+            { ids: ['vis_1'], deletedIds: [], needsFullResync: false }
         );
 
         // Si el segundo PC estuvo apagado durante >= 80 mutaciones (cola rotada), dispara full resync seguro
@@ -88,7 +88,52 @@ describe('Bot Katherin 05 - Paridad Multi-PC de Bóveda, Lápiz y Relojes Desfas
                 recentEdits: rotated,
                 maxItems: 80
             }),
-            { ids: [], needsFullResync: true }
+            { ids: [], deletedIds: [], needsFullResync: true }
+        );
+    });
+
+    test('resolvePendingEditIds propaga borrado individual con caneca O(1) sin redescargar 60 días y respeta última operación', () => {
+        // Caso 1: comentario en reg1 seguido de borrado puntual con caneca en reg2
+        let edits = mergeRecentEdits([], [
+            { col: 'attendance', id: 'reg_comment', tk: 'tk1' },
+            { col: 'attendance', id: 'reg_trash', tk: 'tk2', op: 'del' }
+        ]);
+        assert.deepEqual(
+            resolvePendingEditIds({
+                collectionName: 'attendance',
+                localEditToken: 'tk0',
+                remoteEditToken: 'tk2',
+                recentEdits: edits
+            }),
+            { ids: ['reg_comment'], deletedIds: ['reg_trash'], needsFullResync: false }
+        );
+
+        // Caso 2: primero se edita comentario en mismo ID y luego se borra con la caneca -> debe terminar solo en deletedIds
+        edits = mergeRecentEdits(edits, [
+            { col: 'attendance', id: 'reg_comment', tk: 'tk3', op: 'del' }
+        ]);
+        assert.deepEqual(
+            resolvePendingEditIds({
+                collectionName: 'attendance',
+                localEditToken: 'tk0',
+                remoteEditToken: 'tk3',
+                recentEdits: edits
+            }),
+            { ids: [], deletedIds: ['reg_trash', 'reg_comment'], needsFullResync: false }
+        );
+
+        // Caso 3: se borró un ID y luego se volvió a adicionar manualmente -> debe terminar solo en ids
+        edits = mergeRecentEdits(edits, [
+            { col: 'attendance', id: 'reg_trash', tk: 'tk4' }
+        ]);
+        assert.deepEqual(
+            resolvePendingEditIds({
+                collectionName: 'attendance',
+                localEditToken: 'tk0',
+                remoteEditToken: 'tk4',
+                recentEdits: edits
+            }),
+            { ids: ['reg_trash'], deletedIds: ['reg_comment'], needsFullResync: false }
         );
     });
 
@@ -176,3 +221,4 @@ describe('Bot Katherin 05 - Paridad Multi-PC de Bóveda, Lápiz y Relojes Desfas
         });
     });
 });
+

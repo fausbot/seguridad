@@ -131,6 +131,7 @@ let _lastSentinelWriteMs = 0;
 let _mutationWriteChain = Promise.resolve();
 let _lastKnownRecentEdits = [];
 const _ownEditTokens = new Set();
+const _ownDeleteTokens = new Set();
 let _serverClockOffsetMs = 0;
 let _clockSyncStarted = false;
 
@@ -783,7 +784,8 @@ const applyDeltaToVaultIDB = async (collectionName, deltaDocs, nowMs, advanceCur
 
 export const getLastKnownLocalSentinelToken = () => _sentinelCache.lastToken || '';
 export const getLastKnownLocalEditToken = () => _sentinelCache.lastEditToken || '';
-export const isOwnEditToken = (tk) => Boolean(tk && (_ownEditTokens.has(tk) || tk === _sentinelCache.lastEditToken));
+export const isOwnEditToken = (tk) => Boolean(tk && _ownEditTokens.has(tk));
+export const isOwnDeleteToken = (tk) => Boolean(tk && _ownDeleteTokens.has(tk));
 export const getCachedSettingsData = () => _sentinelCache.rawData || null;
 
 export const onRemoteSentinelTokenDetected = (newToken) => {
@@ -843,11 +845,11 @@ export const checkCloudVaultSentinel = async (forceRefresh = false) => {
 };
 
 /**
- * Estampa en Firebase (`settings/employeeFields`) el ID puntual modificado (lápiz, almuerzo, comentario o manual)
- * para que cualquier otro computador lo detecte al instante sin depender del reloj de Windows y descargue
- * únicamente ese documento sin redescargar los 60 días completos.
+ * Estampa en Firebase (`settings/employeeFields`) el ID puntual modificado o borrado (lápiz, almuerzo, comentario, manual o caneca)
+ * para que cualquier otro computador lo detecte al instante sin depender del reloj de Windows y actualice
+ * únicamente ese documento (O(1)) sin redescargar los 60 días completos.
  */
-export const notifyVaultMutationInCloud = async (collectionName, docId, reason = 'record_edited') => {
+export const notifyVaultMutationInCloud = async (collectionName, docId, reason = 'record_edited', op = 'upsert') => {
     if (!collectionName || !docId) return;
     const nowMs = Date.now();
     const newToken = `${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
@@ -868,6 +870,13 @@ export const notifyVaultMutationInCloud = async (collectionName, docId, reason =
 
     persistMetaFieldsInIDB(collectionName, { lastEditToken: newToken });
 
+    const entry = {
+        col: String(collectionName),
+        id: String(docId),
+        tk: newToken,
+        ...(op === 'del' ? { op: 'del' } : {})
+    };
+
     _mutationWriteChain = _mutationWriteChain
         .then(async () => {
             let baseEdits = _lastKnownRecentEdits;
@@ -887,11 +896,7 @@ export const notifyVaultMutationInCloud = async (collectionName, docId, reason =
                 // Continuar con caché local de ediciones
             }
 
-            const mergedEdits = mergeRecentEdits(
-                baseEdits,
-                [{ col: String(collectionName), id: String(docId), tk: newToken }],
-                MAX_RECENT_EDITS
-            );
+            const mergedEdits = mergeRecentEdits(baseEdits, [entry], MAX_RECENT_EDITS);
             _lastKnownRecentEdits = mergedEdits;
             if (_sentinelCache.state) {
                 _sentinelCache.state = {
@@ -956,6 +961,11 @@ export const notifyVaultDeletionInCloud = async (reason = 'record_deleted', coll
     const nowMs = Date.now();
     const newToken = `${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
 
+    _ownDeleteTokens.add(newToken);
+    if (_ownDeleteTokens.size > 120) {
+        const first = _ownDeleteTokens.values().next().value;
+        _ownDeleteTokens.delete(first);
+    }
     _sentinelCache.checkedAtMs = nowMs;
     _sentinelCache.lastToken = newToken;
 
@@ -1106,9 +1116,11 @@ export const syncVaultCollection = async (collectionName, forceFreshDelta = fals
             collectDocs(resUpdated);
             collectDocs(resSynced);
 
-            // Incorporar descargas puntuales por ID (tienen prioridad y detectan si el doc dejó de existir)
+            // Incorporar descargas puntuales por ID y borrados puntuales O(1) (op: 'del')
             let allEditsSucceeded = true;
-            const deletedFromEdits = [];
+            const deletedFromEdits = Array.isArray(editResolution.deletedIds)
+                ? editResolution.deletedIds.slice()
+                : [];
             for (let i = 0; i < editResults.length; i++) {
                 const res = editResults[i];
                 const targetId = editResolution.ids[i];
@@ -1223,7 +1235,9 @@ export const refreshRecentVaultWindow = async (collectionName, fromMs, toMs, rec
         collectDocs(resSynced);
 
         let allEditsSucceeded = true;
-        const deletedFromEdits = [];
+        const deletedFromEdits = Array.isArray(editResolution.deletedIds)
+            ? editResolution.deletedIds.slice()
+            : [];
         for (let i = 0; i < editResults.length; i++) {
             const res = editResults[i];
             const targetId = editResolution.ids[i];
@@ -1275,6 +1289,91 @@ export const refreshRecentVaultWindow = async (collectionName, fromMs, toMs, rec
     } catch {
         return null;
     }
+};
+
+/**
+ * Aplica inmediatamente en RAM e IndexedDB un push del centinela en En Vivo (/datos)
+ * sin re-descargar ni re-descifrar los 60 días completos.
+ */
+export const applyRealtimeSentinelState = async (collectionName, rawSettingsData) => {
+    if (!isDesktopComputer() || !isVaultUnlocked()) return null;
+    if (!rawSettingsData || typeof rawSettingsData !== 'object') {
+        return await syncVaultCollection(collectionName, true);
+    }
+
+    const sentinel = extractSentinelState(rawSettingsData);
+    _sentinelCache.checkedAtMs = Date.now();
+    _sentinelCache.lastToken = sentinel.deleteToken;
+    _sentinelCache.lastEditToken = sentinel.editToken;
+    _sentinelCache.lastEmpToken = sentinel.empToken;
+    _sentinelCache.state = sentinel;
+    _sentinelCache.rawData = rawSettingsData;
+    if (sentinel.recentEdits.length > 0) {
+        _lastKnownRecentEdits = sentinel.recentEdits;
+    }
+
+    const { map, meta } = await loadVaultFromIDB(collectionName, false);
+    const editResolution = resolvePendingEditIds({
+        collectionName,
+        localEditToken: meta.lastEditToken || '',
+        remoteEditToken: sentinel.editToken,
+        recentEdits: sentinel.recentEdits
+    });
+
+    const needsFullResync = shouldTriggerFullVaultResync({
+        meta,
+        mapSize: map.size,
+        nowMs: Date.now(),
+        remoteDeleteToken: sentinel.deleteToken,
+        needsEditFullResync: editResolution.needsFullResync
+    });
+
+    if (needsFullResync) {
+        return await syncVaultCollection(collectionName, true);
+    }
+
+    const fetchedDocs = [];
+    const deletedFromEdits = Array.isArray(editResolution.deletedIds)
+        ? editResolution.deletedIds.slice()
+        : [];
+    let allEditsSucceeded = true;
+
+    if (editResolution.ids.length > 0) {
+        const editResults = await Promise.allSettled(
+            editResolution.ids.map((id) => getDoc(doc(db, collectionName, id)))
+        );
+        for (let i = 0; i < editResults.length; i++) {
+            const res = editResults[i];
+            const targetId = editResolution.ids[i];
+            if (res.status !== 'fulfilled') {
+                allEditsSucceeded = false;
+                continue;
+            }
+            const snap = res.value;
+            if (snap && snap.exists()) {
+                fetchedDocs.push({ id: snap.id, ...snap.data() });
+            } else if (targetId) {
+                deletedFromEdits.push(targetId);
+            }
+        }
+    }
+
+    const extraMeta = (allEditsSucceeded && sentinel.editToken && sentinel.editToken !== (meta.lastEditToken || ''))
+        ? { lastEditToken: sentinel.editToken }
+        : {};
+
+    if (fetchedDocs.length > 0 || deletedFromEdits.length > 0 || Object.keys(extraMeta).length > 0) {
+        await applyDeltaToVaultIDB(
+            collectionName,
+            fetchedDocs,
+            getApproxServerNowMs(),
+            false,
+            extraMeta,
+            deletedFromEdits
+        );
+    }
+
+    return memoryVault[collectionName] || map;
 };
 
 /**
@@ -1378,7 +1477,7 @@ export const upsertVaultRecord = async (collectionName, id, partialOrFullData, r
  */
 export const deleteVaultRecords = async (collectionName, ids = [], notifyCloud = true) => {
     if (notifyCloud) {
-        notifyVaultDeletionInCloud(`delete_${collectionName}`, [collectionName]).catch(() => {});
+        await notifyVaultDeletionInCloud(`delete_${collectionName}`, [collectionName]).catch(() => {});
     }
     if (!isDesktopComputer()) return;
     if (!ids || ids.length === 0) return;
