@@ -17,6 +17,7 @@ import {
 } from '../services/attendanceService';
 
 import { getEmployeesMap, ensureEmployeesForLogs } from '../services/employeeService';
+import { notifyVaultMutationInCloud } from '../services/reportVault';
 import { resolveFreshPhotoUrl, reconcileStoragePhotosForLiveLogs } from '../services/storageService';
 import { getTimeZoneFromCoords, getMillisFromDateTime } from '../utils/timezone';
 import { parseStringDate, shouldApplyLunchForShift, roundDateToNearest } from '../utils/timeCalculator';
@@ -853,6 +854,7 @@ export default function Datos() {
             await setDoc(doc(db, "attendance", deterministicDocId), docData, { merge: true });
             const localVaultDoc = { ...docData, updatedAt: Timestamp.now() };
             await upsertVaultRecord("attendance", deterministicDocId, localVaultDoc);
+            await notifyVaultMutationInCloud("attendance", deterministicDocId, "manual_entry");
 
             // Si es modo visita, crear el registro espejo en 'visitas'
             if (mType === 'En Cliente' || mType === 'En Tránsito') {
@@ -864,6 +866,7 @@ export default function Datos() {
                 };
                 await setDoc(doc(db, "visitas", deterministicDocId), visitaDocData, { merge: true });
                 await upsertVaultRecord("visitas", deterministicDocId, { ...visitaDocData, updatedAt: Timestamp.now() });
+                await notifyVaultMutationInCloud("visitas", deterministicDocId, "manual_entry");
             }
 
             alert('✅ Registro adicionado correctamente.');
@@ -918,6 +921,7 @@ export default function Datos() {
             const nowTs = Timestamp.now();
             await setDoc(docRef, { applyLunch: newVal, updatedAt: serverTimestamp() }, { merge: true });
             await upsertVaultRecord("attendance", id, { applyLunch: newVal, updatedAt: nowTs });
+            await notifyVaultMutationInCloud("attendance", id, "toggle_lunch");
 
             // Actualizar estado local inmediatamente para que la UI refleje el cambio al instante
             setAllLogs(prev => prev.map(log => log.id === id ? { ...log, applyLunch: newVal } : log));
@@ -949,6 +953,7 @@ export default function Datos() {
                 await setDoc(docRef, { comentarioAdmin: deleteField(), updatedAt: serverTimestamp() }, { merge: true });
                 await upsertVaultRecord("attendance", id, { comentarioAdmin: undefined, updatedAt: nowTs });
             }
+            await notifyVaultMutationInCloud("attendance", id, "edit_comment");
             // Actualizar estado local inmediatamente
             const updateLogItem = (log) => {
                 if (log.id !== id) return log;

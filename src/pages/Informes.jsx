@@ -37,6 +37,7 @@ import {
 } from '../services/attendanceService';
 
 import { getEmployeesMap, ensureEmployeesForLogs } from '../services/employeeService';
+import { getCloudSentinelState, getCachedSettingsData } from '../services/reportVault';
 
 const FIELD_DEFS = [
     { key: 'documentoIdentidad', label: 'Documento de identidad', type: 'text', group: 'Identificación' },
@@ -348,6 +349,7 @@ export default function Informes() {
     const handleExportVisitas = async () => {
         setExportingVisits(true);
         try {
+            await getCloudSentinelState(true).catch(() => null);
             const [rawVisits, initialEmpMap] = await Promise.all([
                 getAllVisitLogs({ startISO: visitStartDate || null, endISO: visitEndDate || null }),
                 getEmployeesMap()
@@ -851,19 +853,28 @@ export default function Informes() {
                 'tiempo_efectivo_cliente_dias'
             ].includes(attendanceReportType);
 
-            const [freshLogs, initialEmpMap, preloadedVisitas, freshCfgSnap] = await Promise.all([
+            await Promise.race([
+                getCloudSentinelState(true),
+                new Promise((resolve) => setTimeout(() => resolve(null), 2500))
+            ]).catch(() => null);
+
+            const [freshLogs, initialEmpMap, preloadedVisitas] = await Promise.all([
                 getAllAttendanceLogs({ startISO: startDate || null, endISO: endDate || null }),
                 getEmployeesMap(),
                 needsVisitas
                     ? getAllVisitLogs({ startISO: startDate || null, endISO: endDate || null })
-                    : Promise.resolve(null),
-                Promise.race([
+                    : Promise.resolve(null)
+            ]);
+            let cachedSettings = getCachedSettingsData();
+            if (!cachedSettings) {
+                const freshCfgSnap = await Promise.race([
                     getDoc(doc(db, 'settings', 'employeeFields')),
                     new Promise((resolve) => setTimeout(() => resolve(null), 2500))
-                ]).catch(() => null)
-            ]);
-            const effectiveTimeConfig = (freshCfgSnap && freshCfgSnap.exists()) ? freshCfgSnap.data() : { ...timeConfig };
-            if (freshCfgSnap && freshCfgSnap.exists()) {
+                ]).catch(() => null);
+                if (freshCfgSnap && freshCfgSnap.exists()) cachedSettings = freshCfgSnap.data();
+            }
+            const effectiveTimeConfig = cachedSettings || { ...timeConfig };
+            if (cachedSettings) {
                 setTimeConfig(effectiveTimeConfig);
             }
             const employeesMap = await ensureEmployeesForLogs(freshLogs, initialEmpMap);
@@ -1641,6 +1652,7 @@ export default function Informes() {
     const exportIncidentsToCSV = async () => {
         setExportingIncidents(true);
         try {
+            await getCloudSentinelState(true).catch(() => null);
             const incidentRange = { startISO: incidentStartDate || null, endISO: incidentEndDate || null };
             let incidents = await getAllIncidentLogs(incidentRange);
 

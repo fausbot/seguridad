@@ -30,9 +30,13 @@ import {
     upsertVaultRecord,
     deleteVaultRecords,
     syncVaultCollection,
-    extractSentinelToken,
+    extractSentinelState,
     getLastKnownLocalSentinelToken,
-    onRemoteSentinelTokenDetected
+    onRemoteSentinelTokenDetected,
+    isOwnEditToken,
+    onRemoteEditTokenDetected,
+    notifyVaultMutationInCloud,
+    getApproxServerNowMs
 } from './reportVault';
 
 export { upsertVaultRecord, deleteVaultRecords, syncVaultCollection };
@@ -262,6 +266,7 @@ export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0, onEr
         let unsubFallback = null;
         let isInitialSentinelSnap = true;
         let lastKnownSentinelToken = '';
+        let lastKnownEditToken = '';
         let sentinelRefreshTimer = null;
         let vaultSynced = false;
         let lastDirectLogs = null;
@@ -296,7 +301,7 @@ export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0, onEr
         }).catch(() => {});
 
         // 2. Oleada 2: Sincronización con centinela y deltas de Firebase + activación de canales En Vivo
-        getLogsFromVault(COLLECTION, activeBounds.startMs, activeBounds.endMs).then(async (syncedLogs) => {
+        getLogsFromVault(COLLECTION, activeBounds.startMs, activeBounds.endMs, true).then(async (syncedLogs) => {
             vaultSynced = true;
             if (isDisposed) return;
             const b = getActiveBounds();
@@ -316,7 +321,7 @@ export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0, onEr
                 callback(directLogs || [], b, { isPartial: false, syncing: false });
             }
 
-            const liveStartMs = Date.now() - 5 * 60 * 1000;
+            const liveStartMs = getApproxServerNowMs() - 15 * 60 * 1000;
             const liveTs = Timestamp.fromMillis(liveStartMs);
 
             const handleRealtimeSnapshot = async (snapshot) => {
@@ -367,45 +372,58 @@ export const subscribeToAttendanceByDays = (callback, days = 3, offset = 0, onEr
                 handleSubErr
             );
 
-            // Escucha en vivo del centinela de borrado en Firebase (`settings/employeeFields`)
+            // Escucha en vivo de centinelas de borrado y ediciones en Firebase (`settings/employeeFields`)
             unsubSentinel = onSnapshot(
                 doc(db, 'settings', 'employeeFields'),
                 (docSnap) => {
                     if (isDisposed || !docSnap.exists()) return;
-                    const remoteToken = extractSentinelToken(docSnap.data());
+                    const sentinelState = extractSentinelState(docSnap.data());
+                    const remoteToken = sentinelState.deleteToken;
+                    const remoteEditToken = sentinelState.editToken;
 
-                    // Capturar estado inicial al abrir la vista (incluso si era '' / nunca se había borrado nada)
+                    // Capturar estado inicial al abrir la vista (incluso si era '')
                     if (isInitialSentinelSnap) {
                         isInitialSentinelSnap = false;
                         lastKnownSentinelToken = remoteToken;
+                        lastKnownEditToken = remoteEditToken;
                         return;
                     }
 
-                    if (!remoteToken || remoteToken === lastKnownSentinelToken) return;
-                    lastKnownSentinelToken = remoteToken;
+                    const deleteChanged = Boolean(
+                        remoteToken &&
+                        remoteToken !== lastKnownSentinelToken &&
+                        remoteToken !== getLastKnownLocalSentinelToken()
+                    );
+                    const editChanged = Boolean(
+                        remoteEditToken &&
+                        remoteEditToken !== lastKnownEditToken &&
+                        !isOwnEditToken(remoteEditToken)
+                    );
 
-                    // Si el cambio del centinela fue originado por este mismo computador, no redescargar 60 días
-                    if (remoteToken === getLastKnownLocalSentinelToken()) {
-                        return;
-                    }
+                    if (remoteToken) lastKnownSentinelToken = remoteToken;
+                    if (remoteEditToken) lastKnownEditToken = remoteEditToken;
 
-                    onRemoteSentinelTokenDetected(remoteToken);
+                    if (!deleteChanged && !editChanged) return;
 
-                    // Agrupar (debounce 1.2s) por si otro computador está borrando varios registros seguidos
+                    if (deleteChanged) onRemoteSentinelTokenDetected(remoteToken);
+                    if (editChanged) onRemoteEditTokenDetected(remoteEditToken);
+
+                    // Borrados se agrupan 1.2s; ediciones puntuales se sincronizan casi al instante (350ms)
+                    const delayMs = deleteChanged ? 1200 : 350;
                     if (sentinelRefreshTimer) clearTimeout(sentinelRefreshTimer);
                     sentinelRefreshTimer = setTimeout(async () => {
                         sentinelRefreshTimer = null;
                         if (isDisposed) return;
                         try {
                             const curBounds = getActiveBounds();
-                            const freshLogs = await getLogsFromVault(COLLECTION, curBounds.startMs, curBounds.endMs);
+                            const freshLogs = await getLogsFromVault(COLLECTION, curBounds.startMs, curBounds.endMs, true);
                             if (!isDisposed) {
                                 callback(freshLogs, curBounds, { isPartial: false, syncing: false });
                             }
                         } catch {
                             // Silencioso
                         }
-                    }, 1200);
+                    }, delayMs);
                 },
                 handleSubErr
             );
@@ -852,17 +870,34 @@ export const updateAttendanceTime = async ({ id, newTime, reason = '', adminEmai
 
     await setDoc(docRef, updatePayload, { merge: true });
     const vaultPayload = { ...updatePayload, updatedAt: localUpdatedTs };
-    await upsertVaultRecord(COLLECTION, id, { ...currentData, ...vaultPayload });
+    await upsertVaultRecord(COLLECTION, id, { ...currentData, ...vaultPayload }, true);
+    await notifyVaultMutationInCloud(COLLECTION, id, 'edit_time');
 
     // Si es modo visita, sincronizar también en la colección 'visitas' preservando el tipo original de visita
     const isVisita = currentData.tipo === 'En Cliente' || currentData.tipo === 'En Tránsito' || currentData.mode === 'visita' || log?.tipo === 'En Cliente' || log?.tipo === 'En Tránsito' || log?.mode === 'visita';
     if (isVisita) {
         try {
-            await setDoc(doc(db, 'visitas', id), updatePayload, { merge: true });
+            const visitaRef = doc(db, 'visitas', id);
+            const visitaSnap = await getDoc(visitaRef);
             const visitaTipo = currentData.tipo === 'En Cliente'
                 ? 'Llegada Cliente'
                 : (currentData.tipo === 'En Tránsito' ? 'Salida Cliente' : currentData.tipo);
-            await upsertVaultRecord('visitas', id, { ...currentData, ...vaultPayload, tipo: visitaTipo });
+
+            if (visitaSnap.exists()) {
+                await setDoc(visitaRef, updatePayload, { merge: true });
+                await upsertVaultRecord('visitas', id, { ...visitaSnap.data(), ...vaultPayload }, true);
+                await notifyVaultMutationInCloud('visitas', id, 'edit_time');
+            } else if (currentData.usuario && fecha) {
+                const fullVisitaDoc = {
+                    ...currentData,
+                    ...updatePayload,
+                    tipo: visitaTipo || 'Llegada Cliente',
+                    mode: 'visita'
+                };
+                await setDoc(visitaRef, fullVisitaDoc, { merge: true });
+                await upsertVaultRecord('visitas', id, { ...fullVisitaDoc, updatedAt: localUpdatedTs }, true);
+                await notifyVaultMutationInCloud('visitas', id, 'edit_time');
+            }
         } catch (err) {
             console.warn('No se pudo actualizar registro espejo en visitas:', err);
         }
@@ -952,7 +987,8 @@ export const refreshRecentAttendance = async (days = 3, periodOffset = 0, existi
                 await setDoc(doc(db, COLLECTION, rec.id), repairPayload, { merge: true }).catch(() => {});
                 rec.fotoURL = recoveredUrl;
                 rec.photoPending = false;
-                await upsertVaultRecord(COLLECTION, rec.id, { ...rec, fotoURL: recoveredUrl, photoPending: false });
+                await upsertVaultRecord(COLLECTION, rec.id, { ...rec, fotoURL: recoveredUrl, photoPending: false }, true);
+                notifyVaultMutationInCloud(COLLECTION, rec.id, 'repair_photo').catch(() => {});
             } catch {
                 // Silencioso
             }

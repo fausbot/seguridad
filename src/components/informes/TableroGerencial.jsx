@@ -14,6 +14,7 @@ import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../firebaseConfig';
 import { getAllAttendanceLogs, getAllVisitLogs } from '../../services/attendanceService';
 import { getEmployeesMap } from '../../services/employeeService';
+import { getCloudSentinelState, getCachedSettingsData } from '../../services/reportVault';
 import { exportToExcelHTML } from '../../utils/exportUtils';
 import { getTodayColombiaISO } from '../../utils/timezone';
 import {
@@ -133,19 +134,23 @@ export default function TableroGerencial() {
         setLoading(true);
         setLoadError(null);
         try {
+            await getCloudSentinelState(true).catch(() => null);
             const range = { startISO: fetchWindow.startISO, endISO: fetchWindow.endISO };
-            const [logs, visitas, empMap, snapSettings] = await Promise.all([
+            const [logs, visitas, empMap] = await Promise.all([
                 getAllAttendanceLogs(range),
                 getAllVisitLogs(range),
-                getEmployeesMap(),
-                getDoc(doc(db, 'settings', 'employeeFields'))
+                getEmployeesMap()
             ]);
 
             setRawAttendanceLogs(logs || []);
             setRawVisitas(visitas || []);
             setEmployeesMap(empMap || {});
-            if (snapSettings.exists()) {
-                const cfg = snapSettings.data();
+            let cfg = getCachedSettingsData();
+            if (!cfg) {
+                const snapSettings = await getDoc(doc(db, 'settings', 'employeeFields'));
+                if (snapSettings.exists()) cfg = snapSettings.data();
+            }
+            if (cfg) {
                 setTimeConfig(cfg);
                 setDescontarAlmuerzo(Boolean(cfg.calc_lunch));
             }

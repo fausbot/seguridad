@@ -20,6 +20,32 @@ import {
     serverTimestamp
 } from 'firebase/firestore';
 import { getMillisFromDateTime } from '../utils/timezone';
+import {
+    DAY_MS,
+    VAULT_RETENTION_DAYS,
+    VAULT_BUFFER_DAYS,
+    FULL_SYNC_TTL_MS,
+    DELTA_OVERLAP_MS,
+    VAULT_SCHEMA_VERSION,
+    MAX_RECENT_EDITS,
+    getVaultMillis,
+    extractSentinelToken,
+    extractSentinelState,
+    computeSafeDeltaFromMs,
+    mergeRecentEdits,
+    resolvePendingEditIds,
+    shouldTriggerFullVaultResync
+} from '../utils/vaultSyncHelpers';
+
+export {
+    VAULT_SCHEMA_VERSION,
+    extractSentinelToken,
+    extractSentinelState,
+    computeSafeDeltaFromMs,
+    mergeRecentEdits,
+    resolvePendingEditIds,
+    shouldTriggerFullVaultResync
+};
 
 // Purgar silenciosamente cualquier base de datos antigua en texto plano si existiera
 const LEGACY_DB_NAME = 'ControlAsistencia_SysCache_v1';
@@ -42,11 +68,6 @@ const STORE_MAP = {
 };
 const STORE_META = '_m';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-const VAULT_RETENTION_DAYS = 60;        // Ventana móvil de 2 meses (60 días)
-const VAULT_BUFFER_DAYS = 2;            // Margen de 2 días para turnos nocturnos en el borde
-const FULL_SYNC_TTL_MS = 15 * DAY_MS;   // Renovación total obligatoria cada 15 días
-const DELTA_OVERLAP_MS = 5 * 60 * 1000; // 5 min de traslape contra desfase de reloj
 const DELTA_COOLDOWN_MS = 1500;         // Deduplicación de ráfagas simultáneas (1.5s)
 
 // Estado de desbloqueo vinculado a las claves de acceso de administrador
@@ -98,12 +119,53 @@ const inflightLoadIDB = {
 const _sentinelCache = {
     checkedAtMs: 0,
     lastToken: '',
+    lastEditToken: '',
+    lastEmpToken: '',
+    state: null,
+    rawData: null,
     promise: null
 };
 let _notifyDebounceTimer = null;
 let _pendingSentinelPayload = null;
 let _lastSentinelWriteMs = 0;
+let _mutationWriteChain = Promise.resolve();
+let _lastKnownRecentEdits = [];
+const _ownEditTokens = new Set();
+let _serverClockOffsetMs = 0;
+let _clockSyncStarted = false;
+
 const _vaultCrossTabListeners = new Set();
+
+const refreshServerClockOffsetOnce = () => {
+    if (_clockSyncStarted || typeof window === 'undefined' || typeof fetch !== 'function') return;
+    _clockSyncStarted = true;
+    try {
+        const host = String(window.location?.hostname || '');
+        if (!host || host === 'localhost' || host === '127.0.0.1') return;
+        const reqSentMs = Date.now();
+        fetch('/manifest.webmanifest?t=' + reqSentMs, { method: 'HEAD', cache: 'no-store' })
+            .then((res) => {
+                const dateHdr = res?.headers?.get?.('date');
+                if (!dateHdr) return;
+                const serverMs = Date.parse(dateHdr);
+                if (!Number.isFinite(serverMs) || serverMs <= 0) return;
+                const rttHalf = Math.max(0, Math.floor((Date.now() - reqSentMs) / 2));
+                const offset = (serverMs + rttHalf) - Date.now();
+                // Aplicar solo si el reloj local difiere > 20s respecto al servidor HTTPS de Hosting
+                if (Math.abs(offset) > 20000 && Math.abs(offset) < 365 * DAY_MS) {
+                    _serverClockOffsetMs = offset;
+                }
+            })
+            .catch(() => {});
+    } catch {
+        // Silencioso
+    }
+};
+
+export const getApproxServerNowMs = () => {
+    refreshServerClockOffsetOnce();
+    return Date.now() + _serverClockOffsetMs;
+};
 
 export const onVaultCrossTabSync = (listener) => {
     if (typeof listener !== 'function') return () => {};
@@ -379,20 +441,7 @@ const runInCryptoBatches = async (items, worker) => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-const getMillis = (ts) => {
-    if (!ts) return 0;
-    if (typeof ts.toMillis === 'function') return ts.toMillis();
-    if (ts instanceof Date) return ts.getTime();
-    if (typeof ts === 'number') return ts;
-    if (typeof ts === 'object' && typeof ts.seconds === 'number') {
-        return ts.seconds * 1000 + Math.floor((ts.nanoseconds || 0) / 1e6);
-    }
-    if (typeof ts === 'string') {
-        const parsed = new Date(ts).getTime();
-        return isNaN(parsed) ? 0 : parsed;
-    }
-    return 0;
-};
+const getMillis = getVaultMillis;
 
 // Rehidrata objetos Timestamp serializados para mantener compatibilidad 100% con .toDate() y .toMillis()
 const hydrateRecord = (rec) => {
@@ -574,11 +623,15 @@ const loadVaultFromIDB = async (collectionName, forceReloadIDB = false) => {
     return inflightLoadIDB[collectionName];
 };
 
-const saveFullVaultToIDB = async (collectionName, recordsArray, nowMs, sentinelToken = '') => {
+const saveFullVaultToIDB = async (collectionName, recordsArray, nowMs, sentinelOrState = '') => {
     const idb = await openVaultDB();
     const storeName = getStoreName(collectionName);
     const isEmployees = collectionName === 'employees';
     const cutoffMs = nowMs - (VAULT_RETENTION_DAYS + VAULT_BUFFER_DAYS) * DAY_MS;
+
+    const sentinelObj = (sentinelOrState && typeof sentinelOrState === 'object')
+        ? sentinelOrState
+        : { deleteToken: String(sentinelOrState || ''), editToken: '', empToken: '' };
 
     const map = new Map();
     const pendingToEncrypt = [];
@@ -594,10 +647,13 @@ const saveFullVaultToIDB = async (collectionName, recordsArray, nowMs, sentinelT
 
     const meta = {
         collection: collectionName,
+        schemaVersion: VAULT_SCHEMA_VERSION,
         lastFullSyncMs: nowMs,
         lastDeltaSyncMs: nowMs,
         lastSyncedCount: recordsArray.length,
-        lastSentinelToken: String(sentinelToken || '')
+        lastSentinelToken: String(sentinelObj.deleteToken || ''),
+        lastEditToken: String(sentinelObj.editToken || ''),
+        lastEmpToken: String(sentinelObj.empToken || '')
     };
 
     const [toStore, encryptedMeta] = await Promise.all([
@@ -624,10 +680,10 @@ const saveFullVaultToIDB = async (collectionName, recordsArray, nowMs, sentinelT
     });
 };
 
-const persistMetaTokenInIDB = async (collectionName, newToken) => {
+const persistMetaFieldsInIDB = async (collectionName, partialFields = {}) => {
     try {
-        // Si memoryMeta aún no está cargado (ej. el admin borró desde /configuracion antes de abrir /datos),
-        // cargarlo desde IndexedDB para no perder el token local en bóvedas existentes.
+        // Si memoryMeta aún no está cargado (ej. el admin operó desde otra pestaña/vista antes de abrir /datos),
+        // cargarlo desde IndexedDB para no perder los tokens locales en bóvedas existentes.
         if (!memoryMeta[collectionName]) {
             await loadVaultFromIDB(collectionName);
         }
@@ -636,7 +692,7 @@ const persistMetaTokenInIDB = async (collectionName, newToken) => {
 
         memoryMeta[collectionName] = {
             ...currentMeta,
-            lastSentinelToken: String(newToken || '')
+            ...partialFields
         };
         const idb = await openVaultDB();
         const encryptedMeta = await encryptRecordForIDB(`meta_${collectionName}`, memoryMeta[collectionName]);
@@ -647,7 +703,11 @@ const persistMetaTokenInIDB = async (collectionName, newToken) => {
     }
 };
 
-const applyDeltaToVaultIDB = async (collectionName, deltaDocs, nowMs, advanceCursor = true) => {
+const persistMetaTokenInIDB = (collectionName, newToken) => {
+    return persistMetaFieldsInIDB(collectionName, { lastSentinelToken: String(newToken || '') });
+};
+
+const applyDeltaToVaultIDB = async (collectionName, deltaDocs, nowMs, advanceCursor = true, extraMeta = {}, deletedIds = []) => {
     const idb = await openVaultDB();
     const storeName = getStoreName(collectionName);
     const isEmployees = collectionName === 'employees';
@@ -665,6 +725,18 @@ const applyDeltaToVaultIDB = async (collectionName, deltaDocs, nowMs, advanceCur
         if (isEmployees || norm._computedTime >= cutoffMs) {
             pendingToEncrypt.push(norm);
             map.set(norm.id, isEmployees ? norm : hydrateRecord(norm));
+        } else {
+            map.delete(norm.id);
+            toDeleteKeys.push(obfuscateKey(norm.id));
+        }
+    }
+
+    if (Array.isArray(deletedIds) && deletedIds.length > 0) {
+        for (let i = 0; i < deletedIds.length; i++) {
+            const delId = deletedIds[i];
+            if (!delId) continue;
+            map.delete(delId);
+            toDeleteKeys.push(obfuscateKey(delId));
         }
     }
 
@@ -680,7 +752,9 @@ const applyDeltaToVaultIDB = async (collectionName, deltaDocs, nowMs, advanceCur
 
     const updatedMeta = {
         ...prevMeta,
+        ...extraMeta,
         collection: collectionName,
+        schemaVersion: VAULT_SCHEMA_VERSION,
         lastDeltaSyncMs: advanceCursor ? nowMs : (prevMeta.lastDeltaSyncMs || prevMeta.lastFullSyncMs || 0)
     };
     const [toPut, encryptedMeta] = await Promise.all([
@@ -707,53 +781,169 @@ const applyDeltaToVaultIDB = async (collectionName, deltaDocs, nowMs, advanceCur
     });
 };
 
-// ─────────────────────────────────────────────────────────────────────────────
-// CENTINELA DE BORRADO EN FIREBASE (`settings/employeeFields`)
-// Inmune a desfases de reloj local (compara tokens exactos en vez de relojes)
-// y con agrupación (debounce) para no re-descargar en el PC que originó el borrado.
-// ─────────────────────────────────────────────────────────────────────────────
-
-export const extractSentinelToken = (data) => {
-    if (!data) return '';
-    if (data._vSyncToken) return String(data._vSyncToken);
-    const ms = getMillis(data._vSyncAt) || Number(data._vSyncMs || 0);
-    return ms > 0 ? String(ms) : '';
-};
-
 export const getLastKnownLocalSentinelToken = () => _sentinelCache.lastToken || '';
+export const getLastKnownLocalEditToken = () => _sentinelCache.lastEditToken || '';
+export const isOwnEditToken = (tk) => Boolean(tk && (_ownEditTokens.has(tk) || tk === _sentinelCache.lastEditToken));
+export const getCachedSettingsData = () => _sentinelCache.rawData || null;
 
 export const onRemoteSentinelTokenDetected = (newToken) => {
     _sentinelCache.lastToken = String(newToken || '');
     _sentinelCache.checkedAtMs = Date.now();
 };
 
-export const checkCloudVaultSentinel = async () => {
+export const onRemoteEditTokenDetected = (newToken) => {
+    _sentinelCache.lastEditToken = String(newToken || '');
+    _sentinelCache.checkedAtMs = Date.now();
+};
+
+export const getCloudSentinelState = async (forceRefresh = false) => {
     const now = Date.now();
-    if (now - _sentinelCache.checkedAtMs < 1500) {
-        return _sentinelCache.lastToken;
+    if (!forceRefresh && _sentinelCache.state && (now - _sentinelCache.checkedAtMs) < 1500) {
+        return _sentinelCache.state;
     }
     if (_sentinelCache.promise) {
-        return _sentinelCache.promise;
+        if (!forceRefresh) return _sentinelCache.promise;
+        await _sentinelCache.promise.catch(() => {});
     }
 
     _sentinelCache.promise = (async () => {
         try {
             const snap = await getDoc(doc(db, 'settings', 'employeeFields'));
-            let token = '';
-            if (snap.exists()) {
-                token = extractSentinelToken(snap.data());
-            }
+            const data = snap.exists() ? snap.data() : null;
+            const state = extractSentinelState(data);
             _sentinelCache.checkedAtMs = Date.now();
-            _sentinelCache.lastToken = token;
-            return token;
+            _sentinelCache.lastToken = state.deleteToken;
+            _sentinelCache.lastEditToken = state.editToken;
+            _sentinelCache.lastEmpToken = state.empToken;
+            _sentinelCache.state = state;
+            _sentinelCache.rawData = data;
+            if (state.recentEdits.length > 0) {
+                _lastKnownRecentEdits = state.recentEdits;
+            }
+            return state;
         } catch {
-            return _sentinelCache.lastToken || '';
+            return _sentinelCache.state || {
+                deleteToken: _sentinelCache.lastToken || '',
+                editToken: _sentinelCache.lastEditToken || '',
+                empToken: _sentinelCache.lastEmpToken || '',
+                recentEdits: _lastKnownRecentEdits || [],
+                serverAtMs: 0
+            };
         } finally {
             _sentinelCache.promise = null;
         }
     })();
 
     return _sentinelCache.promise;
+};
+
+export const checkCloudVaultSentinel = async (forceRefresh = false) => {
+    const state = await getCloudSentinelState(forceRefresh);
+    return state.deleteToken || '';
+};
+
+/**
+ * Estampa en Firebase (`settings/employeeFields`) el ID puntual modificado (lápiz, almuerzo, comentario o manual)
+ * para que cualquier otro computador lo detecte al instante sin depender del reloj de Windows y descargue
+ * únicamente ese documento sin redescargar los 60 días completos.
+ */
+export const notifyVaultMutationInCloud = async (collectionName, docId, reason = 'record_edited') => {
+    if (!collectionName || !docId) return;
+    const nowMs = Date.now();
+    const newToken = `${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
+
+    _ownEditTokens.add(newToken);
+    if (_ownEditTokens.size > 120) {
+        const first = _ownEditTokens.values().next().value;
+        _ownEditTokens.delete(first);
+    }
+    _sentinelCache.checkedAtMs = nowMs;
+    _sentinelCache.lastEditToken = newToken;
+    if (_sentinelCache.state) {
+        _sentinelCache.state = {
+            ..._sentinelCache.state,
+            editToken: newToken
+        };
+    }
+
+    persistMetaFieldsInIDB(collectionName, { lastEditToken: newToken });
+
+    _mutationWriteChain = _mutationWriteChain
+        .then(async () => {
+            let baseEdits = _lastKnownRecentEdits;
+            try {
+                const snap = await Promise.race([
+                    getDoc(doc(db, 'settings', 'employeeFields')),
+                    new Promise((resolve) => setTimeout(() => resolve(null), 2500))
+                ]);
+                if (snap && snap.exists()) {
+                    const data = snap.data();
+                    _sentinelCache.rawData = data;
+                    if (Array.isArray(data?._vRecentEdits)) {
+                        baseEdits = data._vRecentEdits;
+                    }
+                }
+            } catch {
+                // Continuar con caché local de ediciones
+            }
+
+            const mergedEdits = mergeRecentEdits(
+                baseEdits,
+                [{ col: String(collectionName), id: String(docId), tk: newToken }],
+                MAX_RECENT_EDITS
+            );
+            _lastKnownRecentEdits = mergedEdits;
+            if (_sentinelCache.state) {
+                _sentinelCache.state = {
+                    ..._sentinelCache.state,
+                    editToken: newToken,
+                    recentEdits: mergedEdits
+                };
+            }
+
+            await setDoc(doc(db, 'settings', 'employeeFields'), {
+                _vEditAt: serverTimestamp(),
+                _vEditMs: Date.now(),
+                _vEditToken: newToken,
+                _vEditReason: reason,
+                _vRecentEdits: mergedEdits
+            }, { merge: true });
+        })
+        .catch(() => {
+            // Silencioso ante microcortes de red o permisos restringidos
+        });
+
+    await _mutationWriteChain;
+};
+
+/**
+ * Estampa en Firebase (`settings/employeeFields`) que cambió la lista de empleados (alta, edición o baja)
+ * para invalidar inmediatamente el caché de empleados en otros computadores.
+ */
+export const notifyVaultEmployeesMutationInCloud = async (reason = 'employees_mutated') => {
+    const nowMs = Date.now();
+    const newToken = `${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
+
+    _sentinelCache.checkedAtMs = nowMs;
+    _sentinelCache.lastEmpToken = newToken;
+    if (_sentinelCache.state) {
+        _sentinelCache.state = {
+            ..._sentinelCache.state,
+            empToken: newToken
+        };
+    }
+
+    persistMetaFieldsInIDB('employees', { lastEmpToken: newToken });
+
+    try {
+        await setDoc(doc(db, 'settings', 'employeeFields'), {
+            _vEmpAt: serverTimestamp(),
+            _vEmpToken: newToken,
+            _vEmpReason: reason
+        }, { merge: true });
+    } catch {
+        // Silencioso si no hay red o sin permisos de administrador
+    }
 };
 
 /**
@@ -814,8 +1004,10 @@ export const notifyVaultDeletionInCloud = async (reason = 'record_deleted', coll
 
 /**
  * Sincroniza la bóveda de una colección ('attendance', 'visitas', 'incidents') aplicando:
- * - Redescarga completa si nunca se ha cargado, si han pasado >= 15 días, o si el token del centinela
- *   de borrado en Firebase (`settings/employeeFields`) cambió respecto a `meta.lastSentinelToken`.
+ * - Redescarga completa si nunca se ha cargado, si cambió `VAULT_SCHEMA_VERSION`, si han pasado >= 15 días,
+ *   si se borró algún registro (`_vSyncToken`) o si rotó la cola de ediciones recientes.
+ * - Descarga puntual O(1) (`getDoc`) de los IDs tocados con el lápiz / almuerzo / comentario (`_vRecentEdits`)
+ *   100% inmune a relojes locales adelantados o atrasados entre computadores.
  * - Descarga incremental (delta) de nuevos (`timestamp`), editados (`updatedAt`) y sincronizados (`sincronizadoAt`).
  */
 export const syncVaultCollection = async (collectionName, forceFreshDelta = false) => {
@@ -832,54 +1024,71 @@ export const syncVaultCollection = async (collectionName, forceFreshDelta = fals
 
     inflightSync[collectionName] = (async () => {
         try {
-            const nowMs = Date.now();
-            const [{ map, meta }, remoteSentinelToken] = await Promise.all([
+            const localNowMs = Date.now();
+            const serverNowMs = getApproxServerNowMs();
+            const effectiveNowMs = Math.min(localNowMs, serverNowMs);
+            const [{ map, meta }, sentinel] = await Promise.all([
                 loadVaultFromIDB(collectionName, forceFreshDelta),
-                checkCloudVaultSentinel()
+                getCloudSentinelState(forceFreshDelta)
             ]);
 
-            const ageSinceFullSync = nowMs - (meta.lastFullSyncMs || 0);
-            const ageSinceDeltaSync = nowMs - (meta.lastDeltaSyncMs || 0);
-            const localSentinelToken = String(meta.lastSentinelToken || '');
-            const wasInvalidatedByDelete = Boolean(
-                remoteSentinelToken && localSentinelToken !== remoteSentinelToken
-            );
+            const ageSinceDeltaSync = effectiveNowMs - Math.min(meta.lastDeltaSyncMs || 0, effectiveNowMs);
+            const editResolution = resolvePendingEditIds({
+                collectionName,
+                localEditToken: meta.lastEditToken || '',
+                remoteEditToken: sentinel.editToken,
+                recentEdits: sentinel.recentEdits
+            });
 
-            // Redescarga completa de 60 días si:
-            // 1) Nunca se ha sincronizado, o estaba vacía teniendo registros previos confirmados
-            // 2) Se cumplieron los 15 días (anti-corrupción)
-            // 3) Se borró algún registro en Firebase en otro equipo (token centinela distinto)
-            if (!meta.lastFullSyncMs || (map.size === 0 && (meta.lastSyncedCount || 0) > 0) || ageSinceFullSync >= FULL_SYNC_TTL_MS || wasInvalidatedByDelete) {
-                const startWindowMs = nowMs - (VAULT_RETENTION_DAYS + VAULT_BUFFER_DAYS) * DAY_MS;
+            const needsFullResync = shouldTriggerFullVaultResync({
+                meta,
+                mapSize: map.size,
+                nowMs: localNowMs,
+                remoteDeleteToken: sentinel.deleteToken,
+                needsEditFullResync: editResolution.needsFullResync
+            });
+
+            if (needsFullResync) {
+                const startWindowMs = effectiveNowMs - (VAULT_RETENTION_DAYS + VAULT_BUFFER_DAYS) * DAY_MS;
                 const qFull = query(
                     collection(db, collectionName),
                     where('timestamp', '>=', Timestamp.fromMillis(startWindowMs))
                 );
                 const snap = await getDocs(qFull);
                 const records = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-                await saveFullVaultToIDB(collectionName, records, Date.now(), remoteSentinelToken);
+                await saveFullVaultToIDB(collectionName, records, getApproxServerNowMs(), sentinel);
                 return memoryVault[collectionName];
             }
 
-            if (!forceFreshDelta && ageSinceDeltaSync < DELTA_COOLDOWN_MS) {
+            if (!forceFreshDelta && ageSinceDeltaSync < DELTA_COOLDOWN_MS && editResolution.ids.length === 0) {
                 return map;
             }
 
-            // Sincronización Incremental (Delta):
-            const deltaFromMs = Math.max(
-                meta.lastFullSyncMs,
-                (meta.lastDeltaSyncMs || meta.lastFullSyncMs) - DELTA_OVERLAP_MS
-            );
+            // Sincronización Incremental (Delta) con margen de 15m inmune al bug de Math.max(lastFullSyncMs)
+            // + Descarga puntual por ID de cualquier registro editado en otro computador.
+            const deltaFromMs = computeSafeDeltaFromMs({
+                lastFullSyncMs: meta.lastFullSyncMs,
+                lastDeltaSyncMs: meta.lastDeltaSyncMs,
+                nowMs: localNowMs,
+                serverNowMs,
+                overlapMs: DELTA_OVERLAP_MS
+            });
             const deltaTimestamp = Timestamp.fromMillis(deltaFromMs);
             const colRef = collection(db, collectionName);
 
-            const [resNew, resUpdated, resSynced] = await Promise.allSettled([
-                getDocs(query(colRef, where('timestamp', '>=', deltaTimestamp))),
-                getDocs(query(colRef, where('updatedAt', '>=', deltaTimestamp))),
-                getDocs(query(colRef, where('sincronizadoAt', '>=', deltaTimestamp)))
+            const [deltaResults, editResults] = await Promise.all([
+                Promise.allSettled([
+                    getDocs(query(colRef, where('timestamp', '>=', deltaTimestamp))),
+                    getDocs(query(colRef, where('updatedAt', '>=', deltaTimestamp))),
+                    getDocs(query(colRef, where('sincronizadoAt', '>=', deltaTimestamp)))
+                ]),
+                editResolution.ids.length > 0
+                    ? Promise.allSettled(editResolution.ids.map((id) => getDoc(doc(db, collectionName, id))))
+                    : Promise.resolve([])
             ]);
 
-            const allSucceeded =
+            const [resNew, resUpdated, resSynced] = deltaResults;
+            const allDeltaSucceeded =
                 resNew.status === 'fulfilled' &&
                 resUpdated.status === 'fulfilled' &&
                 resSynced.status === 'fulfilled';
@@ -897,10 +1106,37 @@ export const syncVaultCollection = async (collectionName, forceFreshDelta = fals
             collectDocs(resUpdated);
             collectDocs(resSynced);
 
-            // Solo avanzar el cursor lastDeltaSyncMs si las 3 consultas tuvieron éxito;
-            // así un microcorte de red nunca genera un "hueco ciego" de registros omitidos.
-            if (mergedDeltaMap.size > 0 || allSucceeded) {
-                await applyDeltaToVaultIDB(collectionName, Array.from(mergedDeltaMap.values()), Date.now(), allSucceeded);
+            // Incorporar descargas puntuales por ID (tienen prioridad y detectan si el doc dejó de existir)
+            let allEditsSucceeded = true;
+            const deletedFromEdits = [];
+            for (let i = 0; i < editResults.length; i++) {
+                const res = editResults[i];
+                const targetId = editResolution.ids[i];
+                if (res.status !== 'fulfilled') {
+                    allEditsSucceeded = false;
+                    continue;
+                }
+                const snap = res.value;
+                if (snap && snap.exists()) {
+                    mergedDeltaMap.set(snap.id, { id: snap.id, ...snap.data() });
+                } else if (targetId) {
+                    deletedFromEdits.push(targetId);
+                }
+            }
+
+            const extraMeta = (allEditsSucceeded && sentinel.editToken && sentinel.editToken !== (meta.lastEditToken || ''))
+                ? { lastEditToken: sentinel.editToken }
+                : {};
+
+            if (mergedDeltaMap.size > 0 || deletedFromEdits.length > 0 || allDeltaSucceeded || Object.keys(extraMeta).length > 0) {
+                await applyDeltaToVaultIDB(
+                    collectionName,
+                    Array.from(mergedDeltaMap.values()),
+                    getApproxServerNowMs(),
+                    allDeltaSucceeded,
+                    extraMeta,
+                    deletedFromEdits
+                );
             }
             return memoryVault[collectionName] || map;
         } finally {
@@ -914,24 +1150,37 @@ export const syncVaultCollection = async (collectionName, forceFreshDelta = fals
 /**
  * Refresco ligero bajo demanda (botón "Refrescar página"):
  * NO descarga los 60 días completos; consulta en Firebase únicamente la ventana reciente
- * (últimas 48h o los últimos días del período visible) y fusiona los registros/fotos nuevos en la bóveda.
+ * (últimas 48h o los últimos días del período visible) más las ediciones puntuales del centinela
+ * y fusiona todo en la bóveda.
  */
 export const refreshRecentVaultWindow = async (collectionName, fromMs, toMs, recentHours = 48) => {
     if (!isDesktopComputer() || !isVaultUnlocked()) return null;
     try {
-        const [{ map, meta }, remoteSentinelToken] = await Promise.all([
+        const [{ map, meta }, sentinel] = await Promise.all([
             loadVaultFromIDB(collectionName),
-            checkCloudVaultSentinel()
+            getCloudSentinelState(true)
         ]);
-        if (!meta.lastFullSyncMs) return null;
-
-        // Si otro PC eliminó registros en Firebase, forzar re-sincronización completa para purgarlos aquí también
-        const localSentinelToken = String(meta.lastSentinelToken || '');
-        if (remoteSentinelToken && localSentinelToken !== remoteSentinelToken) {
+        if (!meta.lastFullSyncMs || (meta.schemaVersion || 0) < VAULT_SCHEMA_VERSION) {
             return await getLogsFromVault(collectionName, fromMs, toMs, true);
         }
 
-        const nowMs = Date.now();
+        // Si otro PC eliminó registros en Firebase, forzar re-sincronización completa para purgarlos aquí también
+        const localSentinelToken = String(meta.lastSentinelToken || '');
+        if (sentinel.deleteToken && localSentinelToken !== sentinel.deleteToken) {
+            return await getLogsFromVault(collectionName, fromMs, toMs, true);
+        }
+
+        const editResolution = resolvePendingEditIds({
+            collectionName,
+            localEditToken: meta.lastEditToken || '',
+            remoteEditToken: sentinel.editToken,
+            recentEdits: sentinel.recentEdits
+        });
+        if (editResolution.needsFullResync) {
+            return await getLogsFromVault(collectionName, fromMs, toMs, true);
+        }
+
+        const nowMs = getApproxServerNowMs();
         const recentWindowMs = recentHours * 60 * 60 * 1000;
         const effectiveToMs = (toMs !== null && toMs !== undefined) ? Math.min(toMs, nowMs + DAY_MS) : nowMs;
         const recentStartMs = Math.max(
@@ -943,12 +1192,18 @@ export const refreshRecentVaultWindow = async (collectionName, fromMs, toMs, rec
         const activitySinceTs = Timestamp.fromMillis(nowMs - recentWindowMs);
         const colRef = collection(db, collectionName);
 
-        const [resRange, resUpdated, resSynced] = await Promise.allSettled([
-            getDocs(query(colRef, where('timestamp', '>=', recentStartTs), where('timestamp', '<=', recentEndTs))),
-            getDocs(query(colRef, where('updatedAt', '>=', activitySinceTs))),
-            getDocs(query(colRef, where('sincronizadoAt', '>=', activitySinceTs)))
+        const [deltaResults, editResults] = await Promise.all([
+            Promise.allSettled([
+                getDocs(query(colRef, where('timestamp', '>=', recentStartTs), where('timestamp', '<=', recentEndTs))),
+                getDocs(query(colRef, where('updatedAt', '>=', activitySinceTs))),
+                getDocs(query(colRef, where('sincronizadoAt', '>=', activitySinceTs)))
+            ]),
+            editResolution.ids.length > 0
+                ? Promise.allSettled(editResolution.ids.map((id) => getDoc(doc(db, collectionName, id))))
+                : Promise.resolve([])
         ]);
 
+        const [resRange, resUpdated, resSynced] = deltaResults;
         const allSucceeded =
             resRange.status === 'fulfilled' &&
             resUpdated.status === 'fulfilled' &&
@@ -967,13 +1222,41 @@ export const refreshRecentVaultWindow = async (collectionName, fromMs, toMs, rec
         collectDocs(resUpdated);
         collectDocs(resSynced);
 
+        let allEditsSucceeded = true;
+        const deletedFromEdits = [];
+        for (let i = 0; i < editResults.length; i++) {
+            const res = editResults[i];
+            const targetId = editResolution.ids[i];
+            if (res.status !== 'fulfilled') {
+                allEditsSucceeded = false;
+                continue;
+            }
+            const snap = res.value;
+            if (snap && snap.exists()) {
+                mergedDeltaMap.set(snap.id, { id: snap.id, ...snap.data() });
+            } else if (targetId) {
+                deletedFromEdits.push(targetId);
+            }
+        }
+
         const canAdvanceCursor =
             allSucceeded &&
             (nowMs - (meta.lastDeltaSyncMs || 0)) <= recentWindowMs &&
             (toMs === null || toMs === undefined || toMs >= nowMs - 60000);
 
-        if (mergedDeltaMap.size > 0 || allSucceeded) {
-            await applyDeltaToVaultIDB(collectionName, Array.from(mergedDeltaMap.values()), Date.now(), canAdvanceCursor);
+        const extraMeta = (allEditsSucceeded && sentinel.editToken && sentinel.editToken !== (meta.lastEditToken || ''))
+            ? { lastEditToken: sentinel.editToken }
+            : {};
+
+        if (mergedDeltaMap.size > 0 || deletedFromEdits.length > 0 || allSucceeded || Object.keys(extraMeta).length > 0) {
+            await applyDeltaToVaultIDB(
+                collectionName,
+                Array.from(mergedDeltaMap.values()),
+                getApproxServerNowMs(),
+                canAdvanceCursor,
+                extraMeta,
+                deletedFromEdits
+            );
         }
 
         const activeMap = memoryVault[collectionName] || map;
@@ -1132,27 +1415,32 @@ export const syncVaultEmployees = async (forceFull = false) => {
     if (!isDesktopComputer() || !isVaultUnlocked()) return null;
     if (inflightSync.employees && !forceFull) return inflightSync.employees;
 
-    const refreshFromFirestore = async () => {
+    const refreshFromFirestore = async (sentinelState = null) => {
         const snap = await getDocs(collection(db, 'employees'));
         const records = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-        await saveFullVaultToIDB('employees', records, Date.now());
+        const state = sentinelState || await getCloudSentinelState(false).catch(() => ({}));
+        await saveFullVaultToIDB('employees', records, Date.now(), state);
         return memoryVault.employees;
     };
 
     inflightSync.employees = (async () => {
         try {
             const nowMs = Date.now();
-            const { map, meta } = await loadVaultFromIDB('employees');
+            const [{ map, meta }, sentinel] = await Promise.all([
+                loadVaultFromIDB('employees'),
+                getCloudSentinelState(forceFull).catch(() => ({ empToken: '' }))
+            ]);
             const ageSinceFull = nowMs - (meta.lastFullSyncMs || 0);
+            const empTokenChanged = Boolean(sentinel?.empToken && sentinel.empToken !== (meta.lastEmpToken || ''));
 
-            if (forceFull || !meta.lastFullSyncMs || (map.size === 0 && (meta.lastSyncedCount || 0) > 0) || ageSinceFull >= FULL_SYNC_TTL_MS) {
-                return await refreshFromFirestore();
+            if (forceFull || !meta.lastFullSyncMs || (meta.schemaVersion || 0) < VAULT_SCHEMA_VERSION || empTokenChanged || (map.size === 0 && (meta.lastSyncedCount || 0) > 0) || ageSinceFull >= FULL_SYNC_TTL_MS) {
+                return await refreshFromFirestore(sentinel);
             }
 
             // Si pasaron más de 3 minutos, devolver en 0ms desde la bóveda y actualizar en segundo plano
             // para reflejar empleados editados o eliminados sin esperar 15 días.
             if (ageSinceFull >= EMP_BACKGROUND_REFRESH_MS) {
-                refreshFromFirestore().catch(() => {});
+                refreshFromFirestore(sentinel).catch(() => {});
             }
 
             return map;
