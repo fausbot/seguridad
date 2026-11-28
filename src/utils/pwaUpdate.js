@@ -6,6 +6,7 @@ import {
     MAX_AUTO_UPDATE_ATTEMPTS,
     VERSION_CHECK_COOLDOWN_MS,
     shouldPurgeCacheName,
+    shouldShowUpdatePrompt,
     buildCacheBustedUrl,
     stripCacheBusterFromUrl,
     evaluatePendingUpdateState
@@ -98,10 +99,9 @@ async function checkServerVersion({ force = false } = {}) {
     lastVersionCheckMs = now;
 
     const currentVersion = import.meta.env.VITE_APP_VERSION || '1.0.0';
-    const savedVersion = localStorage.getItem('app_version') || currentVersion;
     const remoteVersion = await fetchServerVersion();
 
-    if (remoteVersion && (remoteVersion !== currentVersion || remoteVersion !== savedVersion)) {
+    if (shouldShowUpdatePrompt({ currentVersion, remoteVersion })) {
         console.log(`✨ [PWA] Nueva versión en servidor detectada: ${remoteVersion} (instalada: ${currentVersion})`);
         serverDetectedVersion = remoteVersion;
         isUpdateAvailable = true;
@@ -111,6 +111,11 @@ async function checkServerVersion({ force = false } = {}) {
         }
     } else if (remoteVersion && remoteVersion === currentVersion) {
         safeLocalSet('app_version', currentVersion);
+        if (isUpdateAvailable) {
+            isUpdateAvailable = false;
+            serverDetectedVersion = currentVersion;
+            notifyListeners();
+        }
     }
 
     return remoteVersion;
@@ -141,6 +146,7 @@ export function initPwaUpdate() {
         cleanUrlCacheBuster();
 
         const currentVersion = import.meta.env.VITE_APP_VERSION || '1.0.0';
+        safeLocalSet('app_version', currentVersion);
 
         // 1. Verificar si venimos de una recarga de actualización recién disparada por el usuario
         const pendingEval = evaluatePendingUpdateState({
@@ -174,8 +180,21 @@ export function initPwaUpdate() {
         // 2. Registrar Service Worker en modo prompt (sin interrumpir cámara ni envíos)
         updateSWFn = registerSW({
             immediate: true,
-            onNeedRefresh() {
+            async onNeedRefresh() {
+                const remoteVersion = await fetchServerVersion(2000);
+                // Si el servidor confirma que ya estamos ejecutando la última versión real,
+                // activar el Service Worker en silencio sin bloquear el Login con una falsa alerta.
+                if (remoteVersion && !shouldShowUpdatePrompt({ currentVersion, remoteVersion })) {
+                    console.log(`✅ [PWA] Service Worker alineado silenciosamente en versión actual (${currentVersion}).`);
+                    if ('serviceWorker' in navigator) {
+                        navigator.serviceWorker.getRegistration()
+                            .then((r) => r?.waiting?.postMessage({ type: 'SKIP_WAITING' }))
+                            .catch(() => {});
+                    }
+                    return;
+                }
                 console.log('✨ [PWA] Nueva versión disponible en segundo plano.');
+                if (remoteVersion) serverDetectedVersion = remoteVersion;
                 isUpdateAvailable = true;
                 notifyListeners();
             },

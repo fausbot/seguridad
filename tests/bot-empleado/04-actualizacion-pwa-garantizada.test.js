@@ -6,6 +6,7 @@ import {
     MAX_AUTO_UPDATE_ATTEMPTS,
     UPDATE_WINDOW_MS,
     shouldPurgeCacheName,
+    shouldShowUpdatePrompt,
     buildCacheBustedUrl,
     stripCacheBusterFromUrl,
     evaluatePendingUpdateState
@@ -72,6 +73,12 @@ describe('Bot Empleado 04 - Actualización PWA Garantizada en Un Paso', () => {
             nowMs: now
         });
         assert.deepEqual(expired, { action: 'none' });
+    });
+
+    test('shouldShowUpdatePrompt solo muestra aviso cuando la versión remota difiere de la versión real en ejecución', () => {
+        assert.equal(shouldShowUpdatePrompt({ currentVersion: '1.9.109', remoteVersion: '1.9.109' }), false);
+        assert.equal(shouldShowUpdatePrompt({ currentVersion: '1.9.109', remoteVersion: '1.9.110' }), true);
+        assert.equal(shouldShowUpdatePrompt({ currentVersion: '1.9.109', remoteVersion: '' }), false);
     });
 
     test('shouldPurgeCacheName preserva siempre los modelos faciales offline (faceapi-models-v1)', () => {

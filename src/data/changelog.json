@@ -33,7 +33,7 @@
         },
         {
           "titulo": "Actualización Automática Garantizada en Un Solo Paso (Celular y PC)",
-          "descripcion": "Se rediseñó el motor de actualización PWA para que un solo toque en 'Actualizar' (en celular o computador) verifique automáticamente si el navegador cargó la versión nueva y reintente de forma silenciosa con limpieza selectiva anti-caché hasta confirmarla, sin requerir múltiples recargas ni Ctrl+F5 y preservando siempre la sesión, la cola offline y los modelos faciales. Además, se añadió detección automática al volver a primer plano, coordinación multi-pestaña en PC y cabecera no-store para version.json.",
+          "descripcion": "Se rediseñó el motor de actualización PWA para que un solo toque en 'Actualizar' (en celular o computador) verifique automáticamente si el navegador cargó la versión nueva y reintente de forma silenciosa con limpieza selectiva anti-caché hasta confirmarla, sin requerir múltiples recargas ni Ctrl+F5 y preservando siempre la sesión, la cola offline y los modelos faciales. Además, se eliminaron falsos avisos de actualización cuando la app ya está en la versión más reciente, se añadió detección automática al volver a primer plano, coordinación multi-pestaña en PC y cabecera no-store para version.json.",
           "categoria": "Mejoras y Rendimiento"
         },
         {

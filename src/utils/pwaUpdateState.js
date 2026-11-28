@@ -7,6 +7,17 @@ export const UPDATE_WINDOW_MS = 45 * 1000;
 export const VERSION_CHECK_COOLDOWN_MS = 60 * 1000;
 
 /**
+ * Determina si realmente existe una versión más nueva en el servidor respecto
+ * a la versión compilada actualmente en ejecución (nunca depende de localStorage).
+ */
+export function shouldShowUpdatePrompt({ currentVersion = '', remoteVersion = '' } = {}) {
+    const cur = String(currentVersion || '').trim();
+    const rem = String(remoteVersion || '').trim();
+    if (!cur || !rem) return false;
+    return rem !== cur;
+}
+
+/**
  * Determina si una caché del navegador puede purgarse durante una actualización forzada.
  * Siempre preserva los modelos biométricos faciales para mantener el modo offline.
  */
