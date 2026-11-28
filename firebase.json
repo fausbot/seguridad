@@ -53,7 +53,7 @@
         ]
       },
       {
-        "source": "**/*.@(html|sw.js|service-worker.js|manifest.webmanifest)",
+        "source": "**/*.@(html|sw.js|service-worker.js|manifest.webmanifest|version.json)",
         "headers": [
           {
             "key": "Cache-Control",

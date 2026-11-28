@@ -27,6 +27,11 @@
           "categoria": "Configuración y Usabilidad"
         },
         {
+          "titulo": "Actualización Automática Garantizada en Un Solo Paso (Celular y PC)",
+          "descripcion": "Se rediseñó el motor de actualización PWA para que un solo toque en 'Actualizar' (en celular o computador) verifique automáticamente si el navegador cargó la versión nueva y reintente de forma silenciosa con limpieza selectiva anti-caché hasta confirmarla, sin requerir múltiples recargas ni Ctrl+F5 y preservando siempre la sesión, la cola offline y los modelos faciales. Además, se añadió detección automática al volver a primer plano, coordinación multi-pestaña en PC y cabecera no-store para version.json.",
+          "categoria": "Mejoras y Rendimiento"
+        },
+        {
           "titulo": "Blindaje Total de 30 Días en Campo y Nómina Nocturna",
           "descripcion": "Se agilizó la actualización PWA al iniciar sesión y en redes móviles débiles preservando los modelos faciales offline, se reforzó la recuperación automática de IndexedDB y cámara en iOS/Android, se incorporó reconexión rápida con contraseña sin perder sesión en Asistencia y Visitas, y se aisló cualquier fallo persistente o de dispositivos compartidos en la cola offline. En oficina y reportes, se garantizó la paridad exacta de recargos nocturnos/dominicales, jornadas partidas, redondeos, cortes 26–25, sincronización multi-PC en tiempo real (lápiz, almuerzos, comentarios y caneca individual O(1)), paridad inmediata al exportar Excel en Informes y Tablero Gerencial entre múltiples computadores y validación precisa en Entrada Manual al cerrar turnos abiertos tras salidas de turno nocturno.",
           "categoria": "Corrección de Errores"
