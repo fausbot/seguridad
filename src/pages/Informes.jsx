@@ -517,6 +517,7 @@ export default function Informes() {
     const handleExportInconsistencias = async () => {
         setExportingInc(true);
         try {
+            await getCloudSentinelState(true).catch(() => null);
             // Recolectar asistencias, visitas (si aplica) y mapa de empleados en PARALELO
             const incRange = { startISO: incStartDate || null, endISO: incEndDate || null };
             const [freshLogs, rawVisits, initialEmpMap] = await Promise.all([

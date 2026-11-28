@@ -14,7 +14,7 @@ import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../firebaseConfig';
 import { getAllAttendanceLogs, getAllVisitLogs } from '../../services/attendanceService';
 import { getEmployeesMap } from '../../services/employeeService';
-import { getCloudSentinelState, getCachedSettingsData } from '../../services/reportVault';
+import { getCloudSentinelState, getCachedSettingsData, onVaultCrossTabSync } from '../../services/reportVault';
 import { exportToExcelHTML } from '../../utils/exportUtils';
 import { getTodayColombiaISO } from '../../utils/timezone';
 import {
@@ -90,22 +90,27 @@ export default function TableroGerencial() {
 
     // ── 1. Inicializar Fechas según Preset y Mes ───────────────────────────────
     useEffect(() => {
+        let cancelled = false;
         const { year, month } = currentYearMonth;
         const lastDayOfMonth = new Date(year, month + 1, 0).getDate();
 
         const pad = (n) => String(n).padStart(2, '0');
         const mStr = pad(month + 1);
 
-        if (presetPeriodo === 'q1') {
-            setStartDate(`${year}-${mStr}-01`);
-            setEndDate(`${year}-${mStr}-15`);
-        } else if (presetPeriodo === 'q2') {
-            setStartDate(`${year}-${mStr}-16`);
-            setEndDate(`${year}-${mStr}-${pad(lastDayOfMonth)}`);
-        } else if (presetPeriodo === 'mes') {
-            setStartDate(`${year}-${mStr}-01`);
-            setEndDate(`${year}-${mStr}-${pad(lastDayOfMonth)}`);
-        }
+        Promise.resolve().then(() => {
+            if (cancelled) return;
+            if (presetPeriodo === 'q1') {
+                setStartDate(`${year}-${mStr}-01`);
+                setEndDate(`${year}-${mStr}-15`);
+            } else if (presetPeriodo === 'q2') {
+                setStartDate(`${year}-${mStr}-16`);
+                setEndDate(`${year}-${mStr}-${pad(lastDayOfMonth)}`);
+            } else if (presetPeriodo === 'mes') {
+                setStartDate(`${year}-${mStr}-01`);
+                setEndDate(`${year}-${mStr}-${pad(lastDayOfMonth)}`);
+            }
+        });
+        return () => { cancelled = true; };
     }, [currentYearMonth, presetPeriodo]);
 
     // ── 2. Cargar Datos desde Firebase ─────────────────────────────────────────
@@ -130,8 +135,8 @@ export default function TableroGerencial() {
         return { startISO, endISO };
     }, [currentYearMonth, presetPeriodo, startDate, endDate]);
 
-    const loadData = useCallback(async () => {
-        setLoading(true);
+    const loadData = useCallback(async ({ silent = false } = {}) => {
+        if (!silent) setLoading(true);
         setLoadError(null);
         try {
             await getCloudSentinelState(true).catch(() => null);
@@ -142,9 +147,13 @@ export default function TableroGerencial() {
                 getEmployeesMap()
             ]);
 
-            setRawAttendanceLogs(logs || []);
-            setRawVisitas(visitas || []);
-            setEmployeesMap(empMap || {});
+            const safeLogs = logs || [];
+            const safeVisitas = visitas || [];
+            const safeEmpMap = empMap || {};
+
+            setRawAttendanceLogs(safeLogs);
+            setRawVisitas(safeVisitas);
+            setEmployeesMap(safeEmpMap);
             let cfg = getCachedSettingsData();
             if (!cfg) {
                 const snapSettings = await getDoc(doc(db, 'settings', 'employeeFields'));
@@ -152,21 +161,45 @@ export default function TableroGerencial() {
             }
             if (cfg) {
                 setTimeConfig(cfg);
-                setDescontarAlmuerzo(Boolean(cfg.calc_lunch));
+                if (!silent) {
+                    setDescontarAlmuerzo(Boolean(cfg.calc_lunch));
+                }
             }
+            return { logs: safeLogs, visitas: safeVisitas, empMap: safeEmpMap, cfg: cfg || null };
         } catch (err) {
             console.error('Error cargando datos para Tablero Gerencial:', err);
             const msg = err?.code === 'permission-denied'
                 ? 'Tu sesión administrativa expiró o no tiene permisos para consultar el tablero. Vuelve a iniciar sesión como Administrador.'
                 : 'No se pudieron cargar los datos del tablero por un error de red o permisos.';
-            setLoadError(msg);
+            if (!silent) setLoadError(msg);
+            return null;
         } finally {
-            setLoading(false);
+            if (!silent) setLoading(false);
         }
     }, [fetchWindow.startISO, fetchWindow.endISO]);
 
     useEffect(() => {
-        loadData();
+        let cancelled = false;
+        Promise.resolve().then(() => {
+            if (!cancelled) loadData();
+        });
+        return () => { cancelled = true; };
+    }, [loadData]);
+
+    useEffect(() => {
+        let timer = null;
+        const unsubscribe = onVaultCrossTabSync((evt) => {
+            if (!evt || (evt.collectionName !== 'attendance' && evt.collectionName !== 'visitas')) return;
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(() => {
+                timer = null;
+                loadData({ silent: true });
+            }, 400);
+        });
+        return () => {
+            if (timer) clearTimeout(timer);
+            unsubscribe();
+        };
     }, [loadData]);
 
     // ── 3. Procesar y Consolidar Datos en Tiempo Real ──────────────────────────
@@ -370,13 +403,51 @@ export default function TableroGerencial() {
     }, [currentYearMonth]);
 
     // ── 8. Exportar a Excel Dinámico (WYSIWYG: Filas y Columnas activas) ──────
-    const handleExportExcel = (exportAllColumns = false) => {
+    const handleExportExcel = async (exportAllColumns = false) => {
         setExporting(true);
         setShowExportMenu(false);
         try {
+            // Sincronizar cambios recientes (lápiz, almuerzo, comentarios, caneca) antes de generar el Excel
+            let baseEmployeesList = processedData?.employeesList || [];
+            const fresh = await loadData({ silent: true });
+            if (fresh && fresh.logs.length > 0) {
+                const freshPaired = pairAttendanceLogs(fresh.logs);
+                const freshComputed = computeGerencialDashboardData({
+                    shifts: freshPaired,
+                    visitas: fresh.visitas,
+                    employeesMap: fresh.empMap,
+                    timeConfig: fresh.cfg || timeConfig,
+                    rangeStart: parseSpanishOrISODate(startDate),
+                    rangeEnd: parseSpanishOrISODate(endDate),
+                    applyLunchOverride: descontarAlmuerzo
+                });
+                baseEmployeesList = freshComputed?.employeesList || [];
+            }
+
+            let freshFiltered = baseEmployeesList;
+            if (filtroTexto.trim()) {
+                const term = filtroTexto.trim().toLowerCase();
+                freshFiltered = freshFiltered.filter(e =>
+                    e.nombre.toLowerCase().includes(term) ||
+                    e.email.toLowerCase().includes(term) ||
+                    e.documento.toLowerCase().includes(term)
+                );
+            }
+            const totalChecksActivos = [checkSoloExtras, checkSoloDeficit, checkSoloEnRuta, checkSoloAlertas, checkSoloComentarios].filter(Boolean).length;
+            if (totalChecksActivos > 0 && totalChecksActivos < 5) {
+                freshFiltered = freshFiltered.filter(e => {
+                    const matchExtras = checkSoloExtras && e.hasExtras;
+                    const matchDeficit = checkSoloDeficit && e.hasDeficit;
+                    const matchRuta = checkSoloEnRuta && e.hasTraslados;
+                    const matchAlertas = checkSoloAlertas && e.hasAlerts;
+                    const matchComentarios = checkSoloComentarios && (e.comments && e.comments.length > 0);
+                    return matchExtras || matchDeficit || matchRuta || matchAlertas || matchComentarios;
+                });
+            }
+
             const listToExport = selectedEmails.size > 0
-                ? filteredEmployees.filter(e => selectedEmails.has(e.email))
-                : filteredEmployees;
+                ? freshFiltered.filter(e => selectedEmails.has(e.email))
+                : freshFiltered;
 
             if (listToExport.length === 0) {
                 alert('No hay empleados para exportar.');

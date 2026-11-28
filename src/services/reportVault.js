@@ -26,6 +26,7 @@ import {
     VAULT_BUFFER_DAYS,
     FULL_SYNC_TTL_MS,
     DELTA_OVERLAP_MS,
+    EXPORT_SAFETY_LOOKBACK_MS,
     VAULT_SCHEMA_VERSION,
     MAX_RECENT_EDITS,
     getVaultMillis,
@@ -551,7 +552,10 @@ const loadVaultFromIDB = async (collectionName, forceReloadIDB = false) => {
         return { map: memoryVault[collectionName], meta: memoryMeta[collectionName] };
     }
     if (inflightLoadIDB[collectionName]) {
-        return inflightLoadIDB[collectionName];
+        if (!forceReloadIDB) {
+            return inflightLoadIDB[collectionName];
+        }
+        await inflightLoadIDB[collectionName].catch(() => {});
     }
 
     inflightLoadIDB[collectionName] = (async () => {
@@ -697,8 +701,12 @@ const persistMetaFieldsInIDB = async (collectionName, partialFields = {}) => {
         };
         const idb = await openVaultDB();
         const encryptedMeta = await encryptRecordForIDB(`meta_${collectionName}`, memoryMeta[collectionName]);
-        const tx = idb.transaction([STORE_META], 'readwrite');
-        tx.objectStore(STORE_META).put(encryptedMeta);
+        await new Promise((resolve) => {
+            const tx = idb.transaction([STORE_META], 'readwrite');
+            tx.objectStore(STORE_META).put(encryptedMeta);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+        });
     } catch {
         // Silencioso
     }
@@ -762,6 +770,7 @@ const applyDeltaToVaultIDB = async (collectionName, deltaDocs, nowMs, advanceCur
         runInCryptoBatches(pendingToEncrypt, (norm) => encryptRecordForIDB(norm.id, norm)),
         encryptRecordForIDB(`meta_${collectionName}`, updatedMeta)
     ]);
+    memoryVault[collectionName] = map;
     memoryMeta[collectionName] = updatedMeta;
 
     return new Promise((resolve, reject) => {
@@ -800,11 +809,12 @@ export const onRemoteEditTokenDetected = (newToken) => {
 
 export const getCloudSentinelState = async (forceRefresh = false) => {
     const now = Date.now();
-    if (!forceRefresh && _sentinelCache.state && (now - _sentinelCache.checkedAtMs) < 1500) {
+    const cacheAge = now - _sentinelCache.checkedAtMs;
+    if (_sentinelCache.state && cacheAge < (forceRefresh ? 800 : 1500)) {
         return _sentinelCache.state;
     }
     if (_sentinelCache.promise) {
-        if (!forceRefresh) return _sentinelCache.promise;
+        if (!forceRefresh || cacheAge < 800) return _sentinelCache.promise;
         await _sentinelCache.promise.catch(() => {});
     }
 
@@ -1035,12 +1045,17 @@ export const syncVaultCollection = async (collectionName, forceFreshDelta = fals
     inflightSync[collectionName] = (async () => {
         try {
             const localNowMs = Date.now();
-            const serverNowMs = getApproxServerNowMs();
-            const effectiveNowMs = Math.min(localNowMs, serverNowMs);
             const [{ map, meta }, sentinel] = await Promise.all([
                 loadVaultFromIDB(collectionName, forceFreshDelta),
                 getCloudSentinelState(forceFreshDelta)
             ]);
+            const approxServerNow = getApproxServerNowMs();
+            // Si aún no calibramos el reloj contra Hosting pero Firestore nos dio serverAtMs reciente,
+            // acotamos contra el mínimo si el reloj local estuviera adelantado más de 20s respecto al servidor.
+            const serverNowMs = (_serverClockOffsetMs === 0 && sentinel.serverAtMs > 0 && (localNowMs - sentinel.serverAtMs) > 20000 && (localNowMs - sentinel.serverAtMs) < 12 * 60 * 60 * 1000)
+                ? sentinel.serverAtMs
+                : approxServerNow;
+            const effectiveNowMs = Math.min(localNowMs, serverNowMs);
 
             const ageSinceDeltaSync = effectiveNowMs - Math.min(meta.lastDeltaSyncMs || 0, effectiveNowMs);
             const editResolution = resolvePendingEditIds({
@@ -1075,6 +1090,7 @@ export const syncVaultCollection = async (collectionName, forceFreshDelta = fals
             }
 
             // Sincronización Incremental (Delta) con margen de 15m inmune al bug de Math.max(lastFullSyncMs)
+            // + Red de seguridad de 60m en updatedAt/sincronizadoAt cuando es exportación forzada (0 lecturas si nadie editó)
             // + Descarga puntual por ID de cualquier registro editado en otro computador.
             const deltaFromMs = computeSafeDeltaFromMs({
                 lastFullSyncMs: meta.lastFullSyncMs,
@@ -1083,14 +1099,25 @@ export const syncVaultCollection = async (collectionName, forceFreshDelta = fals
                 serverNowMs,
                 overlapMs: DELTA_OVERLAP_MS
             });
+            const updatedDeltaFromMs = forceFreshDelta
+                ? computeSafeDeltaFromMs({
+                    lastFullSyncMs: meta.lastFullSyncMs,
+                    lastDeltaSyncMs: meta.lastDeltaSyncMs,
+                    nowMs: localNowMs,
+                    serverNowMs,
+                    overlapMs: DELTA_OVERLAP_MS,
+                    minLookbackMs: EXPORT_SAFETY_LOOKBACK_MS
+                })
+                : deltaFromMs;
             const deltaTimestamp = Timestamp.fromMillis(deltaFromMs);
+            const updatedDeltaTimestamp = Timestamp.fromMillis(updatedDeltaFromMs);
             const colRef = collection(db, collectionName);
 
             const [deltaResults, editResults] = await Promise.all([
                 Promise.allSettled([
                     getDocs(query(colRef, where('timestamp', '>=', deltaTimestamp))),
-                    getDocs(query(colRef, where('updatedAt', '>=', deltaTimestamp))),
-                    getDocs(query(colRef, where('sincronizadoAt', '>=', deltaTimestamp)))
+                    getDocs(query(colRef, where('updatedAt', '>=', updatedDeltaTimestamp))),
+                    getDocs(query(colRef, where('sincronizadoAt', '>=', updatedDeltaTimestamp)))
                 ]),
                 editResolution.ids.length > 0
                     ? Promise.allSettled(editResolution.ids.map((id) => getDoc(doc(db, collectionName, id))))
@@ -1141,14 +1168,15 @@ export const syncVaultCollection = async (collectionName, forceFreshDelta = fals
                 : {};
 
             if (mergedDeltaMap.size > 0 || deletedFromEdits.length > 0 || allDeltaSucceeded || Object.keys(extraMeta).length > 0) {
-                await applyDeltaToVaultIDB(
+                const updatedMap = await applyDeltaToVaultIDB(
                     collectionName,
                     Array.from(mergedDeltaMap.values()),
-                    getApproxServerNowMs(),
+                    serverNowMs,
                     allDeltaSucceeded,
                     extraMeta,
                     deletedFromEdits
                 );
+                return updatedMap || memoryVault[collectionName] || map;
             }
             return memoryVault[collectionName] || map;
         } finally {

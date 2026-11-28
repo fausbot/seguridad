@@ -28,7 +28,7 @@
         },
         {
           "titulo": "Blindaje Total de 30 Días en Campo y Nómina Nocturna",
-          "descripcion": "Se agilizó la actualización PWA al iniciar sesión y en redes móviles débiles preservando los modelos faciales offline, se reforzó la recuperación automática de IndexedDB y cámara en iOS/Android, se incorporó reconexión rápida con contraseña sin perder sesión en Asistencia y Visitas, y se aisló cualquier fallo persistente o de dispositivos compartidos en la cola offline. En oficina y reportes, se garantizó la paridad exacta de recargos nocturnos/dominicales, jornadas partidas, redondeos, cortes 26–25, sincronización multi-PC en tiempo real (lápiz, almuerzos, comentarios y caneca individual O(1)) y validación precisa en Entrada Manual al cerrar turnos abiertos tras salidas de turno nocturno.",
+          "descripcion": "Se agilizó la actualización PWA al iniciar sesión y en redes móviles débiles preservando los modelos faciales offline, se reforzó la recuperación automática de IndexedDB y cámara en iOS/Android, se incorporó reconexión rápida con contraseña sin perder sesión en Asistencia y Visitas, y se aisló cualquier fallo persistente o de dispositivos compartidos en la cola offline. En oficina y reportes, se garantizó la paridad exacta de recargos nocturnos/dominicales, jornadas partidas, redondeos, cortes 26–25, sincronización multi-PC en tiempo real (lápiz, almuerzos, comentarios y caneca individual O(1)), paridad inmediata al exportar Excel en Informes y Tablero Gerencial entre múltiples computadores y validación precisa en Entrada Manual al cerrar turnos abiertos tras salidas de turno nocturno.",
           "categoria": "Corrección de Errores"
         }
       ]

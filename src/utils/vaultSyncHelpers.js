@@ -6,6 +6,7 @@ export const VAULT_RETENTION_DAYS = 60;
 export const VAULT_BUFFER_DAYS = 2;
 export const FULL_SYNC_TTL_MS = 15 * DAY_MS;
 export const DELTA_OVERLAP_MS = 15 * 60 * 1000;
+export const EXPORT_SAFETY_LOOKBACK_MS = 60 * 60 * 1000;
 export const VAULT_SCHEMA_VERSION = 3;
 export const MAX_RECENT_EDITS = 80;
 
@@ -58,14 +59,20 @@ export const computeSafeDeltaFromMs = ({
     lastDeltaSyncMs = 0,
     nowMs = Date.now(),
     serverNowMs = null,
-    overlapMs = DELTA_OVERLAP_MS
+    overlapMs = DELTA_OVERLAP_MS,
+    minLookbackMs = 0
 } = {}) => {
     const effectiveNow = (typeof serverNowMs === 'number' && serverNowMs > 0)
         ? Math.min(nowMs, serverNowMs)
         : nowMs;
     const rawCursor = lastDeltaSyncMs || lastFullSyncMs || effectiveNow;
     const clampedCursor = Math.min(rawCursor, effectiveNow);
-    return Math.max(0, clampedCursor - Math.max(0, overlapMs));
+    const byCursor = Math.max(0, clampedCursor - Math.max(0, overlapMs));
+    if (typeof minLookbackMs === 'number' && minLookbackMs > 0) {
+        const bySafetyWindow = Math.max(0, effectiveNow - minLookbackMs);
+        return Math.min(byCursor, bySafetyWindow);
+    }
+    return byCursor;
 };
 
 export const mergeRecentEdits = (existingEdits = [], incomingEntries = [], maxItems = MAX_RECENT_EDITS) => {

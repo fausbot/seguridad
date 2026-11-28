@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
     VAULT_SCHEMA_VERSION,
     DELTA_OVERLAP_MS,
+    EXPORT_SAFETY_LOOKBACK_MS,
     FULL_SYNC_TTL_MS,
     extractSentinelState,
     computeSafeDeltaFromMs,
@@ -34,6 +35,16 @@ describe('Bot Katherin 05 - Paridad Multi-PC de Bóveda, Lápiz y Relojes Desfas
             serverNowMs: serverRealNow
         });
         assert.equal(fromSkewedPc, serverRealNow - DELTA_OVERLAP_MS);
+
+        // 3) En exportación forzada (minLookbackMs = 60m), garantiza red de seguridad sobre updatedAt incluso si el cursor está recién avanzado
+        const fromExportSafety = computeSafeDeltaFromMs({
+            lastFullSyncMs: serverRealNow - 10 * 60 * 1000,
+            lastDeltaSyncMs: serverRealNow,
+            nowMs: skewedLocalNow,
+            serverNowMs: serverRealNow,
+            minLookbackMs: EXPORT_SAFETY_LOOKBACK_MS
+        });
+        assert.equal(fromExportSafety, serverRealNow - EXPORT_SAFETY_LOOKBACK_MS);
     });
 
     test('resolvePendingEditIds detecta exactamente los IDs editados en otro PC sin re-descargar todo', () => {
