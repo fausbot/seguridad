@@ -667,10 +667,10 @@ export const bulkDeleteByDateRange = async (startDate, endDate) => {
         markDeletedRangeInCloud(start.getTime(), end.getTime()).catch(() => {});
     }
     if (deletedIds.length > 0) {
-        await deleteVaultRecords(COLLECTION, deletedIds);
+        await deleteVaultRecords(COLLECTION, deletedIds, true, allDeletedIds.length > 0 ? [COLLECTION, 'visitas'] : [COLLECTION]);
     }
     if (allDeletedIds.length > 0) {
-        await deleteVaultRecords('visitas', allDeletedIds, deletedIds.length === 0);
+        await deleteVaultRecords('visitas', allDeletedIds, deletedIds.length === 0, ['visitas']);
     }
 
     return toDelete.length || visitasToDelete.length;
@@ -845,7 +845,7 @@ export const bulkDeleteVisitasByDateRange = async (startDate, endDate) => {
         refs.push(doc(db, 'attendance', docSnap.id));
     });
     await executeBatchDeletes(refs);
-    await deleteVaultRecords('visitas', deletedIds);
+    await deleteVaultRecords('visitas', deletedIds, true, ['visitas', COLLECTION]);
     await deleteVaultRecords(COLLECTION, deletedIds, false);
 
     return toDelete.length;
@@ -882,7 +882,8 @@ export const updateAttendanceTime = async ({ id, newTime, reason = '', adminEmai
         horaEditadaBy: adminEmail || 'admin',
         recordMs: computedMs,
         timestamp: new Date(computedMs),
-        updatedAt: serverTimestamp()
+        updatedAt: serverTimestamp(),
+        adminEditedAt: serverTimestamp()
     };
 
     if (reason && reason.trim()) {
@@ -890,7 +891,7 @@ export const updateAttendanceTime = async ({ id, newTime, reason = '', adminEmai
     }
 
     await setDoc(docRef, updatePayload, { merge: true });
-    const vaultPayload = { ...updatePayload, updatedAt: localUpdatedTs };
+    const vaultPayload = { ...updatePayload, updatedAt: localUpdatedTs, adminEditedAt: localUpdatedTs };
     await upsertVaultRecord(COLLECTION, id, { ...currentData, ...vaultPayload }, true);
     await notifyVaultMutationInCloud(COLLECTION, id, 'edit_time');
 

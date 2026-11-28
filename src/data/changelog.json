@@ -27,6 +27,11 @@
           "categoria": "Configuración y Usabilidad"
         },
         {
+          "titulo": "Paridad Garantizada Multi-PC en Informes Excel, En Vivo y Tablero Gerencial",
+          "descripcion": "Se incorporó la marca dedicada de edición administrativa (`adminEditedAt`) con red de seguridad de 15 días en exportaciones, transacciones atómicas en el centinela de ediciones concurrentes y sincronización en vivo del Tablero Gerencial y su Informe Ejecutivo PDF, asegurando que cualquier cambio con lápiz, almuerzo, comentario, entrada manual o caneca produzca exactamente los mismos reportes Excel en todos los computadores manteniendo el ahorro de lecturas de la bóveda local.",
+          "categoria": "Corrección de Errores"
+        },
+        {
           "titulo": "Actualización Automática Garantizada en Un Solo Paso (Celular y PC)",
           "descripcion": "Se rediseñó el motor de actualización PWA para que un solo toque en 'Actualizar' (en celular o computador) verifique automáticamente si el navegador cargó la versión nueva y reintente de forma silenciosa con limpieza selectiva anti-caché hasta confirmarla, sin requerir múltiples recargas ni Ctrl+F5 y preservando siempre la sesión, la cola offline y los modelos faciales. Además, se añadió detección automática al volver a primer plano, coordinación multi-pestaña en PC y cabecera no-store para version.json.",
           "categoria": "Mejoras y Rendimiento"

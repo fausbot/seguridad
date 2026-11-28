@@ -794,10 +794,12 @@ export default function Datos() {
                 localidad: "ENTRADA MANUAL DE DATOS",
                 observacion: mReason || "Añadido manualmente",
                 timestamp: timestampDate,
-                updatedAt: serverTimestamp()
+                updatedAt: serverTimestamp(),
+                adminEditedAt: serverTimestamp()
             };
             await setDoc(doc(db, "attendance", deterministicDocId), docData, { merge: true });
-            const localVaultDoc = { ...docData, updatedAt: Timestamp.now() };
+            const localNowTs = Timestamp.now();
+            const localVaultDoc = { ...docData, updatedAt: localNowTs, adminEditedAt: localNowTs };
             await upsertVaultRecord("attendance", deterministicDocId, localVaultDoc);
             await notifyVaultMutationInCloud("attendance", deterministicDocId, "manual_entry");
 
@@ -810,7 +812,7 @@ export default function Datos() {
                     observacion: mReason || "Añadido manualmente",
                 };
                 await setDoc(doc(db, "visitas", deterministicDocId), visitaDocData, { merge: true });
-                await upsertVaultRecord("visitas", deterministicDocId, { ...visitaDocData, updatedAt: Timestamp.now() });
+                await upsertVaultRecord("visitas", deterministicDocId, { ...visitaDocData, updatedAt: localNowTs, adminEditedAt: localNowTs });
                 await notifyVaultMutationInCloud("visitas", deterministicDocId, "manual_entry");
             }
 
@@ -864,8 +866,8 @@ export default function Datos() {
             //   - true  → Descuenta almuerzo sí o sí en Informes y Motores de Tiempo.
             //   - false → NO descuenta almuerzo sí o sí en Informes y Motores de Tiempo.
             const nowTs = Timestamp.now();
-            await setDoc(docRef, { applyLunch: newVal, updatedAt: serverTimestamp() }, { merge: true });
-            await upsertVaultRecord("attendance", id, { applyLunch: newVal, updatedAt: nowTs });
+            await setDoc(docRef, { applyLunch: newVal, updatedAt: serverTimestamp(), adminEditedAt: serverTimestamp() }, { merge: true });
+            await upsertVaultRecord("attendance", id, { applyLunch: newVal, updatedAt: nowTs, adminEditedAt: nowTs });
             await notifyVaultMutationInCloud("attendance", id, "toggle_lunch");
 
             // Actualizar estado local inmediatamente para que la UI refleje el cambio al instante
@@ -892,11 +894,11 @@ export default function Datos() {
             const trimmedText = text.trim();
             const nowTs = Timestamp.now();
             if (trimmedText) {
-                await setDoc(docRef, { comentarioAdmin: trimmedText, updatedAt: serverTimestamp() }, { merge: true });
-                await upsertVaultRecord("attendance", id, { comentarioAdmin: trimmedText, updatedAt: nowTs });
+                await setDoc(docRef, { comentarioAdmin: trimmedText, updatedAt: serverTimestamp(), adminEditedAt: serverTimestamp() }, { merge: true });
+                await upsertVaultRecord("attendance", id, { comentarioAdmin: trimmedText, updatedAt: nowTs, adminEditedAt: nowTs });
             } else {
-                await setDoc(docRef, { comentarioAdmin: deleteField(), updatedAt: serverTimestamp() }, { merge: true });
-                await upsertVaultRecord("attendance", id, { comentarioAdmin: undefined, updatedAt: nowTs });
+                await setDoc(docRef, { comentarioAdmin: deleteField(), updatedAt: serverTimestamp(), adminEditedAt: serverTimestamp() }, { merge: true });
+                await upsertVaultRecord("attendance", id, { comentarioAdmin: undefined, updatedAt: nowTs, adminEditedAt: nowTs });
             }
             await notifyVaultMutationInCloud("attendance", id, "edit_comment");
             // Actualizar estado local inmediatamente

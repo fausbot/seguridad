@@ -17,7 +17,8 @@ import {
     query,
     where,
     Timestamp,
-    serverTimestamp
+    serverTimestamp,
+    runTransaction
 } from 'firebase/firestore';
 import { getMillisFromDateTime } from '../utils/timezone';
 import {
@@ -27,6 +28,7 @@ import {
     FULL_SYNC_TTL_MS,
     DELTA_OVERLAP_MS,
     EXPORT_SAFETY_LOOKBACK_MS,
+    ADMIN_EDIT_LOOKBACK_MS,
     VAULT_SCHEMA_VERSION,
     MAX_RECENT_EDITS,
     getVaultMillis,
@@ -503,6 +505,12 @@ const normalizeForStorage = (id, data, collectionName = '') => {
             nanoseconds: clean.updatedAt.nanoseconds || 0
         };
     }
+    if (clean.adminEditedAt && typeof clean.adminEditedAt.seconds === 'number') {
+        clean.adminEditedAt = {
+            seconds: clean.adminEditedAt.seconds,
+            nanoseconds: clean.adminEditedAt.nanoseconds || 0
+        };
+    }
     if (clean.sincronizadoAt && typeof clean.sincronizadoAt.seconds === 'number') {
         clean.sincronizadoAt = {
             seconds: clean.sincronizadoAt.seconds,
@@ -889,40 +897,64 @@ export const notifyVaultMutationInCloud = async (collectionName, docId, reason =
 
     _mutationWriteChain = _mutationWriteChain
         .then(async () => {
-            let baseEdits = _lastKnownRecentEdits;
+            const settingsRef = doc(db, 'settings', 'employeeFields');
+            let committedEdits = null;
             try {
-                const snap = await Promise.race([
-                    getDoc(doc(db, 'settings', 'employeeFields')),
-                    new Promise((resolve) => setTimeout(() => resolve(null), 2500))
-                ]);
-                if (snap && snap.exists()) {
-                    const data = snap.data();
-                    _sentinelCache.rawData = data;
-                    if (Array.isArray(data?._vRecentEdits)) {
-                        baseEdits = data._vRecentEdits;
-                    }
-                }
+                // Transacción atómica para evitar que 2 computadores editando simultáneamente se pisen `_vRecentEdits`
+                committedEdits = await runTransaction(db, async (tx) => {
+                    const snap = await tx.get(settingsRef);
+                    const data = snap.exists() ? snap.data() : {};
+                    const baseEdits = Array.isArray(data?._vRecentEdits)
+                        ? data._vRecentEdits
+                        : _lastKnownRecentEdits;
+                    const mergedEdits = mergeRecentEdits(baseEdits, [entry], MAX_RECENT_EDITS);
+                    tx.set(settingsRef, {
+                        _vEditAt: serverTimestamp(),
+                        _vEditMs: Date.now(),
+                        _vEditToken: newToken,
+                        _vEditReason: reason,
+                        _vRecentEdits: mergedEdits
+                    }, { merge: true });
+                    return mergedEdits;
+                });
             } catch {
-                // Continuar con caché local de ediciones
+                // Fallback seguro si el entorno/red rechaza transacciones concurrentes
+                let baseEdits = _lastKnownRecentEdits;
+                try {
+                    const snap = await Promise.race([
+                        getDoc(settingsRef),
+                        new Promise((resolve) => setTimeout(() => resolve(null), 2500))
+                    ]);
+                    if (snap && snap.exists()) {
+                        const data = snap.data();
+                        _sentinelCache.rawData = data;
+                        if (Array.isArray(data?._vRecentEdits)) {
+                            baseEdits = data._vRecentEdits;
+                        }
+                    }
+                } catch {
+                    // Continuar con caché local de ediciones
+                }
+                committedEdits = mergeRecentEdits(baseEdits, [entry], MAX_RECENT_EDITS);
+                await setDoc(settingsRef, {
+                    _vEditAt: serverTimestamp(),
+                    _vEditMs: Date.now(),
+                    _vEditToken: newToken,
+                    _vEditReason: reason,
+                    _vRecentEdits: committedEdits
+                }, { merge: true });
             }
 
-            const mergedEdits = mergeRecentEdits(baseEdits, [entry], MAX_RECENT_EDITS);
-            _lastKnownRecentEdits = mergedEdits;
-            if (_sentinelCache.state) {
-                _sentinelCache.state = {
-                    ..._sentinelCache.state,
-                    editToken: newToken,
-                    recentEdits: mergedEdits
-                };
+            if (Array.isArray(committedEdits)) {
+                _lastKnownRecentEdits = committedEdits;
+                if (_sentinelCache.state) {
+                    _sentinelCache.state = {
+                        ..._sentinelCache.state,
+                        editToken: newToken,
+                        recentEdits: committedEdits
+                    };
+                }
             }
-
-            await setDoc(doc(db, 'settings', 'employeeFields'), {
-                _vEditAt: serverTimestamp(),
-                _vEditMs: Date.now(),
-                _vEditToken: newToken,
-                _vEditReason: reason,
-                _vRecentEdits: mergedEdits
-            }, { merge: true });
         })
         .catch(() => {
             // Silencioso ante microcortes de red o permisos restringidos
@@ -1090,7 +1122,8 @@ export const syncVaultCollection = async (collectionName, forceFreshDelta = fals
             }
 
             // Sincronización Incremental (Delta) con margen de 15m inmune al bug de Math.max(lastFullSyncMs)
-            // + Red de seguridad de 60m en updatedAt/sincronizadoAt cuando es exportación forzada (0 lecturas si nadie editó)
+            // + Red de seguridad de 24h en updatedAt/sincronizadoAt y 15 días en adminEditedAt al exportar
+            //   (solo lee registros realmente tocados por un admin: 0 lecturas si nadie editó, ~30-150 en quincena)
             // + Descarga puntual por ID de cualquier registro editado en otro computador.
             const deltaFromMs = computeSafeDeltaFromMs({
                 lastFullSyncMs: meta.lastFullSyncMs,
@@ -1109,30 +1142,49 @@ export const syncVaultCollection = async (collectionName, forceFreshDelta = fals
                     minLookbackMs: EXPORT_SAFETY_LOOKBACK_MS
                 })
                 : deltaFromMs;
+            const adminEditFromMs = forceFreshDelta
+                ? computeSafeDeltaFromMs({
+                    lastFullSyncMs: meta.lastFullSyncMs,
+                    lastDeltaSyncMs: meta.lastDeltaSyncMs,
+                    nowMs: localNowMs,
+                    serverNowMs,
+                    overlapMs: DELTA_OVERLAP_MS,
+                    minLookbackMs: ADMIN_EDIT_LOOKBACK_MS
+                })
+                : deltaFromMs;
             const deltaTimestamp = Timestamp.fromMillis(deltaFromMs);
             const updatedDeltaTimestamp = Timestamp.fromMillis(updatedDeltaFromMs);
+            const adminEditTimestamp = Timestamp.fromMillis(adminEditFromMs);
             const colRef = collection(db, collectionName);
 
+            const deltaQueries = [
+                getDocs(query(colRef, where('timestamp', '>=', deltaTimestamp))),
+                getDocs(query(colRef, where('updatedAt', '>=', updatedDeltaTimestamp))),
+                getDocs(query(colRef, where('sincronizadoAt', '>=', updatedDeltaTimestamp)))
+            ];
+            if (forceFreshDelta && (collectionName === 'attendance' || collectionName === 'visitas')) {
+                deltaQueries.push(
+                    getDocs(query(colRef, where('adminEditedAt', '>=', adminEditTimestamp)))
+                );
+            }
+
             const [deltaResults, editResults] = await Promise.all([
-                Promise.allSettled([
-                    getDocs(query(colRef, where('timestamp', '>=', deltaTimestamp))),
-                    getDocs(query(colRef, where('updatedAt', '>=', updatedDeltaTimestamp))),
-                    getDocs(query(colRef, where('sincronizadoAt', '>=', updatedDeltaTimestamp)))
-                ]),
+                Promise.allSettled(deltaQueries),
                 editResolution.ids.length > 0
                     ? Promise.allSettled(editResolution.ids.map((id) => getDoc(doc(db, collectionName, id))))
                     : Promise.resolve([])
             ]);
 
-            const [resNew, resUpdated, resSynced] = deltaResults;
+            const [resNew, resUpdated, resSynced, resAdminEdited] = deltaResults;
             const allDeltaSucceeded =
                 resNew.status === 'fulfilled' &&
                 resUpdated.status === 'fulfilled' &&
-                resSynced.status === 'fulfilled';
+                resSynced.status === 'fulfilled' &&
+                (!resAdminEdited || resAdminEdited.status === 'fulfilled');
 
             const mergedDeltaMap = new Map();
             const collectDocs = (settled) => {
-                if (settled.status !== 'fulfilled' || !settled.value || !settled.value.docs) return;
+                if (!settled || settled.status !== 'fulfilled' || !settled.value || !settled.value.docs) return;
                 const docs = settled.value.docs;
                 for (let i = 0; i < docs.length; i++) {
                     const d = docs[i];
@@ -1142,6 +1194,7 @@ export const syncVaultCollection = async (collectionName, forceFreshDelta = fals
             collectDocs(resNew);
             collectDocs(resUpdated);
             collectDocs(resSynced);
+            if (resAdminEdited) collectDocs(resAdminEdited);
 
             // Incorporar descargas puntuales por ID y borrados puntuales O(1) (op: 'del')
             let allEditsSucceeded = true;
@@ -1172,7 +1225,7 @@ export const syncVaultCollection = async (collectionName, forceFreshDelta = fals
                     collectionName,
                     Array.from(mergedDeltaMap.values()),
                     serverNowMs,
-                    allDeltaSucceeded,
+                    allDeltaSucceeded && allEditsSucceeded,
                     extraMeta,
                     deletedFromEdits
                 );
@@ -1503,9 +1556,12 @@ export const upsertVaultRecord = async (collectionName, id, partialOrFullData, r
  * Elimina inmediatamente uno o varios registros del contenedor local y dispara
  * el centinela en Firebase para obligar a actualizar el contenedor completo.
  */
-export const deleteVaultRecords = async (collectionName, ids = [], notifyCloud = true) => {
+export const deleteVaultRecords = async (collectionName, ids = [], notifyCloud = true, collectionsToAdvance = null) => {
     if (notifyCloud) {
-        await notifyVaultDeletionInCloud(`delete_${collectionName}`, [collectionName]).catch(() => {});
+        const cols = Array.isArray(collectionsToAdvance) && collectionsToAdvance.length > 0
+            ? collectionsToAdvance
+            : [collectionName];
+        await notifyVaultDeletionInCloud(`delete_${collectionName}`, cols).catch(() => {});
     }
     if (!isDesktopComputer()) return;
     if (!ids || ids.length === 0) return;

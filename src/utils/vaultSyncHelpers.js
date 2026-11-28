@@ -6,7 +6,8 @@ export const VAULT_RETENTION_DAYS = 60;
 export const VAULT_BUFFER_DAYS = 2;
 export const FULL_SYNC_TTL_MS = 15 * DAY_MS;
 export const DELTA_OVERLAP_MS = 15 * 60 * 1000;
-export const EXPORT_SAFETY_LOOKBACK_MS = 60 * 60 * 1000;
+export const EXPORT_SAFETY_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+export const ADMIN_EDIT_LOOKBACK_MS = 15 * DAY_MS;
 export const VAULT_SCHEMA_VERSION = 3;
 export const MAX_RECENT_EDITS = 80;
 

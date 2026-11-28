@@ -10,11 +10,11 @@ import {
 } from 'lucide-react';
 import GraficasGerenciales from './GraficasGerenciales';
 import ModalInformeEjecutivo from './ModalInformeEjecutivo';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot } from 'firebase/firestore';
 import { db } from '../../firebaseConfig';
 import { getAllAttendanceLogs, getAllVisitLogs } from '../../services/attendanceService';
 import { getEmployeesMap } from '../../services/employeeService';
-import { getCloudSentinelState, getCachedSettingsData, onVaultCrossTabSync } from '../../services/reportVault';
+import { getCloudSentinelState, getCachedSettingsData, onVaultCrossTabSync, extractSentinelState } from '../../services/reportVault';
 import { exportToExcelHTML } from '../../utils/exportUtils';
 import { getTodayColombiaISO } from '../../utils/timezone';
 import {
@@ -199,6 +199,44 @@ export default function TableroGerencial() {
         return () => {
             if (timer) clearTimeout(timer);
             unsubscribe();
+        };
+    }, [loadData]);
+
+    // Listener ultraliviano al centinela remoto (1 lectura al abrir) para refrescar la tabla y KPIs
+    // en vivo cuando otro computador edita con lápiz, almuerzo, comentario o caneca.
+    useEffect(() => {
+        let isInitial = true;
+        let lastTokens = { edit: '', del: '', emp: '' };
+        let timer = null;
+        const unsub = onSnapshot(
+            doc(db, 'settings', 'employeeFields'),
+            (snap) => {
+                if (!snap.exists()) return;
+                const state = extractSentinelState(snap.data());
+                if (isInitial) {
+                    isInitial = false;
+                    lastTokens = { edit: state.editToken, del: state.deleteToken, emp: state.empToken };
+                    return;
+                }
+                const changed =
+                    (state.editToken && state.editToken !== lastTokens.edit) ||
+                    (state.deleteToken && state.deleteToken !== lastTokens.del) ||
+                    (state.empToken && state.empToken !== lastTokens.emp);
+                lastTokens = { edit: state.editToken, del: state.deleteToken, emp: state.empToken };
+                if (!changed) return;
+                if (timer) clearTimeout(timer);
+                timer = setTimeout(() => {
+                    timer = null;
+                    loadData({ silent: true });
+                }, 350);
+            },
+            () => {
+                // Silencioso si no hay red
+            }
+        );
+        return () => {
+            if (timer) clearTimeout(timer);
+            unsub();
         };
     }, [loadData]);
 
@@ -1011,7 +1049,10 @@ export default function TableroGerencial() {
                     {/* Botón Informe Ejecutivo en PDF */}
                     <button
                         type="button"
-                        onClick={() => setShowModalInformeEjecutivo(true)}
+                        onClick={async () => {
+                            await loadData({ silent: true });
+                            setShowModalInformeEjecutivo(true);
+                        }}
                         className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm rounded-xl shadow-md flex items-center gap-2 transition active:scale-95"
                         title="Generar e imprimir informe ejecutivo gerencial en PDF con membrete corporativo y tabla comparativa"
                     >
