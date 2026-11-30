@@ -27,6 +27,11 @@
           "categoria": "Configuración y Usabilidad"
         },
         {
+          "titulo": "Auto-Reparación de Modelos Biométricos en Móvil",
+          "descripcion": "Se incorporó carga deduplicada, reintentos automáticos y auto-reparación selectiva de la caché biométrica (`faceapi-models-v1`) cuando un microcorte o cambio entre Wi-Fi/VoWiFi y datos móviles deja un modelo incompleto, además de carga bajo demanda al capturar para evitar bloqueos y necesidad de desinstalar la aplicación.",
+          "categoria": "Corrección de Errores"
+        },
+        {
           "titulo": "Paridad Garantizada Multi-PC en Informes Excel, En Vivo y Tablero Gerencial",
           "descripcion": "Se incorporó la marca dedicada de edición administrativa (`adminEditedAt`) con red de seguridad de 15 días en exportaciones, transacciones atómicas en el centinela de ediciones concurrentes y sincronización en vivo del Tablero Gerencial y su Informe Ejecutivo PDF, asegurando que cualquier cambio con lápiz, almuerzo, comentario, entrada manual o caneca produzca exactamente los mismos reportes Excel en todos los computadores manteniendo el ahorro de lecturas de la bóveda local.",
           "categoria": "Corrección de Errores"

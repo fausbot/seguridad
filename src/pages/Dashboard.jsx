@@ -21,6 +21,7 @@ import { getReliableLocation, MAX_FEED_ARRIVAL_ACCURACY, MAX_WIFI_ACCURACY } fro
 import { upsertVaultRecord } from '../services/reportVault';
 import { resilientSetDoc, resilientBatchSet } from '../services/resilientFirestore';
 import { safeLocalSet, safeLocalRemove, cacheEmployeePhoto } from '../utils/safeStorage';
+import { ensureBiometricModelsLoaded, isBiometricModelsReady } from '../utils/biometricModelLoader';
 
 // Mantiene toda la clasificación GPS en una función independiente para que
 // ningún control de seguridad pueda ejecutarse antes de tener sus valores.
@@ -291,38 +292,9 @@ export default function Dashboard() {
                 }
             }
 
-            // ── 2. CARGAR MODELOS FACIALES LOCALES (/models/) — AISLADO DE FIRESTORE ──
+            // ── 2. CARGAR MODELOS FACIALES LOCALES (/models/) CON AUTO-REPARACIÓN DE CACHÉ ──
             try {
-                const MODEL_URL = '/models/';
-                if (!faceapi.nets.tinyFaceDetector.isLoaded) {
-                    await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
-                }
-                if (!faceapi.nets.faceLandmark68Net.isLoaded) {
-                    await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
-                }
-                if (!faceapi.nets.faceRecognitionNet.isLoaded) {
-                    await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
-                }
-
-                // ⚡ GPU / WebGL Warm-up: Pre-compilar shaders en iOS Safari para eliminar congelamientos la 1ª vez
-                try {
-                    const dummyCanvas = document.createElement('canvas');
-                    dummyCanvas.width = 112;
-                    dummyCanvas.height = 112;
-                    const ctx = dummyCanvas.getContext('2d');
-                    if (ctx) {
-                        ctx.fillStyle = '#808080';
-                        ctx.fillRect(0, 0, 112, 112);
-                        await faceapi.detectSingleFace(
-                            dummyCanvas,
-                            new faceapi.TinyFaceDetectorOptions({ inputSize: 128, scoreThreshold: 0.5 })
-                        );
-                        console.log("⚡ [face-api] WebGL Shaders precompilados exitosamente.");
-                    }
-                } catch (gpuErr) {
-                    console.warn("⚡ [face-api] Warmup de GPU omitido:", gpuErr);
-                }
-
+                await ensureBiometricModelsLoaded(faceapi);
                 setModelsLoaded(true);
             } catch (modelErr) {
                 console.error("Error cargando modelos faciales locales:", modelErr);
@@ -465,6 +437,11 @@ export default function Dashboard() {
             enableNetwork(db).catch(() => {});
             if (isOfflineUserRef.current && typeof attemptAutoOnlineAuthRef.current === 'function') {
                 attemptAutoOnlineAuthRef.current().catch(() => {});
+            }
+            if (!isBiometricModelsReady(faceapi)) {
+                ensureBiometricModelsLoaded(faceapi)
+                    .then(() => setModelsLoaded(true))
+                    .catch(() => {});
             }
             window.dispatchEvent(new CustomEvent('cf_trigger_sync'));
         };
@@ -1239,8 +1216,15 @@ export default function Dashboard() {
             // Definimos las promesas para ganar tiempo
             const faceRecognitionEnabled = storageSettings.security_faceRecognition !== false;
             const requireFullFace = storageSettings.security_requireFullFace === true;
-            if (mode !== 'incident' && !isVIP && savedDescriptor && faceRecognitionEnabled && !modelsLoaded) {
-                throw new Error("Los modelos biométricos aún están cargando. Espera 1 segundo e intenta nuevamente.");
+            if (mode !== 'incident' && !isVIP && savedDescriptor && faceRecognitionEnabled && (!modelsLoaded || !isBiometricModelsReady(faceapi))) {
+                setStatusMessage('Preparando reconocimiento facial...');
+                try {
+                    await ensureBiometricModelsLoaded(faceapi);
+                    setModelsLoaded(true);
+                    setStatusMessage('Verificando identidad y ubicación...');
+                } catch {
+                    throw new Error("No se pudo preparar el reconocimiento facial. Verifica tu conexión a internet e intenta nuevamente.");
+                }
             }
             const facePromise = (mode === 'incident' || isVIP)
                 ? Promise.resolve(true)

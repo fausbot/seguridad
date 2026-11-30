@@ -9,6 +9,7 @@ import { invalidateEmployeesCache } from '../services/employeeService';
 import { UserPlus, LogOut, Loader2, Camera, UserCheck, Download, Calendar, Trash2, AlertTriangle, TriangleAlert, Image, UserMinus, FileText, Printer, Image as ImageIcon, ArrowLeft, KeyRound, Eye, EyeOff } from 'lucide-react';
 import * as faceapi from '@vladmandic/face-api';
 import Privacidad from './Privacidad';
+import { ensureBiometricModelsLoaded } from '../utils/biometricModelLoader';
 
 // ─── Definición de campos opcionales (igual que en Configuracion.jsx) ─────────
 const FIELD_DEFS = [
@@ -138,18 +139,7 @@ export default function Register() {
         if (!adminAccess['/registro']) return;
         const loadModels = async () => {
             try {
-                if (faceapi.nets.tinyFaceDetector.isLoaded &&
-                    faceapi.nets.faceLandmark68Net.isLoaded &&
-                    faceapi.nets.faceRecognitionNet.isLoaded) {
-                    setModelsLoaded(true);
-                    return;
-                }
-                const MODEL_URL = '/models/';
-                await Promise.all([
-                    faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
-                    faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
-                    faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
-                ]);
+                await ensureBiometricModelsLoaded(faceapi, { warmupGpu: false });
                 setModelsLoaded(true);
             } catch (err) {
                 console.error('Error al cargar modelos de cara:', err);

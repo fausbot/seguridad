@@ -22,11 +22,18 @@ export default function CameraView({
 
     // Activar el efecto de flash cuando la prop cambia a true
     useEffect(() => {
-        if (captureFlash) {
+        if (!captureFlash) return;
+        let cancelled = false;
+        let timer = null;
+        Promise.resolve().then(() => {
+            if (cancelled) return;
             setShowFlash(true);
-            const timer = setTimeout(() => setShowFlash(false), 600);
-            return () => clearTimeout(timer);
-        }
+            timer = setTimeout(() => setShowFlash(false), 600);
+        });
+        return () => {
+            cancelled = true;
+            if (timer) clearTimeout(timer);
+        };
     }, [captureFlash]);
 
     return (
@@ -72,7 +79,9 @@ export default function CameraView({
                         ? <div className="flex items-center gap-1"><TriangleAlert size={12} /> Fotografía el área afectada</div>
                         : storageSettings?.security_liveness === true
                             ? <div className="flex items-center gap-1"><ScanFace size={12} /> Mueva la cabeza para registrar</div>
-                            : <div className="flex items-center gap-1"><ScanFace size={12} /> Posicione su rostro</div>
+                            : !modelsLoaded
+                                ? <div className="flex items-center gap-1"><ScanFace size={12} /> Preparando reconocimiento facial...</div>
+                                : <div className="flex items-center gap-1"><ScanFace size={12} /> Posicione su rostro</div>
                     }
                 </div>
 
