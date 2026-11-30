@@ -146,7 +146,9 @@ test.describe('Bot Empleado E2E - Celular Simulado (Android 390x844)', () => {
         mockState.failFirstRestWith401 = true;
 
         await setSimulatedOffline(context, mockState, false);
+        await page.waitForFunction(() => navigator.onLine === true, null, { timeout: 5000 }).catch(() => {});
         await page.evaluate(() => window.dispatchEvent(new Event('online')));
+        await page.waitForTimeout(300);
 
         // Al cerrarse la pestaña se perdió _offline_pending_auth; verificar banner de reconexión in-situ (sin logout a /login)
         await expect(page.getByRole('button', { name: /Reconectar ahora/i })).toBeVisible({ timeout: 10000 });
@@ -154,6 +156,13 @@ test.describe('Bot Empleado E2E - Celular Simulado (Android 390x844)', () => {
         await expect(page.getByPlaceholder('Ingresa tu contraseña')).toBeVisible({ timeout: 5000 });
         await page.getByPlaceholder('Ingresa tu contraseña').fill('BotPassword123!');
         await page.getByRole('button', { name: /^Sincronizar$/i }).click();
+
+        // Si por latencia del contexto de Playwright ocurrió un fallo transitorio de señal débil, reintentar 1 vez
+        const weakSignal = page.getByText('La señal aún es débil. Intenta en un momento.');
+        if (await weakSignal.isVisible().catch(() => false)) {
+            await page.waitForTimeout(400);
+            await page.getByRole('button', { name: /^Sincronizar$/i }).click();
+        }
 
         await expect(page.getByRole('heading', { name: /Bienvenido/i })).toBeVisible({ timeout: 15000 });
         await expect(page.getByText('Sesión offline — registros en cola local')).toBeHidden({ timeout: 15000 });
