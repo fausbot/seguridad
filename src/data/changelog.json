@@ -7,6 +7,26 @@
       "resumen": "Blindaje total de estabilidad continua (30 días), precisión horaria tras suspensión móvil, exactitud en Tablero Gerencial y gestión administrativa de visitas.",
       "cambios": [
         {
+          "titulo": "Texto Limpio al Compartir Evidencias de Novedades",
+          "descripcion": "Al compartir una foto de novedad por WhatsApp u otras apps móviles, ahora se envía únicamente el texto escrito por el colaborador sin el encabezado redundante 'INCIDENTE' ni emojis adicionales, y el archivo se nombra coherentemente como novedad_evidencia.jpg.",
+          "categoria": "Configuración y Usabilidad"
+        },
+        {
+          "titulo": "Selección Automática de Cámara Trasera Principal (1×) y Visor Proporcionado en Novedades y Visitas",
+          "descripcion": "Se actualizó el gestor de cámara para priorizar el lente trasero principal (1×) con encuadre fotográfico 4:3 evitando lentes ultra gran angular (0.5×) o macro, se ajustó la altura del visor y vista previa para mantener siempre visibles los botones de captura y guardado sin desplazarse en pantalla, y se limpió el botón de Tomar Foto dejando un único ícono alineado.",
+          "categoria": "Corrección de Errores"
+        },
+        {
+          "titulo": "Registro Biométrico Más Rápido y Confiable en Celular y PC",
+          "descripcion": "Se optimizó el enrolamiento facial en el módulo de Registro: precalentamiento automático de GPU, detección hasta 4× más rápida sobre frame congelado, continuidad de la cámara entre captura y verificación sin reinicios ni bloqueos en Android, calibración compatible con cámaras 16:9 de computadores y celulares, y avisos claros directamente junto a la cámara.",
+          "categoria": "Mejoras y Rendimiento"
+        },
+        {
+          "titulo": "Activación Segura de Clave Maestra en Primer Inicio",
+          "descripcion": "Al ingresar por primera vez con la clave temporal inicial, la aplicación ahora solicita crear obligatoriamente una clave maestra personal y la aplica a todas las secciones administrativas, manteniendo luego la personalización independiente por módulo. Con esto se cierran claves temporales residuales, se protege la contraseña frente a lectura visual en cualquier navegador y se muestran mensajes más claros ante fallos de conexión o servidor.",
+          "categoria": "Seguridad y Permisos"
+        },
+        {
           "titulo": "Estabilidad Continua en Móviles, Reloj tras Suspensión y Protección de Captura PWA",
           "descripcion": "Se blindó el cálculo horario offline para detectar cuando el celular estuvo bloqueado en suspensión profunda evitando marcas con horas atrasadas, se difirió la inicialización de App Check cuando la app arranca sin señal para que las fotos suban al recuperar conexión, se reutilizó una única conexión segura a IndexedDB y se protegió localStorage frente a saturación de cuota en teléfonos compartidos. Asimismo, las actualizaciones PWA ahora esperan a finalizar envíos activos sin recargar bruscamente la cámara.",
           "categoria": "Corrección de Errores"

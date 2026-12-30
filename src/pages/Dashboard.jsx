@@ -1561,16 +1561,17 @@ export default function Dashboard() {
             const u8arr = new Uint8Array(n);
             while (n--) { u8arr[n] = bstr.charCodeAt(n); }
 
-            const fileName = mode === 'incident' ? 'incidente_evidencia.jpg' : 'asistencia_evidencia.jpg';
+            const fileName = mode === 'incident' ? 'novedad_evidencia.jpg' : 'asistencia_evidencia.jpg';
             const file = new File([u8arr], fileName, { type: "image/jpeg" });
 
-            let shareText = mode === 'incident' 
-                ? `⚠️ INCIDENTE\n📝 ${incidentDescription.trim()}`
+            const cleanIncidentText = (incidentDescription || '').trim();
+            const shareText = mode === 'incident'
+                ? cleanIncidentText
                 : `Usuario: ${capturedData.metadata.usuario}\nFecha: ${capturedData.metadata.fecha} ${capturedData.metadata.hora}\nAcción: ${capturedData.metadata.tipo}`;
 
             const shareData = {
-                title: mode === 'incident' ? '⚠️ Reporte de Novedad' : 'Registro de Asistencia',
-                text: shareText,
+                title: mode === 'incident' ? 'Reporte de Novedad' : 'Registro de Asistencia',
+                ...(shareText ? { text: shareText } : {}),
                 files: [file]
             };
 
@@ -1580,7 +1581,7 @@ export default function Dashboard() {
                 return true;
             } else if (navigator.share) {
                 // Si no soporta enviar la imagen, enviamos al menos el texto
-                await navigator.share({ title: shareData.title, text: shareText });
+                await navigator.share({ title: shareData.title, text: shareText || shareData.title });
                 return true;
             } else {
                 // Fallback: descargar imagen en PC
